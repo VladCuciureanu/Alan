@@ -1,0 +1,16 @@
+[package]
+name = "evil"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+alan-core = { path = "../../crates/core" }
+alan-net = { path = "../../crates/net" }
+anyhow = "1"
+data-encoding = "2"
+iroh = "1.7.0"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
