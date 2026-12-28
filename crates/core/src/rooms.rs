@@ -306,6 +306,16 @@ impl Rooms {
         Ok(())
     }
 
+    /// Stops an invite on this device only. A member who is no admin can do no more, besides asking the control
+    /// service to delete it.
+    pub fn forget_invite(&mut self, room: &Id, invite: &Id, now: u64) -> Result<()> {
+        let at = self.position(room)?;
+        let room = &mut self.rooms[at];
+        room.invites.remove(invite).ok_or(Refused::MissingInvite)?;
+        room.closed.entry(*invite).or_insert(now);
+        Ok(())
+    }
+
     pub fn switch(&mut self, id: &Id, on: bool) -> Result<()> {
         let at = self.position(id)?;
         self.rooms[at].on = on;

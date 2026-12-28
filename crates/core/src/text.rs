@@ -60,7 +60,7 @@ pub fn check_display_name(name: &str) -> Result<()> {
     check_visible(name, MAX_NAME)
 }
 
-pub(crate) fn check_visible(text: &str, max: usize) -> Result<()> {
+pub fn check_visible(text: &str, max: usize) -> Result<()> {
     let refused = |c: char| REFUSED_IN_DISPLAY_NAMES.iter().any(|r| r.contains(&u32::from(c)));
     // Bytes first, so that a huge text costs nothing.
     let good = (1..=4 * max).contains(&text.len())

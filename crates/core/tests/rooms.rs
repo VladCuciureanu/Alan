@@ -233,6 +233,21 @@ fn a_cancelled_invite_lets_nobody_in() {
 }
 
 #[test]
+fn a_forgotten_invite_lets_nobody_in_here() {
+    let mut r = rooms(1, members(1, &[1, 2, 3]));
+    r.accept(&sign(invite(INVITE), 2), NOW).unwrap();
+    r.accept(&sign(join(INVITE, 4), INVITE), NOW).unwrap();
+    assert_eq!(peers(&r, NOW), [2, 3, 4]);
+    r.forget_invite(&id(ROOM), &id(INVITE), NOW).unwrap();
+    assert_eq!(peers(&r, NOW), [2, 3]);
+    assert_eq!(r.accept(&sign(invite(INVITE), 2), NOW), Err(Refused::Closed));
+    assert_eq!(
+        r.forget_invite(&id(ROOM), &id(INVITE), NOW),
+        Err(Refused::MissingInvite)
+    );
+}
+
+#[test]
 fn invites_of_somebody_who_lost_the_right_end() {
     let mut r = rooms(1, members(1, &[1, 2, 3]));
     r.accept(&sign(invite(INVITE), 2), NOW).unwrap();

@@ -1,0 +1,20 @@
+//! Alan's network: everything around `alan-core` that talks to the system, to other devices and to the control
+//! service. `DESIGN.md` is the contract.
+
+pub mod adapter;
+pub mod book;
+pub mod commands;
+pub mod control;
+pub mod daemon;
+pub mod gateway;
+pub mod limits;
+pub mod names;
+pub mod node;
+pub mod pipe;
+pub mod relay;
+pub mod serve;
+pub mod state;
+pub mod store;
+pub mod sync;
+mod tcp;
+pub mod util;
