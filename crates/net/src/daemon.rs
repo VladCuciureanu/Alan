@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use alan_core::Id;
+use alan_core::{Id, RootKeys};
 use anyhow::Result;
 use iroh::{Endpoint, RelayMode, RelayUrl, Watcher, endpoint::Builder};
 use serde_json::{Value, json};
@@ -54,6 +54,8 @@ pub struct Options {
     pub control: String,
     /// The public Alan key; `None` where the secret one is in `keys`.
     pub alan: Option<Id>,
+    /// The public key that signs addresses.
+    pub address_key: Option<Id>,
     /// UDP port, 0 for any.
     pub port: u16,
     pub external: Option<External>,
@@ -218,8 +220,8 @@ impl Daemon {
     pub async fn ensure_address(&self) -> std::result::Result<(), Failure> {
         let keeper = self.keeper()?;
         if keeper.book.ip().is_none() {
-            let ip = keeper.note(keeper.control.register(None).await)?;
-            keeper.book.registered(ip)?;
+            let address = keeper.note(keeper.control.register(None).await)?;
+            keeper.book.registered(address)?;
         }
         Ok(())
     }
@@ -459,8 +461,14 @@ fn open(options: &Options) -> Result<Keeper> {
     let Some(alan) = options.alan.or(secret.map(|s| s.id())) else {
         anyhow::bail!("the public Alan key is not known");
     };
+    let Some(address) = options.address_key else {
+        anyhow::bail!("the public address key is not known");
+    };
     let control = Control::new(&options.control, loaded.device.clone())?;
-    Ok(Keeper::new(Arc::new(Book::new(loaded, alan)?), control))
+    Ok(Keeper::new(
+        Arc::new(Book::new(loaded, RootKeys { alan, address })?),
+        control,
+    ))
 }
 
 /// The relays that the rooms' owners run, of the rooms that are on.

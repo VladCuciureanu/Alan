@@ -6,7 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alan_core::{Id, Refused, Secret, envelope::Envelope, rooms::Right, rooms::Rooms};
+use alan_core::{
+    Id, Refused, Secret,
+    documents::Join,
+    envelope::Envelope,
+    rooms::{Right, Room, Rooms},
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::time::{sleep, sleep_until, timeout};
@@ -14,7 +19,7 @@ use tokio_websockets::Message;
 use tracing::{info, warn};
 
 use crate::{
-    book::Book,
+    book::{Book, From},
     control::{Control, ControlError, Live},
     util::{lock, random_ms, unix_now},
 };
@@ -107,9 +112,10 @@ impl Keeper {
     }
 
     async fn session(&self) -> Result<std::convert::Infallible> {
-        let ip = self.note(self.control.register(None).await)?;
-        if let Err(e) = self.book.registered(ip) {
-            warn!("cannot store the address of this device: {e}");
+        self.reserve().await;
+        let address = self.note(self.control.register(None).await)?;
+        if let Err(e) = self.book.registered(address) {
+            warn!("cannot use the address of this device: {e}");
         }
         let mut socket = self.note(self.control.live().await)?;
         let mut changed = self.book.subscribe();
@@ -129,8 +135,10 @@ impl Keeper {
                     .await
                     .map_err(|_| lost("the connection ended"))?;
                 for room in rooms.iter().filter(|r| !subscribed.contains(r)) {
+                    self.reserve().await;
                     self.fetch(room).await?;
                 }
+                last_heard = tokio::time::Instant::now();
                 subscribed = rooms;
             }
             tokio::select! {
@@ -151,10 +159,10 @@ impl Keeper {
                     sent.map_err(|_| lost("the connection ended"))?;
                 }
                 _ = changed.changed() => {}
-                () = self.book.wants.notified() => {
+                rooms = self.book.wanted(|| self.control.has_reserve()) => {
                     // One missing document often leaves several others hanging.
                     sleep(Duration::from_millis(500)).await;
-                    for room in self.book.take_wanted() {
+                    for room in rooms {
                         self.fetch(&room).await?;
                     }
                 }
@@ -165,14 +173,21 @@ impl Keeper {
         }
     }
 
+    /// Waits until a request that the user did not ask for is all right.
+    async fn reserve(&self) {
+        while !self.control.has_reserve() {
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     fn hear(&self, live: Live) {
-        const FROM: &str = "the control service";
+        const FROM: From = From::ControlService;
         match live {
             Live::Room { room, doc } | Live::Join { room, doc } | Live::Invite { room, doc } => {
                 self.book.take(&doc, Some(&room), FROM);
             }
             Live::Registry { doc } => self.book.take(&doc, None, FROM),
-            Live::Online { room, ids } => self.book.set_online(room, BTreeSet::from_iter(ids)),
+            Live::Online { room, ids } => self.book.set_online(room, ids),
             Live::Closed { room } => {
                 info!("the control service has closed a room for this device");
                 self.book.set_closed(room, true);
@@ -182,28 +197,33 @@ impl Keeper {
 
     pub async fn fetch_registry(&self) -> Result<()> {
         if let Some(registry) = self.note(self.control.registry().await)? {
-            self.book.take(&registry, None, "the control service");
+            self.book.take(&registry, None, From::ControlService);
         }
         Ok(())
     }
 
-    /// Takes over what the service knows about a room. An error only if the service cannot be used.
-    pub async fn fetch(&self, room: &Id) -> Result<()> {
+    /// Takes over what the service knows about a room. Returns the invites with which somebody has joined there. An
+    /// error only if the service cannot be used.
+    pub async fn fetch(&self, room: &Id) -> Result<BTreeSet<Id>> {
+        let mut joined = BTreeSet::new();
         match self.note(self.control.room(room).await) {
             Ok(view) => {
                 self.book.set_closed(*room, false);
+                let joins = view.joins.iter().filter_map(|j| j.open_as::<Join>().ok());
+                joined.extend(joins.map(|j| j.content().invite));
                 for document in view.documents() {
-                    self.book.take(&document, None, "the control service");
+                    self.book.take(&document, None, From::ControlService);
                 }
             }
             Err(ControlError::Refused { .. }) => self.book.set_closed(*room, true),
             Err(e) => return Err(e),
         }
-        Ok(())
+        Ok(joined)
     }
 
     /// Builds documents on the newest state, publishes them, and then accepts them here. If somebody else was
-    /// faster, builds them again on top of theirs.
+    /// faster, builds them again on top of theirs. If the service refuses them, builds them again without the joins that
+    /// it does not know: with one that it finds wrong, anybody who holds an invite could stop every change.
     pub async fn change(
         &self,
         room: &Id,
@@ -212,9 +232,17 @@ impl Keeper {
         let _one = self.changing.lock().await;
         let signer = self.book.signer(room);
         let mut result = Err(ControlError::Conflict(None));
+        let mut unwanted = BTreeSet::new();
         for _ in 0..TRIES {
-            self.fetch(room).await?;
+            let known = self.fetch(room).await?;
             let rooms = self.book.snapshot().ok_or(Refused::UnknownRoom)?;
+            let joined = rooms
+                .room(room)
+                .into_iter()
+                .flat_map(Room::joined)
+                .map(|j| j.invite);
+            let unknown: BTreeSet<Id> = joined.filter(|invite| !known.contains(invite)).collect();
+            let rooms = rooms.without_joins(room, unwanted.clone());
             let documents = build(&rooms, &signer, unix_now())?;
             result = self.publish(room, &documents).await;
             match &result {
@@ -224,6 +252,7 @@ impl Keeper {
                     }
                     sleep(random_ms(50, 500)).await;
                 }
+                Err(ControlError::Refused { .. }) if !unknown.is_subset(&unwanted) => unwanted = unknown,
                 _ => return result,
             }
         }
@@ -233,7 +262,7 @@ impl Keeper {
     async fn publish(&self, room: &Id, documents: &[Envelope]) -> Result<()> {
         for document in documents {
             self.note(self.control.publish(room, document).await)?;
-            self.book.accept(document)?;
+            self.book.accept(document, From::ControlService)?;
         }
         Ok(())
     }
@@ -258,7 +287,7 @@ impl Keeper {
         loop {
             changed.borrow_and_update();
             for room in self.book.room_ids() {
-                if !self.has_duty(&room) {
+                if !self.has_duty(&room) || !self.control.has_reserve() {
                     continue;
                 }
                 // Another admin may be about to do the same.

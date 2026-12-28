@@ -5,9 +5,10 @@ mod common;
 use std::net::Ipv4Addr;
 
 use alan_core::{
-    Refused, RulesChange,
-    documents::{Join, Members, NameEntry, Registry, Who},
-    envelope::{Envelope, seal},
+    Id, Refused, RootKeys, RulesChange, Secret,
+    addresses::Address,
+    documents::{Invite, Join, MAX_CLOSED_INVITES, MAX_REMOVED, Members, NameEntry, Registry, Who},
+    envelope::{Envelope, Signed, seal},
     rooms::{Change, LanRoom, MAX_INVITES_OF_MEMBER, MAX_ROOMS, MAX_VALIDITY, Right, Rooms, Warning},
 };
 use common::*;
@@ -54,7 +55,7 @@ fn every_altered_byte_is_refused() {
 
 #[test]
 fn a_room_from_the_first_day_with_the_owner_away() {
-    let mut owner = Rooms::new(id(ALAN), id(1), ip(1).into());
+    let mut owner = Rooms::new(keys(), id(1), address(1)).unwrap();
     let new = owner.new_room(&key(ROOM), "treehouse", "Vlad", NOW).unwrap();
     owner.add_room(new.id).unwrap();
     accept_all(&mut owner, &[new.room, new.rules, new.members], NOW);
@@ -68,11 +69,11 @@ fn a_room_from_the_first_day_with_the_owner_away() {
 
     // The friend knows the code and what the service or a member passes on.
     let code = alan_core::code::InviteCode::parse(&code).unwrap();
-    let mut friend = Rooms::new(id(ALAN), id(2), ip(2).into());
+    let mut friend = Rooms::new(keys(), id(2), address(2)).unwrap();
     friend.add_room(code.room).unwrap();
     accept_all(&mut friend, &owner.room(&id(ROOM)).unwrap().documents(), NOW);
     assert_eq!(peers(&friend, NOW), [0u8; 0]);
-    let join = code.join(&key(2), "Ana", ip(2).into()).unwrap();
+    let join = code.join(&key(2), "Ana", &address(2)).unwrap();
     assert!(friend.accept(&join, NOW).unwrap().changed);
     assert!(!friend.accept(&join, NOW).unwrap().changed);
     assert_eq!(peers(&friend, NOW), [1]);
@@ -108,7 +109,7 @@ fn a_room_from_the_first_day_with_the_owner_away() {
     friend.accept(&doc, NOW).unwrap();
     let code = alan_core::code::InviteCode::parse(&code).unwrap();
     friend
-        .accept(&code.join(&key(3), "Dan", ip(3).into()).unwrap(), NOW)
+        .accept(&code.join(&key(3), "Dan", &address(3)).unwrap(), NOW)
         .unwrap();
     let list = friend.merge_joins(&id(ROOM), &key(2), NOW).unwrap().unwrap();
     // The owner, who was away, has not seen the invite and gets only the list.
@@ -268,7 +269,7 @@ fn a_list_signed_before_the_demotion_stays_valid() {
     new.admins = vec![];
     r.accept(&sign(new, ROOM), NOW).unwrap();
     assert_eq!(peers(&r, NOW), [2, 3, 4]);
-    let restored = Rooms::restore(&r.save(), id(ALAN), id(1)).unwrap();
+    let restored = Rooms::restore(&r.save(), keys(), id(1)).unwrap();
     assert_eq!(peers(&restored, NOW), [2, 3, 4]);
 }
 
@@ -291,20 +292,33 @@ fn an_unmerged_join_ends_and_a_closed_invite_is_forgotten_later() {
     r.accept(&list(3, late), late).unwrap();
     assert_eq!(peers(&r, late), [2]);
 
-    let doc = r.close_invite(&id(ROOM), &key(2), &id(INVITE), late).unwrap();
-    r.accept(&doc, late).unwrap();
     let closed = |r: &Rooms| {
-        r.room(&id(ROOM))
-            .unwrap()
-            .member_list()
-            .unwrap()
-            .closed_invites
-            .len()
+        let list = r.room(&id(ROOM)).unwrap().member_list().unwrap();
+        list.closed_invites.clone()
     };
-    for (days, expected) in [(30, 1), (60, 1), (64, 0)] {
-        let now = late + days * DAY;
+    let start = late;
+    // One day valid and unused; the same with a join that others may still hold; and one that only its admin knew.
+    for n in [0x41, 0x42] {
+        let mut open = invite(n);
+        open.expires = start + DAY;
+        r.accept(&sign(open, 2), start).unwrap();
+    }
+    r.accept(&sign(join(0x42, 5), 0x42), start).unwrap();
+    for n in [0x42, 0x41, 0x43] {
+        let doc = r.close_invite(&id(ROOM), &key(2), &id(n), start).unwrap();
+        r.accept(&doc, start).unwrap();
+    }
+    let expected: [(u64, &[u8]); 4] = [
+        (0, &[0x42, 0x41, 0x43]),
+        (1, &[0x42, 0x43]),
+        (31, &[0x42, 0x43]),
+        (32, &[]),
+    ];
+    for (days, expected) in expected {
+        let now = start + days * DAY;
         let doc = r.renew(&id(ROOM), &key(2), now).unwrap();
         r.accept(&doc, now).unwrap();
+        let expected: Vec<_> = expected.iter().map(|n| id(*n)).collect();
         assert_eq!(closed(&r), expected, "after {days} days");
     }
 }
@@ -328,33 +342,87 @@ fn a_dead_room_allows_nobody_until_it_is_renewed() {
     assert_eq!(peers(&r, end), [0u8; 0]);
 }
 
-#[test]
-fn nobody_uses_up_the_versions() {
+fn version(rooms: &Rooms) -> u64 {
+    rooms.room(&id(ROOM)).unwrap().member_list().unwrap().version
+}
+
+/// What an admin may do only in a list that skips versions, because nobody can compare it.
+fn forbidden(version: u64) -> Members {
+    let mut m = members(version, &[1, 2]);
+    m.rules = 2;
+    m.removed = vec![id(3)];
+    m.members[0].only = Some(vec![]);
+    m.names.insert("bank".into(), NameEntry { id: id(2) });
+    m
+}
+
+fn strict_rooms() -> Rooms {
     let mut r = rooms(1, members(1, &[1, 2, 3]));
-    let change = r.accept(&sign(members(NOW, &[1, 2, 3]), 2), NOW).unwrap();
-    assert_eq!(change.warnings, [Warning::SkippedVersions { count: NOW - 2 }]);
-    let docs = r.remove(&id(ROOM), &key(ROOM), &id(2), NOW + 1).unwrap();
-    accept_all(&mut r, &docs, NOW + 1);
-    assert_eq!(peers(&r, NOW + 1), [3]);
+    let mut strict = rules(2);
+    (strict.remove, strict.names_by, strict.invite) = (Who::Owner, Who::Owner, Who::Owner);
+    r.accept(&sign(strict, ROOM), NOW).unwrap();
+    r
 }
 
 #[test]
-fn missed_versions_do_not_keep_a_device_on_an_old_list() {
-    let mut r = rooms(1, members(1, &[1, 2, 3, 4]));
-    let mut new = rules(2);
-    new.remove = Who::Owner;
-    r.accept(&sign(new, ROOM), NOW).unwrap();
-    // The room key removed device 4 in version 2, which this device missed. Version 3 is an admin's.
-    let mut list = members(3, &[1, 2, 3]);
-    list.removed = vec![id(4)];
-    let change = r.accept(&sign(list, 2), NOW).unwrap();
-    assert_eq!(change.warnings, [Warning::SkippedVersions { count: 1 }]);
-    assert_eq!(peers(&r, NOW), [2, 3]);
-    // The creator and the admins are protected in any case.
+fn an_admins_list_that_skips_versions_is_held() {
+    let mut r = strict_rooms();
+    assert_eq!(r.accept(&sign(forbidden(2), 2), NOW), Err(Refused::NotAllowed));
+    for skipping in [3, NOW] {
+        let change = r.accept(&sign(forbidden(skipping), 2), NOW).unwrap();
+        assert!(change.held && !change.changed);
+        assert_eq!((version(&r), peers(&r, NOW)), (1, vec![2, 3]));
+    }
+    // It does not use up the versions either, and falls when the one before it arrives and shows what it did.
+    let mut honest = members(2, &[1, 2, 3]);
+    honest.rules = 2;
+    assert!(r.accept(&sign(honest, 2), NOW).unwrap().changed);
+    assert_eq!((version(&r), peers(&r, NOW)), (2, vec![2, 3]));
+    // What is refused in any case is not held.
+    let mut without_creator = forbidden(5);
+    without_creator.members.remove(0);
+    assert_eq!(r.accept(&sign(without_creator, 2), NOW), Err(Refused::Protected));
+    let mut by_member = members(9, &[1, 2, 3]);
+    by_member.rules = 2;
+    assert_eq!(r.accept(&sign(by_member, 3), NOW), Err(Refused::NotAllowed));
+}
+
+#[test]
+fn a_held_list_counts_after_those_before_it_or_the_service() {
+    let list = |version, who: &[u8]| sign(members(version, who), 2);
+    let fresh = || rooms(1, members(1, &[1, 2, 3]));
+
+    let mut r = fresh();
+    assert!(r.accept(&list(3, &[1, 2, 3, 4, 5]), NOW).unwrap().held);
+    assert!(r.accept(&list(2, &[1, 2, 3, 4]), NOW).unwrap().changed);
+    assert_eq!((version(&r), peers(&r, NOW)), (3, vec![2, 3, 4, 5]));
+
+    // The service has compared each version with the one before.
+    let mut r = fresh();
+    assert!(r.accept_confirmed(&list(7, &[1, 2]), NOW).unwrap().changed);
+    assert_eq!((version(&r), peers(&r, NOW)), (7, vec![2]));
+    // It is not trusted with anything else.
     assert_eq!(
-        r.accept(&sign(members(9, &[2, 3]), 2), NOW),
+        r.accept_confirmed(&list(9, &[2, 3]), NOW),
         Err(Refused::Protected)
     );
+    let by_member = sign(members(9, &[1, 2, 3]), 3);
+    assert_eq!(r.accept_confirmed(&by_member, NOW), Err(Refused::NotAllowed));
+
+    // The first list that a device sees has none before it.
+    let mut r = Rooms::new(keys(), id(3), address(3)).unwrap();
+    r.add_room(id(ROOM)).unwrap();
+    accept_all(&mut r, &[sign(room_doc(1), ROOM), sign(rules(1), ROOM)], NOW);
+    assert!(r.accept(&list(NOW, &[1, 2, 3]), NOW).unwrap().held);
+    assert!(r.accept_confirmed(&list(4, &[1, 2, 3]), NOW).unwrap().changed);
+
+    // The room key may skip, and whatever it signs is newer than what an admin made up.
+    let mut r = fresh();
+    r.accept(&list(NOW, &[1, 2, 3]), NOW).unwrap();
+    let docs = r.remove(&id(ROOM), &key(ROOM), &id(2), NOW).unwrap();
+    accept_all(&mut r, &docs, NOW);
+    r.accept(&sign(members(9, &[1, 3]), ROOM), NOW).unwrap_err(); // older rules
+    assert_eq!(peers(&r, NOW), [3]);
 }
 
 #[test]
@@ -424,51 +492,203 @@ fn only_is_enforced_by_both_sides() {
 }
 
 #[test]
-fn an_address_belongs_to_the_first_device() {
-    let mut r = rooms(1, members(1, &[1, 2, 3]));
-    let mut list = members(1, &[1, 5, 6, 7]);
-    list.members[1].ip = Ipv4Addr::from(ip(2)); // of device 2
-    list.members[2].ip = Ipv4Addr::from(ip(1)); // ours
-    let twin = member(3);
-    list.members.push(alan_core::documents::Member {
-        ip: ip(33).into(), // a second address for device 3
-        ..twin
-    });
-    list.members[0].ip = ip(11).into(); // another one for us
-    let change = other_room(&mut r, list);
-    let taken: Vec<_> = change
-        .warnings
-        .iter()
-        .map(|w| match w {
-            Warning::AddressTaken { id, .. } => *id,
-            w => panic!("{w:?}"),
-        })
-        .collect();
-    assert_eq!(taken, [id(1), id(5), id(6), id(3)]);
-    let access = r.access(NOW);
-    assert_eq!(access.ip, Ipv4Addr::from(ip(1)));
-    assert_eq!(access.peers[&id(2)].ip, Ipv4Addr::from(ip(2)));
-    assert_eq!(peers(&r, NOW), [2, 3]);
+fn an_address_needs_its_proof() {
+    let of = |device: u8, at: u8| address_at(device, ip(at));
+    let forged = Address {
+        ip: ip(9).into(),
+        ..address(5)
+    };
+    assert_eq!(
+        Rooms::new(keys(), id(5), forged.clone()).err(),
+        Some(Refused::AddressNotProven)
+    );
+    let outside = address_at(5, [192, 168, 1, 1]);
+    assert_eq!(
+        Rooms::new(keys(), id(5), outside).err(),
+        Some(Refused::BadAddress)
+    );
 
-    // A removed device keeps its address; a join cannot take one either.
+    // Device 5 wants the address of a gateway in another room, with an invite that it has.
+    let mut r = rooms(1, members(1, &[1, 2, 3]));
+    r.accept(&sign(invite(INVITE), 2), NOW).unwrap();
+    let thief = |address: &Address| {
+        let join = Join::new(id(ROOM), id(INVITE), &key(5), "m5", address);
+        sign(join, INVITE)
+    };
+    assert_eq!(r.accept(&thief(&forged), NOW), Err(Refused::AddressNotProven));
+    // An admin lists the gateway with another address, to shut it out.
+    let mut list = members(2, &[1, 2, 3, 9]);
+    list.members[3].ip = [10, 213, 200, 200].into();
+    assert_eq!(r.accept(&sign(list, 2), NOW), Err(Refused::AddressNotProven));
+    let change = other_room(&mut r, members(1, &[1, 9]));
+    assert!(change.warnings.is_empty());
+    assert_eq!(r.access(NOW).peers[&id(9)].ip, Ipv4Addr::from(ip(9)));
+    // The invite is still good for an honest address.
+    r.accept(&thief(&of(5, 5)), NOW).unwrap();
+    assert_eq!(peers(&r, NOW), [2, 3, 5, 9]);
+}
+
+/// The control service gives an address to somebody else at some time, so there can be two proofs for one.
+#[test]
+fn an_address_belongs_to_the_first_device_until_it_has_left() {
+    let mut r = rooms(1, members(1, &[1, 2, 3]));
+    let mut list = members(1, &[1, 5, 6]);
+    let taken = address_at(5, ip(3));
+    (list.members[1].ip, list.members[1].ip_sig) = (taken.ip, taken.ip_sig);
+    let change = other_room(&mut r, list);
+    let expected = Warning::AddressTaken {
+        id: id(5),
+        ip: ip(3).into(),
+    };
+    assert_eq!(change.warnings, [expected]);
+    assert_eq!(peers(&r, NOW), [2, 3, 6]);
+
     let docs = r.remove(&id(ROOM), &key(2), &id(3), NOW).unwrap();
     accept_all(&mut r, &docs, NOW);
+    assert_eq!(peers(&r, NOW), [2, 5, 6]);
+    assert_eq!(r.access(NOW).peers[&id(5)].ip, Ipv4Addr::from(ip(3)));
+
+    // The same for a device that only had joined.
+    let mut r = rooms(1, members(1, &[1, 2, 3]));
     r.accept(&sign(invite(INVITE), 2), NOW).unwrap();
-    let thief = Join::new(id(ROOM), id(INVITE), &key(8), "m8", ip(3).into());
-    let change = r.accept(&sign(thief, INVITE), NOW).unwrap();
-    assert!(matches!(change.warnings[..], [Warning::AddressTaken { .. }]));
-    assert_eq!(peers(&r, NOW), [2]);
-    let list = r.renew(&id(ROOM), &key(2), NOW).unwrap();
-    r.accept(&list, NOW).unwrap();
+    r.accept(&sign(join(INVITE, 5), INVITE), NOW).unwrap();
+    let mut list = members(1, &[1, 9]);
+    let same = address_at(9, ip(5));
+    (list.members[1].ip, list.members[1].ip_sig) = (same.ip, same.ip_sig);
+    other_room(&mut r, list);
+    assert_eq!(peers(&r, NOW), [2, 3, 5]);
+    let doc = r.close_invite(&id(ROOM), &key(2), &id(INVITE), NOW).unwrap();
+    r.accept(&doc, NOW).unwrap();
+    assert_eq!(peers(&r, NOW), [2, 3, 9]);
+}
+
+fn numbered(n: u32) -> Secret {
+    let mut bytes = [7u8; 32];
+    bytes[..4].copy_from_slice(&n.to_be_bytes());
+    Secret::from_bytes(&bytes)
+}
+
+fn invite_by(by: &Secret, invite: &Secret, expires: u64) -> Envelope {
+    let doc = Invite {
+        room: id(ROOM),
+        invite: invite.id(),
+        expires,
+        label: "".into(),
+    };
+    Signed::new(doc, by).unwrap().into_envelope()
+}
+
+#[test]
+fn a_member_does_not_use_up_the_invites() {
+    let mut r = rooms(1, members(1, &[1, 3]));
+    let mut open = rules(2);
+    (open.invite, open.admins) = (Who::Members, vec![]);
+    r.accept(&sign(open, ROOM), NOW).unwrap();
+    for n in 0..MAX_INVITES_OF_MEMBER as u32 {
+        let key_ = numbered(n);
+        r.accept(&invite_by(&key(3), &key_, NOW + DAY), NOW).unwrap();
+        let again = Join::new(id(ROOM), key_.id(), &key(3), "x", &address(3));
+        let again = Signed::new(again, &key_).unwrap().into_envelope();
+        assert_eq!(r.accept(&again, NOW), Err(Refused::AlreadyIn));
+    }
+    assert_eq!(r.merge_joins(&id(ROOM), &key(ROOM), NOW), Ok(None));
+}
+
+/// However full its lists are, a room can be changed.
+#[test]
+fn no_limit_prevents_a_change() {
+    let made_up = |n: u32| Id::from_bytes(*numbered(n).id().as_bytes());
+    let mut list = members(1, &[1, 2, 3, 4]);
+    list.closed_invites = (0..MAX_CLOSED_INVITES as u32).map(made_up).collect();
+    list.removed = (5000..5000 + MAX_REMOVED as u32).map(made_up).collect();
+    let first = list.removed[0];
+    let mut r = rooms(1, list);
+    r.accept(&sign(invite(INVITE), 2), NOW).unwrap();
+    r.accept(&sign(join(INVITE, 5), INVITE), NOW).unwrap();
+    r.accept(&sign(invite(0x41), 2), NOW).unwrap();
+
+    let docs = r.remove(&id(ROOM), &key(2), &id(3), NOW).unwrap();
+    accept_all(&mut r, &docs, NOW);
+    let doc = r.close_invite(&id(ROOM), &key(2), &id(0x41), NOW).unwrap();
+    r.accept(&doc, NOW).unwrap();
+    assert_eq!(peers(&r, NOW), [2, 4, 5]);
     let list = r.room(&id(ROOM)).unwrap().member_list().unwrap();
-    assert!(list.get(&id(8)).is_none() && list.closed_invites.contains(&id(INVITE)));
+    assert!(list.removed.contains(&id(3)) && !list.removed.contains(&first));
+    assert_eq!(list.closed_invites.len(), MAX_CLOSED_INVITES);
+    assert!(list.closed_invites.contains(&id(0x41)));
+
+    let change = RulesChange {
+        invite: Some(Who::Owner),
+        ..Default::default()
+    };
+    let docs = r.change_rules(&key(ROOM), change, NOW).unwrap();
+    accept_all(&mut r, &docs, NOW);
+    r.renew(&id(ROOM), &key(2), NOW).unwrap();
+}
+
+#[test]
+fn a_list_near_the_largest_size_can_be_changed() {
+    let mut r = rooms(1, members(1, &[1, 2, 3]));
+    let mut list = members(2, &[1, 2, 3]);
+    let ids: Vec<Id> = (0..245).map(|n| numbered(n).id()).collect();
+    for (n, id) in ids.iter().enumerate() {
+        let mut m = member(1);
+        let given = Address::sign(&key(ADDRESS), id, [10, 213, 90, 1 + n as u8].into());
+        (m.id, m.ip, m.ip_sig) = (*id, given.ip, given.ip_sig);
+        list.members.push(m);
+    }
+    list.closed_invites = (5000..5900).map(|n| numbered(n).id()).collect();
+    // `only` fills it up to the brim.
+    let size = |l: &Members| Signed::new(l.clone(), &key(ROOM)).map(|_| ());
+    for at in 3..list.members.len() {
+        let others = ids.iter().filter(|id| **id != list.members[at].id);
+        let mut only: Vec<Id> = others.copied().collect();
+        list.members[at].only = Some(only.clone());
+        if size(&list).is_ok() {
+            continue;
+        }
+        while size(&list).is_err() {
+            only.pop();
+            list.members[at].only = Some(only.clone());
+        }
+        break;
+    }
+    assert!(size(&list).is_ok());
+    r.accept(&sign(list, ROOM), NOW).unwrap();
+    r.accept(&sign(invite(INVITE), 2), NOW).unwrap();
+    r.accept(&sign(join(INVITE, 5), INVITE), NOW).unwrap();
+    // The join has no room, but does not stand in the way.
+    assert_eq!(
+        r.merge_joins(&id(ROOM), &key(2), NOW).err(),
+        Some(Refused::TooLarge)
+    );
+    let doc = r.close_invite(&id(ROOM), &key(2), &id(0x77), NOW).unwrap();
+    r.accept(&doc, NOW).unwrap();
+    let docs = r.remove(&id(ROOM), &key(2), &id(3), NOW).unwrap();
+    accept_all(&mut r, &docs, NOW);
+    assert_eq!(peers(&r, NOW), [2, 5]);
+}
+
+#[test]
+fn a_list_can_be_built_without_a_join() {
+    let mut r = rooms(1, members(1, &[1, 2, 3]));
+    for (n, device) in [(0x40, 4), (0x41, 5)] {
+        r.accept(&sign(invite(n), 2), NOW).unwrap();
+        r.accept(&sign(join(n, device), n), NOW).unwrap();
+    }
+    let without = r.without_joins(&id(ROOM), [id(0x40)].into());
+    let docs = without.remove(&id(ROOM), &key(2), &id(3), NOW).unwrap();
+    accept_all(&mut r, &docs, NOW);
+    assert_eq!(peers(&r, NOW), [2, 5]);
+    assert_eq!(r.accept(&sign(join(0x40, 4), 0x40), NOW), Err(Refused::Closed));
 }
 
 #[test]
 fn leaving_a_room_frees_what_it_introduced() {
-    let mut r = Rooms::new(id(ALAN), id(1), ip(1).into());
+    let mut r = Rooms::new(keys(), id(1), address(1)).unwrap();
     let mut squatter = members(1, &[1, 5]);
-    squatter.members[1].ip = ip(2).into();
+    let same = address_at(5, ip(2));
+    (squatter.members[1].ip, squatter.members[1].ip_sig) = (same.ip, same.ip_sig);
     other_room(&mut r, squatter);
     r.add_room(id(ROOM)).unwrap();
     let docs = [
@@ -483,7 +703,7 @@ fn leaving_a_room_frees_what_it_introduced() {
 
     // Versions seen before leaving still count after coming back.
     r.leave(&id(ROOM)).unwrap();
-    let mut r = Rooms::restore(&r.save(), id(ALAN), id(1)).unwrap();
+    let mut r = Rooms::restore(&r.save(), keys(), id(1)).unwrap();
     assert_eq!(r.accept(&docs[0], NOW), Err(Refused::UnknownRoom));
     r.add_room(id(ROOM)).unwrap();
     accept_all(&mut r, &docs[..2], NOW);
@@ -510,7 +730,8 @@ fn a_full_room_and_too_many_rooms() {
                 .try_into()
                 .unwrap(),
         );
-        m.ip = Ipv4Addr::new(10, 213, 80, 1 + n as u8);
+        let given = Address::sign(&key(ADDRESS), &m.id, [10, 213, 80, 1 + n as u8].into());
+        (m.ip, m.ip_sig) = (given.ip, given.ip_sig);
         list.members.push(m);
     }
     let mut r = rooms(1, list);
@@ -567,16 +788,20 @@ fn stored_state_is_checked() {
     r.accept(&sign(invite(INVITE), 2), NOW).unwrap();
     r.accept(&sign(join(INVITE, 4), INVITE), NOW).unwrap();
     let saved = r.save();
-    let restored = Rooms::restore(&saved, id(ALAN), id(1)).unwrap();
+    let other = RootKeys {
+        address: id(3),
+        ..keys()
+    };
+    let restored = Rooms::restore(&saved, keys(), id(1)).unwrap();
     assert_eq!(restored, r);
-    assert_eq!(Rooms::restore(&saved, id(ALAN), id(2)), Err(Refused::Damaged));
-    assert_eq!(Rooms::restore(&saved, id(3), id(1)), Err(Refused::Damaged));
-    assert_eq!(Rooms::restore(b"{}", id(ALAN), id(1)), Err(Refused::Damaged));
+    assert_eq!(Rooms::restore(&saved, keys(), id(2)), Err(Refused::Damaged));
+    assert_eq!(Rooms::restore(&saved, other, id(1)), Err(Refused::Damaged));
+    assert_eq!(Rooms::restore(b"{}", keys(), id(1)), Err(Refused::Damaged));
     let text = String::from_utf8(saved).unwrap();
     let altered = text.replacen("\"version\":3", "\"version\":2", 1);
     assert_ne!(altered, text);
     assert_eq!(
-        Rooms::restore(altered.as_bytes(), id(ALAN), id(1)),
+        Rooms::restore(altered.as_bytes(), keys(), id(1)),
         Err(Refused::Damaged)
     );
     let mut restored = restored;

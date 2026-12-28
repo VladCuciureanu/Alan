@@ -1,33 +1,56 @@
-//! Which device an address belongs to: the first one seen with it, over all rooms.
+//! Which device has which address. The control service gives them out and signs that; a device believes only that
+//! signature, and among several proven ones the first that it saw.
 
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
+use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
 
-use crate::Id;
+use crate::{Id, Refused, Result, Secret, documents::check_address, keys::hex};
 
-/// Of the addresses that one room can introduce. Far more than a room has members, and it keeps a room that lists
-/// ever new devices from filling the table.
-const MAX_PER_ROOM: usize = 2000;
-
+/// The address of one device, as the control service hands it out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Vec<Claim>", into = "Vec<Claim>")]
-pub(crate) struct Addresses {
-    by_ip: BTreeMap<Ipv4Addr, Claim>,
-    by_id: BTreeMap<Id, Ipv4Addr>,
+pub struct Address {
+    pub ip: Ipv4Addr,
+    /// The address key's signature over the device and the address.
+    pub ip_sig: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Claim {
-    ip: Ipv4Addr,
-    id: Id,
-    /// Where this was first seen; `None` for this device itself.
-    room: Option<Id>,
+impl Address {
+    /// What the control service does. Here it is for tests.
+    pub fn sign(address_key: &Secret, device: &Id, ip: Ipv4Addr) -> Self {
+        let ip_sig = HEXLOWER.encode(&address_key.sign(&text(device, ip)));
+        Address { ip, ip_sig }
+    }
+
+    /// Whether this address is usable at all and was given to this device.
+    pub fn check(&self, address_key: &Id, device: &Id) -> Result<()> {
+        check_address(self.ip)?;
+        check_proof(address_key, device, self.ip, &self.ip_sig)
+    }
+}
+
+pub(crate) fn check_proof(address_key: &Id, device: &Id, ip: Ipv4Addr, ip_sig: &str) -> Result<()> {
+    let signature = hex(ip_sig).ok_or(Refused::AddressNotProven)?;
+    let result = address_key.verify(&text(device, ip), &signature);
+    result.map_err(|_| Refused::AddressNotProven)
+}
+
+fn text(device: &Id, ip: Ipv4Addr) -> Vec<u8> {
+    [b"alan/v1/address\0", device.as_bytes().as_slice(), &ip.octets()].concat()
+}
+
+/// The addresses that count here: of this device, and of those in one of its rooms. Only proven ones may come in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<(Ipv4Addr, Id)>", into = "Vec<(Ipv4Addr, Id)>")]
+pub(crate) struct Addresses {
+    by_ip: BTreeMap<Ipv4Addr, Id>,
+    by_id: BTreeMap<Id, Ipv4Addr>,
 }
 
 impl Addresses {
     pub fn new(id: Id, ip: Ipv4Addr) -> Self {
-        vec![Claim { ip, id, room: None }].into()
+        vec![(ip, id)].into()
     }
 
     pub fn holds(&self, id: &Id, ip: Ipv4Addr) -> bool {
@@ -35,41 +58,33 @@ impl Addresses {
     }
 
     /// Whether the address is this device's, now or already before.
-    pub fn claim(&mut self, id: Id, ip: Ipv4Addr, room: Id) -> bool {
+    pub fn claim(&mut self, id: Id, ip: Ipv4Addr) -> bool {
         if self.by_ip.contains_key(&ip) || self.by_id.contains_key(&id) {
             return self.holds(&id, ip);
         }
-        if self.by_ip.values().filter(|c| c.room == Some(room)).count() >= MAX_PER_ROOM {
-            return false;
-        }
         self.by_id.insert(id, ip);
-        let room = Some(room);
-        self.by_ip.insert(ip, Claim { ip, id, room });
+        self.by_ip.insert(ip, id);
         true
     }
 
-    /// Forgets what a room introduced, when this device leaves it. `other` finds another room with the same entry.
-    pub fn leave(&mut self, room: &Id, other: impl Fn(&Id, Ipv4Addr) -> Option<Id>) {
-        for claim in self.by_ip.values_mut().filter(|c| c.room == Some(*room)) {
-            claim.room = other(&claim.id, claim.ip).or(claim.room);
-        }
-        self.by_ip.retain(|_, c| c.room != Some(*room));
-        let by_ip = &self.by_ip;
-        self.by_id.retain(|_, ip| by_ip.contains_key(ip));
+    /// Frees the addresses of all others.
+    pub fn keep(&mut self, counts: impl Fn(&Id, Ipv4Addr) -> bool) {
+        self.by_ip.retain(|ip, id| counts(id, *ip));
+        self.by_id.retain(|id, ip| counts(id, *ip));
     }
 }
 
-impl From<Vec<Claim>> for Addresses {
-    fn from(claims: Vec<Claim>) -> Self {
+impl From<Vec<(Ipv4Addr, Id)>> for Addresses {
+    fn from(claims: Vec<(Ipv4Addr, Id)>) -> Self {
         Addresses {
-            by_ip: claims.iter().map(|c| (c.ip, *c)).collect(),
-            by_id: claims.iter().map(|c| (c.id, c.ip)).collect(),
+            by_ip: claims.iter().copied().collect(),
+            by_id: claims.iter().map(|(ip, id)| (*id, *ip)).collect(),
         }
     }
 }
 
-impl From<Addresses> for Vec<Claim> {
+impl From<Addresses> for Vec<(Ipv4Addr, Id)> {
     fn from(addresses: Addresses) -> Self {
-        addresses.by_ip.into_values().collect()
+        addresses.by_ip.into_iter().collect()
     }
 }

@@ -23,6 +23,7 @@ use windows::{
             FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
             GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
         },
+        System::Com::CoCreateGuid,
         UI::Shell::FOLDERID_ProgramData,
     },
     core::{HRESULT, PCWSTR, PWSTR},
@@ -56,13 +57,16 @@ pub fn prepare(path: &Path, trusted: &Trusted) -> Result<()> {
         Found::Ours => return Ok(()),
         Found::Nothing => {}
         Found::Planted => {
-            let aside = (1..100)
-                .map(|n| path.with_extension(format!("not-ours-{n}")))
-                .find(|p| p.symlink_metadata().is_err())
-                .context("too many planted folders")?;
+            // A name that nobody can occupy in advance.
+            let aside = path.with_extension(format!("not-ours-{}", random()?));
             // Moves a link itself, not what it points to.
-            std::fs::rename(path, &aside)
-                .with_context(|| format!("{} is not ours, and cannot be moved aside", path.display()))?;
+            std::fs::rename(path, &aside).with_context(|| {
+                format!(
+                    "Another program made the folder {} and holds it open. Restart Windows, delete or rename that \
+                     folder, and try again",
+                    path.display()
+                )
+            })?;
         }
         // Moving this one aside would silently replace the user's identity.
         Found::Opened(rights) => bail!(
@@ -91,6 +95,11 @@ pub fn delete(path: &Path, trusted: &Trusted) -> Result<()> {
         }
         Found::Nothing | Found::Planted => Ok(()),
     }
+}
+
+fn random() -> Result<String> {
+    // SAFETY: no arguments.
+    Ok(format!("{:?}", unsafe { CoCreateGuid()? }).to_lowercase())
 }
 
 fn sddl(Trusted(accounts): &Trusted) -> String {
@@ -249,13 +258,46 @@ mod tests {
         assert_eq!(look_at(&link, &trusted).unwrap(), Found::Ours);
         assert_eq!(fs::read_dir(&link).unwrap().count(), 0);
         assert!(target.join("important").exists());
-        assert!(dir.path().join("Link.not-ours-1").symlink_metadata().is_ok());
+        let aside = |name: &str| {
+            let entries = fs::read_dir(dir.path()).unwrap();
+            let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+            names
+                .filter(|n| n.starts_with(&format!("{name}.not-ours-")))
+                .count()
+        };
+        assert_eq!(aside("Link"), 1);
 
         // A file in the way.
         let file = dir.path().join("File");
         fs::write(&file, "x").unwrap();
         prepare(&file, &trusted).unwrap();
         assert!(file.is_dir());
+    }
+
+    #[test]
+    fn many_planted_folders_do_not_get_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = this_user().unwrap();
+        let trusted = [me.as_str()];
+        let trusted = Trusted(&trusted);
+        let path = dir.path().join("Alan");
+        for n in 1..150 {
+            fs::create_dir(dir.path().join(format!("Alan.not-ours-{n}"))).unwrap();
+        }
+        fs::write(&path, "x").unwrap();
+        prepare(&path, &trusted).unwrap();
+        assert_eq!(look_at(&path, &trusted).unwrap(), Found::Ours);
+    }
+
+    #[test]
+    fn a_planted_folder_that_is_held_open_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Alan");
+        fs::create_dir(&path).unwrap();
+        let _held = fs::File::create(path.join("held")).unwrap();
+        let error = prepare(&path, &SYSTEM).unwrap_err().to_string();
+        assert!(error.contains(path.to_str().unwrap()), "{error}");
+        assert!(path.join("held").exists());
     }
 
     #[test]

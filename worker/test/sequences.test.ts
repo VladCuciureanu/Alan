@@ -26,7 +26,7 @@ afterAll(() => {
 
 beforeEach(async () => {
 	await runInDurableObject(control(), (_, { storage: { sql } }) => {
-		for (const table of ["meta", "devices", "rooms", "closed", "access", "invites"]) sql.exec(`DELETE FROM ${table}`);
+		for (const table of ["meta", "devices", "rooms", "closed", "access", "invites", "shares"]) sql.exec(`DELETE FROM ${table}`);
 		for (const { id, ip } of devices.values()) {
 			sql.exec("INSERT INTO devices (id, ip, created, seen, nonces) VALUES (?, ?, 0, 0, '[]')", id, ip);
 		}
@@ -77,6 +77,11 @@ it.each(vectors.sequences)("$name", async ({ name, before, then, ok, reason }) =
 	const skips = last.type === "members" && last.by !== body(last).room && body(last).version > seen + 1;
 	if (skips) skipped.push(name);
 	if (skips) expect(answer.json.error).toBe("conflict");
+	else if (reason === "already_in") {
+		// The device gets the room, as when it asks twice, but the invite is not used up.
+		expect(answer.status).toBe(200);
+		expect(answer.json.joins).not.toContainEqual(last);
+	}
 	else if (ok) expect(answer.status).toBeLessThan(300);
 	else {
 		// An invite that the Worker never saw looks like one that does not exist.

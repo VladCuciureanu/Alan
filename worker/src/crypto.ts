@@ -60,6 +60,29 @@ export function prefixed(prefix: string, body: Uint8Array): Uint8Array<ArrayBuff
 	return out;
 }
 
+/** What the address key signs: this address belongs to this device. */
+export const addressMessage = (id: string, ip: string) =>
+	prefixed("alan/v1/address\0", new Uint8Array([...fromHex(id), ...ip.split(".").map(Number)]));
+
+export interface Signer {
+	id: string;
+	sign(message: Uint8Array<ArrayBuffer>): Promise<string>;
+}
+
+/** Null if this is not a seed of 64 hex digits. */
+export async function signerOf(seed: string | undefined): Promise<Signer | null> {
+	const text = seed?.trim();
+	if (!isHex(text, 32)) return null;
+	const pkcs8 = fromHex("302e020100300506032b657004220420" + text);
+	const key = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
+	const { x } = (await crypto.subtle.exportKey("jwk", key)) as JsonWebKey;
+	const raw = atob(x!.replaceAll("-", "+").replaceAll("_", "/"));
+	return {
+		id: toHex(Uint8Array.from(raw, (c) => c.charCodeAt(0))),
+		sign: async (message) => toHex(await crypto.subtle.sign({ name: "Ed25519" }, key, message)),
+	};
+}
+
 /** What an invite's key signs so that a device may register. */
 export const deviceMessage = (id: string) => prefixed("alan/v1/device\0", fromHex(id));
 

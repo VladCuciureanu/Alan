@@ -68,10 +68,12 @@ Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent
 - A room is dead when `members` has expired: nobody is allowed.
 - A device in `registry.banned` is allowed nowhere.
 - An admin's `members` that skips versions is held, not applied, until the Worker or the versions in between confirm it.
-  The room key may skip.
-- Closed invites leave `closed_invites` when the invite itself has expired. No limit on a list ever prevents a removal.
+  The room key may skip. The first list of a room is held in the same way if an admin signed it.
+- Closed invites leave `closed_invites` when the invite itself has expired; one cancelled with a join pending stays 31 days longer. No limit on a list ever prevents a removal.
 - An address belongs to the first device id seen with it, over all rooms; removal from every room frees it. A document that gives it to another id is
   accepted, but that entry is ignored and reported.
+- Only the hosting decides who reaches a hosted port: what its program sends, also as a broadcast, opens no way back. The same
+  goes for a port that is no longer hosted, until its program was silent for 120 s.
 
 ## Permission between two devices
 
@@ -209,6 +211,9 @@ owner's `alan.key` is put into that folder as a plain file by an administrator a
 While on, and never otherwise: one name rule (NRPT, own id, gone after a restart of Windows) and firewall rules in the group
 `Alan` on our adapter only: a block for the never-open ports, and one permission per hosted port from `10.213.0.0/16`. A crash
 makes Windows start the service once more, which cleans up.
+
+The adapter belongs to the whole PC: while Alan is on, programs of every Windows user on it can use the network. An elevated
+client counts as one only if it opened the pipe with SECURITY_IDENTIFICATION and static tracking.
 
 ## Names
 

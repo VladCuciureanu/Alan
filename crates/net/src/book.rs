@@ -4,12 +4,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
     sync::Mutex,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use alan_core::{
-    Id, Refused, Secret,
+    Id, Refused, RootKeys, Secret,
+    addresses::Address,
     dns::Names,
+    documents::MAX_MEMBERS,
     envelope::Envelope,
     filter::{Filter, Hosted, Port},
     rooms::{Access, Change, Right, Room, Rooms},
@@ -19,6 +21,7 @@ use tokio::sync::{Notify, watch};
 use tracing::{error, info, warn};
 
 use crate::{
+    daemon::Failure,
     store::{Loaded, Settings, Store, StoreError},
     util::{lock, now, unix_now},
 };
@@ -32,9 +35,21 @@ pub struct Hosting {
     pub ports: Vec<Port>,
 }
 
+/// Between two fetches of a room that documents of others caused.
+const BETWEEN_FETCHES: Duration = Duration::from_secs(60);
+
+/// Whose documents they are, or who passes them on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    ControlService,
+    Member,
+    /// Not permitted, or not yet.
+    Visitor,
+}
+
 pub struct Book {
     pub store: Store,
-    pub alan: Id,
+    keys: RootKeys,
     pub me: Id,
     device: Secret,
     inner: Mutex<Inner>,
@@ -42,8 +57,15 @@ pub struct Book {
     filter: Mutex<Filter>,
     changed: watch::Sender<u64>,
     /// Rooms to fetch from the control service, because a document did not fit what is known.
-    wanted: Mutex<BTreeSet<Id>>,
-    pub wants: Notify,
+    wanted: Mutex<Wanted>,
+    wants: Notify,
+}
+
+#[derive(Default)]
+struct Wanted {
+    rooms: BTreeSet<Id>,
+    /// When each was fetched for this reason.
+    fetched: BTreeMap<Id, Instant>,
 }
 
 struct Inner {
@@ -60,12 +82,12 @@ struct Inner {
 }
 
 impl Book {
-    pub fn new(loaded: Loaded, alan: Id) -> Result<Self, StoreError> {
+    pub fn new(loaded: Loaded, keys: RootKeys) -> Result<Self, StoreError> {
         let me = loaded.device.id();
         let damaged = |_| StoreError::Damaged(loaded.store.rooms_file());
-        let rooms = loaded.rooms.map(|saved| Rooms::restore(&saved, alan, me));
+        let rooms = loaded.rooms.map(|saved| Rooms::restore(&saved, keys, me));
         let book = Book {
-            alan,
+            keys,
             me,
             device: loaded.device,
             inner: Mutex::new(Inner {
@@ -100,16 +122,23 @@ impl Book {
         lock(&self.inner).rooms.as_ref().map(Rooms::ip)
     }
 
-    /// Takes the address that the control service gave this device. It never changes again.
-    pub fn registered(&self, ip: Ipv4Addr) -> Result<(), StoreError> {
+    pub fn address(&self) -> Option<Address> {
+        lock(&self.inner).rooms.as_ref().map(|r| r.address().clone())
+    }
+
+    /// Takes the address that the control service gave this device, if it is one. It never changes again.
+    pub fn registered(&self, address: Address) -> Result<(), Failure> {
         let mut inner = lock(&self.inner);
         if let Some(rooms) = &inner.rooms {
-            if rooms.ip() != ip {
-                warn!("the control service names {ip} as the address of this device: ignored");
+            if rooms.ip() != address.ip {
+                warn!(
+                    "the control service names {} as the address of this device: ignored",
+                    address.ip
+                );
             }
             return Ok(());
         }
-        let rooms = Rooms::new(self.alan, self.me, ip);
+        let rooms = Rooms::new(self.keys, self.me, address)?;
         self.store.save_rooms(&rooms.save())?;
         inner.settings.registered = true;
         self.store.save_settings(&inner.settings)?;
@@ -145,10 +174,13 @@ impl Book {
     }
 
     /// Checks a document and, if it is new, stores and applies it.
-    pub fn accept(&self, envelope: &Envelope) -> Result<Change, Refused> {
+    pub fn accept(&self, envelope: &Envelope, from: From) -> Result<Change, Refused> {
         let mut inner = lock(&self.inner);
         let rooms = inner.rooms.as_mut().ok_or(Refused::UnknownRoom)?;
-        let result = rooms.accept(envelope, unix_now());
+        let result = match from {
+            From::ControlService => rooms.accept_confirmed(envelope, unix_now()),
+            From::Member | From::Visitor => rooms.accept(envelope, unix_now()),
+        };
         match &result {
             Ok(change) if change.changed => {
                 for warning in &change.warnings {
@@ -163,30 +195,62 @@ impl Book {
     }
 
     /// Accepts what others sent. Older or repeated documents are normal; what does not fit yet makes this device
-    /// ask the control service.
-    pub fn take(&self, envelope: &Envelope, room: Option<&Id>, from: &str) {
-        match self.accept(envelope) {
-            Ok(_) | Err(Refused::Older | Refused::Closed | Refused::Used | Refused::UnknownRoom) => {}
-            Err(Refused::MissingRules | Refused::WaitsForRules | Refused::MissingInvite) => {
-                room.inspect(|room| self.want(**room));
+    /// ask the control service about `room`, but not for a visitor.
+    pub fn take(&self, envelope: &Envelope, room: Option<&Id>, from: From) {
+        let result = self.accept(envelope, from);
+        match result {
+            Ok(Change { held: true, .. })
+            | Err(Refused::MissingRules | Refused::WaitsForRules | Refused::MissingInvite) => {
+                if from != From::Visitor {
+                    room.inspect(|room| self.want(**room));
+                }
             }
-            Err(e) => info!("refused a {} document from {from}: {e}", kind(envelope)),
+            Ok(_)
+            | Err(
+                Refused::Older | Refused::Closed | Refused::Used | Refused::AlreadyIn | Refused::UnknownRoom,
+            ) => {}
+            Err(e) => info!("refused a {} document from {from:?}: {e}", kind(envelope)),
         }
     }
 
-    pub fn want(&self, room: Id) {
-        if lock(&self.inner)
-            .rooms
-            .as_ref()
-            .is_some_and(|r| r.room(&room).is_some())
-        {
-            lock(&self.wanted).insert(room);
+    fn want(&self, room: Id) {
+        if self.knows(&room) {
+            lock(&self.wanted).rooms.insert(room);
             self.wants.notify_one();
         }
     }
 
-    pub fn take_wanted(&self) -> BTreeSet<Id> {
-        std::mem::take(&mut lock(&self.wanted))
+    fn knows(&self, room: &Id) -> bool {
+        let inner = lock(&self.inner);
+        inner.rooms.as_ref().is_some_and(|r| r.room(room).is_some())
+    }
+
+    /// Waits until rooms are to be fetched, each at most once in `BETWEEN_FETCHES`, and only while `may` allows it.
+    pub async fn wanted(&self, may: impl Fn() -> bool) -> BTreeSet<Id> {
+        const LOOK_AGAIN: Duration = Duration::from_secs(1);
+        loop {
+            let waiting = {
+                let mut wanted = lock(&self.wanted);
+                let Wanted { rooms, fetched } = &mut *wanted;
+                fetched.retain(|_, at| at.elapsed() < BETWEEN_FETCHES);
+                let due: BTreeSet<Id> = rooms
+                    .iter()
+                    .filter(|r| !fetched.contains_key(r))
+                    .copied()
+                    .collect();
+                if !due.is_empty() && may() {
+                    rooms.retain(|r| !due.contains(r));
+                    fetched.extend(due.iter().map(|r| (*r, Instant::now())));
+                    return due;
+                }
+                !rooms.is_empty()
+            };
+            if waiting {
+                tokio::time::sleep(LOOK_AGAIN).await;
+            } else {
+                self.wants.notified().await;
+            }
+        }
     }
 
     fn save(&self, inner: &Inner) {
@@ -215,6 +279,8 @@ impl Book {
             filter.set_lan_room(rooms.lan_room(inner.settings.lan_room));
             filter.set_find_lan_games(inner.settings.find_lan_games);
             inner.hosting.retain(|h| rooms.room(&h.room).is_some());
+            inner.online.retain(|room, _| rooms.room(room).is_some());
+            inner.closed.retain(|room| rooms.room(room).is_some());
             if let Err(e) = filter.set_hosted(&hosted(&inner.hosting), now) {
                 error!("cannot open the ports: {e}");
             }
@@ -307,8 +373,11 @@ impl Book {
         Ok(())
     }
 
-    pub fn set_online(&self, room: Id, ids: BTreeSet<Id>) {
-        lock(&self.inner).online.insert(room, ids);
+    pub fn set_online(&self, room: Id, ids: impl IntoIterator<Item = Id>) {
+        if self.knows(&room) {
+            let ids = ids.into_iter().take(MAX_MEMBERS).collect();
+            lock(&self.inner).online.insert(room, ids);
+        }
     }
 
     pub fn forget_online(&self) {
@@ -322,6 +391,9 @@ impl Book {
     }
 
     pub fn set_closed(&self, room: Id, closed: bool) {
+        if !self.knows(&room) {
+            return;
+        }
         let mut inner = lock(&self.inner);
         match closed {
             true => inner.closed.insert(room),

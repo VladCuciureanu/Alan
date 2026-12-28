@@ -24,7 +24,7 @@ use {
 };
 
 use crate::{
-    commands::Request,
+    commands::{Client, Request},
     daemon::{Daemon, Failure},
 };
 
@@ -34,7 +34,12 @@ const MAX_CONNECTIONS: usize = 16;
 const MAX_RUNNING: usize = 8;
 const BETWEEN_STATES: Duration = Duration::from_millis(500);
 
-pub async fn serve_connection(daemon: Daemon, stream: impl AsyncRead + AsyncWrite + Send + 'static) {
+/// `admin`: the other end has admin rights on this system.
+pub async fn serve_connection(
+    daemon: Daemon,
+    stream: impl AsyncRead + AsyncWrite + Send + 'static,
+    admin: bool,
+) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let connection = NEXT.fetch_add(1, Relaxed);
     let (read, mut write) = tokio::io::split(stream);
@@ -50,7 +55,13 @@ pub async fn serve_connection(daemon: Daemon, stream: impl AsyncRead + AsyncWrit
         }
     });
     let of_reader = daemon.clone();
-    tasks.spawn(async move { read_requests(of_reader, read, answers, connection).await });
+    tasks.spawn(async move {
+        let client = Client {
+            connection: Some(connection),
+            admin,
+        };
+        read_requests(of_reader, read, answers, client).await
+    });
     // The first to end ends the connection.
     tasks.join_next().await;
     tasks.abort_all();
@@ -61,7 +72,7 @@ async fn read_requests(
     daemon: Daemon,
     read: impl AsyncRead + Send + Unpin,
     answers: mpsc::Sender<String>,
-    connection: u64,
+    client: Client,
 ) {
     let mut read = BufReader::new(read);
     let running = Arc::new(Semaphore::new(MAX_RUNNING));
@@ -87,7 +98,7 @@ async fn read_requests(
                 // On its own, so that a closed window does not leave a new room half made.
                 Ok(request) => {
                     let work = daemon.clone();
-                    let work = tokio::spawn(async move { work.handle(request, Some(connection)).await });
+                    let work = tokio::spawn(async move { work.handle(request, client).await });
                     work.await
                         .unwrap_or_else(|_| Err(Failure::new("internal", "the service failed")))
                 }
@@ -124,9 +135,9 @@ async fn next_line(read: &mut (impl AsyncBufRead + Unpin)) -> Option<Vec<u8>> {
     (line.pop() == Some(b'\n')).then_some(line)
 }
 
-/// Accepts connections for as long as it is polled.
+/// Accepts connections for as long as it is polled. Only root has admin rights, except for tests.
 #[cfg(unix)]
-pub async fn listen(daemon: &Daemon, path: &str) -> Result<()> {
+pub async fn listen(daemon: &Daemon, path: &str, all_are_admins: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     use anyhow::Context;
@@ -148,8 +159,9 @@ pub async fn listen(daemon: &Daemon, path: &str) -> Result<()> {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let daemon = daemon.clone();
+                let admin = all_are_admins || stream.peer_cred().is_ok_and(|peer| peer.uid() == 0);
                 tokio::spawn(async move {
-                    serve_connection(daemon, stream).await;
+                    serve_connection(daemon, stream, admin).await;
                     drop(place);
                 });
             }
@@ -161,24 +173,28 @@ pub async fn listen(daemon: &Daemon, path: &str) -> Result<()> {
     }
 }
 
-/// A pipe for this user, for tests. The Windows service gives `listen_with` the access for the right users.
+/// A pipe for this user, for tests. Nobody has admin rights there unless all have them. The Windows service gives
+/// `listen_with` the access for the right users.
 #[cfg(windows)]
-pub async fn listen(daemon: &Daemon, path: &str) -> Result<()> {
+pub async fn listen(daemon: &Daemon, path: &str, all_are_admins: bool) -> Result<()> {
     listen_with(
         daemon,
         path,
         |options| options.create(path),
+        |_| all_are_admins,
         &watch::Sender::new(0),
     )
     .await
 }
 
-/// `create` makes one more end of the pipe with the options that it gets. `clients` follows how many are connected.
+/// `create` makes one more end of the pipe with the options that it gets. `is_admin` says of a new connection whether the
+/// other end has admin rights. `clients` follows how many are connected.
 #[cfg(windows)]
 pub async fn listen_with(
     daemon: &Daemon,
     path: &str,
     create: impl Fn(&ServerOptions) -> std::io::Result<NamedPipeServer>,
+    is_admin: impl Fn(&NamedPipeServer) -> bool,
     clients: &watch::Sender<usize>,
 ) -> Result<()> {
     let mut options = ServerOptions::new();
@@ -197,8 +213,9 @@ pub async fn listen_with(
         }
         clients.send_modify(|n| *n += 1);
         let (daemon, clients) = (daemon.clone(), clients.clone());
+        let admin = is_admin(&stream);
         tokio::spawn(async move {
-            serve_connection(daemon, stream).await;
+            serve_connection(daemon, stream, admin).await;
             clients.send_modify(|n| *n -= 1);
             drop(place);
         });

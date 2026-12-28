@@ -85,6 +85,7 @@ export const ro: Texts = {
   done: 'Gata',
   save: 'Salvează',
   saved: 'Salvat.',
+  notChanged: 'Nu s-a schimbat nimic.',
   back: 'Înapoi',
 
   // Rooms
@@ -276,6 +277,10 @@ export const ro: Texts = {
   banTitle: 'Blochezi pe {name}?',
   banText: 'Dispozitivul nu mai poate intra în nicio cameră până îl deblochezi.',
   shortNames: 'Nume scurte',
+  adminHelp: 'La fiecare schimbare de dispozitive sau nume scurte, Windows cere permisiunea. Apoi Alan arată ce s-ar schimba.',
+  adminAsking: 'Răspunde la întrebarea Windows, apoi la cea a lui Alan.',
+  needs_admin: 'Pentru asta e nevoie de drepturi de administrator.',
+  admin_failed: 'Nu a mers.',
   shortNamesHelp: 'Nume precum mygame.alan, care merg fără numele unei camere. Doar tu le poți da.',
   inRoom: 'în {room}',
   loading: 'Se încarcă…',

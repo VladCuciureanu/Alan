@@ -35,12 +35,17 @@ fn start(name: &str) -> Service {
 }
 
 fn spawn(state: &std::path::Path, pipe: &str) -> Child {
+    command(state, pipe).spawn().unwrap()
+}
+
+fn command(state: &std::path::Path, pipe: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_alan-service"));
     command
         .arg("console")
         .arg(state)
         .args([pipe, "http://127.0.0.1:9", &"11".repeat(32)]);
-    command.stderr(Stdio::null()).spawn().unwrap()
+    command.stderr(Stdio::null());
+    command
 }
 
 /// Read and write, or with exactly these rights, as the window does.
@@ -97,6 +102,45 @@ fn it_answers_its_user_and_ends_when_nobody_is_left() {
     };
     assert!(status.success());
     assert!(left.elapsed() > Duration::from_secs(8), "{:?}", left.elapsed());
+}
+
+/// These tests run without admin rights. `ALAN_ALL_ARE_ADMINS` is only in this build.
+#[test]
+fn an_ordinary_program_cannot_use_the_alan_key() {
+    const SECURITY_IDENTIFICATION: u32 = 0x1_0000;
+    let ban = json!({"id": 1, "do": "admin_ban", "device": "22".repeat(32), "banned": true});
+    let ask = |service: &Service, flags: Option<u32>| {
+        drop(open(&service.pipe, None).unwrap());
+        let mut options = File::options();
+        options.read(true).write(true);
+        flags.inspect(|flags| _ = options.security_qos_flags(*flags));
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut pipe = loop {
+            match options.open(&service.pipe) {
+                Err(e) if e.raw_os_error() == Some(231) && Instant::now() < end => {}
+                pipe => break pipe.unwrap(),
+            }
+        };
+        pipe.write_all(format!("{ban}\n").as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(pipe).read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["error"].clone()
+    };
+    let service = start("admin");
+    assert_eq!(ask(&service, None), "needs_admin");
+    assert_eq!(ask(&service, Some(SECURITY_IDENTIFICATION)), "needs_admin");
+
+    let state = tempfile::tempdir().unwrap();
+    let pipe = format!("{}-all", service.pipe);
+    let mut command = command(state.path(), &pipe);
+    let child = command.env("ALAN_ALL_ARE_ADMINS", "1").spawn().unwrap();
+    let service = Service {
+        child,
+        pipe,
+        _state: state,
+    };
+    // It gets as far as the key, which is not here.
+    assert_ne!(ask(&service, None), "needs_admin");
 }
 
 #[test]

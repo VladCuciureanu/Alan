@@ -16,9 +16,9 @@ import {
 } from "./docs";
 import { ApiError, Refused, type Reply } from "./errors";
 import type { Env, Signed } from "./index";
-import { deviceMessage, isHex, verify } from "./crypto";
+import { addressMessage, deviceMessage, isHex, type Signer, signerOf, verify } from "./crypto";
 import { CLOCK, Counter, LIMITS } from "./limits";
-import { checkInvite, checkMembers, isAdmin, isBanned, JOIN_AFTER_EXPIRY, mayInvite } from "./rooms";
+import { checkInvite, checkMembers, isAdmin, isBanned, JOIN_AFTER_EXPIRY, listed, mayInvite } from "./rooms";
 
 /**
  * All state of the control service, in one object. Every change is made in one go without waiting for anything in
@@ -34,6 +34,8 @@ interface RoomState {
 type InviteRow = { key: string; expires: number; doc: string; joined_by: string | null; joined: string | null };
 /** What a new device shows to be let in. */
 type Introduction = { room: string; invite: string; proof: string };
+/** Something of which there is so much a day. */
+type Share = [key: string, max: number];
 type Attachment = { id: string; rooms: string[] };
 
 const ok = (body: unknown, status = 200): Reply => ({ status, body: JSON.stringify(body) });
@@ -46,6 +48,7 @@ export class Control extends DurableObject<Env> {
 	private readonly failedDevices = new Counter(LIMITS.failedDevicesPerAddressHour, 3600);
 	private readonly messages = new WeakMap<WebSocket, { start: number; count: number }>();
 	private readonly admins: string[];
+	private signer: Promise<Signer | null> | undefined;
 	private cachedRegistry: Registry | null | undefined;
 
 	constructor(ctx: DurableObjectState, env: Env) {
@@ -56,17 +59,18 @@ export class Control extends DurableObject<Env> {
 			CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS devices (
 				id TEXT PRIMARY KEY, ip TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, seen INTEGER NOT NULL,
-				version TEXT, used INTEGER NOT NULL DEFAULT 0, nonces TEXT NOT NULL
+				version TEXT, nonces TEXT NOT NULL
 			) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS rooms (
-				id TEXT PRIMARY KEY, created_by TEXT NOT NULL, room TEXT NOT NULL, rules TEXT NOT NULL,
+				id TEXT PRIMARY KEY, made_by TEXT NOT NULL, created_by TEXT NOT NULL, room TEXT NOT NULL, rules TEXT NOT NULL,
 				members TEXT NOT NULL
 			) WITHOUT ROWID;
+			CREATE TABLE IF NOT EXISTS shares (key TEXT PRIMARY KEY, count INTEGER NOT NULL) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS closed (id TEXT PRIMARY KEY) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS access (id TEXT, room TEXT, PRIMARY KEY (id, room)) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS invites (
 				room TEXT, key TEXT, expires INTEGER NOT NULL, doc TEXT NOT NULL, joined_by TEXT, joined TEXT,
-				devices INTEGER NOT NULL DEFAULT 0,
+				posted_by TEXT NOT NULL, devices INTEGER NOT NULL DEFAULT 0,
 				PRIMARY KEY (room, key)
 			) WITHOUT ROWID;
 		`);
@@ -95,7 +99,6 @@ export class Control extends DurableObject<Env> {
 		if (!target) return this.createRoom(id, request.body);
 		if (method === "DELETE" && !part) return this.deleteRoom(id, target);
 
-		this.tidy(target);
 		if (!this.isMember(id, target)) throw new ApiError("not_found");
 		if (!part) return ok(this.view(target));
 		if (part === "room" || part === "rules") return this.putRules(id, target, part, request.body);
@@ -114,34 +117,40 @@ export class Control extends DurableObject<Env> {
 	private async register(request: Signed): Promise<Reply> {
 		const { id, address, body } = request;
 		const { version, invite } = registration(strictJson(body));
-		if (this.addressOf(id)) return this.registerAgain(request, version);
+		const key = await this.addressKey();
+		const answer = async (ip: string) => ok({ ip, ip_sig: await key.sign(addressMessage(id, ip)) });
+		if (this.addressOf(id)) return answer(this.registerAgain(request, version));
 
-		if (this.admins.includes(id)) return this.registerNew(request, version, null);
+		if (this.admins.includes(id)) return answer(this.registerNew(request, version, []));
 		// Counted before anything is waited for, so that many attempts at once do not slip through.
 		if (!this.failedDevices.take(address, seconds())) throw new ApiError("limit");
 		const proven = !!invite && (await verify(invite.invite, invite.proof, deviceMessage(id)));
 		if (this.addressOf(id)) {
 			this.failedDevices.giveBack(address);
-			return this.registerAgain(request, version);
+			return answer(this.registerAgain(request, version));
 		}
 		// One answer for every reason, and nothing is written.
-		if (!proven || !this.mayRegister(invite)) throw new ApiError("not_allowed");
+		const shares = proven ? this.sharesOf(invite) : null;
+		if (!shares) throw new ApiError("not_allowed");
 		this.failedDevices.giveBack(address);
-		return this.registerNew(request, version, invite);
+		return answer(this.registerNew(request, version, shares, invite));
 	}
 
-	private registerAgain(request: Signed, version: string | null): Reply {
+	private registerAgain(request: Signed, version: string | null): string {
 		this.admit(request);
 		const { id } = request;
 		if (version) this.sql.exec("UPDATE devices SET version = ? WHERE id = ? AND version IS NOT ?", version, id, version);
-		return ok({ ip: this.addressOf(id) });
+		return this.addressOf(id)!;
 	}
 
-	private registerNew({ id, time, nonce }: Signed, version: string | null, invite: Introduction | null): Reply {
+	private registerNew({ id, time, nonce }: Signed, version: string | null, shares: Share[], invite?: Introduction | null): string {
 		if (isBanned(this.registry(), id)) throw new ApiError("not_allowed");
 		const now = seconds();
-		const ip = this.ctx.storage.transactionSync(() => {
-			this.countNewDevice(now);
+		return this.ctx.storage.transactionSync(() => {
+			this.takeShares([["devices", LIMITS.devicesPerDay], ...shares], now);
+			const total = Number(this.meta("devices") ?? 0) + 1;
+			if (total > LIMITS.devices) throw new ApiError("limit");
+			this.setMeta("devices", String(total));
 			const free = this.freeAddress();
 			this.sql.exec(
 				"INSERT INTO devices (id, ip, created, seen, version, nonces) VALUES (?, ?, ?, ?, ?, ?)",
@@ -152,40 +161,61 @@ export class Control extends DurableObject<Env> {
 			}
 			return free;
 		});
-		return ok({ ip });
 	}
 
-	/** Whether this invite is stored here, open and valid now, and has not registered too many devices. Only reads. */
-	private mayRegister({ room, invite }: Introduction): boolean {
+	/** Without the key nobody can register or enter a room: a claim to an address that is not signed is worth nothing. */
+	private async addressKey(): Promise<Signer> {
+		this.signer ??= signerOf(this.env.ADDRESS_KEY);
+		const signer = await this.signer;
+		if (!signer) throw new ApiError("limit", { status: 503 });
+		return signer;
+	}
+
+	/**
+	 * If this invite is stored here, open and valid now, and has not registered too many devices: whose daily shares a new
+	 * device takes from. Only reads.
+	 */
+	private sharesOf({ room, invite }: Introduction): Share[] | null {
 		const row = this.sql
-			.exec<{ doc: string }>(
-				"SELECT doc FROM invites WHERE room = ? AND key = ? AND joined IS NULL AND devices < ?",
+			.exec<{ doc: string; posted_by: string; made_by: string }>(
+				`SELECT doc, posted_by, made_by FROM invites JOIN rooms ON rooms.id = invites.room
+				WHERE invites.room = ? AND key = ? AND joined IS NULL AND devices < ?`,
 				room, invite, LIMITS.devicesPerInvite,
 			)
 			.toArray()[0];
 		const state = row && this.load(room);
-		if (!state) return false;
+		if (!state) return null;
+		const doc = reopen("invite", row.doc);
 		try {
-			checkInvite(reopen("invite", row.doc), state.rules, state.members, this.registry(), seconds());
-			return true;
+			checkInvite(doc, state.rules, state.members, this.registry(), seconds());
 		} catch (error) {
-			if (error instanceof Refused) return false;
+			if (error instanceof Refused) return null;
 			throw error;
 		}
+		const inviters = [...new Set([doc.by, row.posted_by])];
+		return [
+			...inviters.map((by): Share => [`by ${by}`, LIMITS.devicesPerInviterDay]),
+			[`into ${room}`, LIMITS.devicesPerRoomDay],
+			[`made by ${row.made_by}`, LIMITS.devicesPerCreatorDay],
+		];
 	}
 
-	/** At most so many new devices a day. The first of a day also clears out those that never came to anything. */
-	private countNewDevice(now: number) {
-		const day = Math.floor(now / DAY);
-		const [last, count] = (this.meta("new_devices") ?? "0:0").split(":").map(Number);
-		if (last !== day) {
-			this.sql.exec("DELETE FROM devices WHERE used = 0 AND seen < ?", now - LIMITS.idleDeviceDays * DAY);
+	/** Counts one for each of these today, or refuses. Call it in a transaction, so that a refusal leaves no trace. */
+	private takeShares(shares: Share[], now: number) {
+		const day = String(Math.floor(now / DAY));
+		if (this.meta("day") !== day) {
+			this.sql.exec("DELETE FROM shares");
+			this.setMeta("day", day);
 		}
-		const today = last === day ? count + 1 : 1;
-		if (today > LIMITS.devicesPerDay || this.count("SELECT COUNT(*) AS n FROM devices") >= LIMITS.devices) {
-			throw new ApiError("limit");
+		for (const [key, max] of shares) {
+			const { count } = this.sql
+				.exec<{ count: number }>(
+					"INSERT INTO shares (key, count) VALUES (?, 1) ON CONFLICT (key) DO UPDATE SET count = count + 1 RETURNING count",
+					key,
+				)
+				.one();
+			if (count > max) throw new ApiError("limit");
 		}
-		this.setMeta("new_devices", `${day}:${today}`);
 	}
 
 	private freeAddress(): string {
@@ -213,8 +243,9 @@ export class Control extends DurableObject<Env> {
 		const stored = this.meta("registry");
 		if (stored && doc.body.version <= reopen("registry", stored).body.version) {
 			if (stored === JSON.stringify(doc.envelope)) return DONE;
-			throw new ApiError("conflict", JSON.parse(stored));
+			throw new ApiError("conflict", { current: JSON.parse(stored) });
 		}
+		if (doc.body.version > seconds()) throw new Refused("future_version");
 		this.setMeta("registry", JSON.stringify(doc.envelope));
 		this.cachedRegistry = doc.body;
 		// Whoever a banned device had invited loses the room as well, until an admin has listed them.
@@ -257,27 +288,30 @@ export class Control extends DurableObject<Env> {
 		const rules = await open("rules", parts.rules);
 		const members = await open("members", parts.members);
 
-		if (!mayCreate() || room.body.created_by !== id) throw new ApiError("not_allowed");
-		if (rules.body.room !== room.body.room) throw new ApiError("bad_request");
-		if (Math.max(room.body.version, rules.body.version) > seconds()) throw new Refused("future_version");
-		checkMembers(members, null, room.body, rules.body, this.registry(), seconds());
-		if (!members.body.members.some((m) => m.id === id)) throw new ApiError("bad_request");
-		this.checkDevices(members.body, null);
-
 		const key = room.body.room;
-		if (this.count("SELECT COUNT(*) AS n FROM rooms WHERE id = ?", key) || this.count("SELECT COUNT(*) AS n FROM closed WHERE id = ?", key)) {
-			throw new ApiError("conflict");
-		}
-		if (
-			this.count("SELECT COUNT(*) AS n FROM rooms") >= LIMITS.rooms ||
-			this.count("SELECT COUNT(*) AS n FROM rooms WHERE created_by = ?", id) >= LIMITS.roomsPerCreator
-		) {
-			throw new ApiError("limit");
-		}
+		const check = () => {
+			if (!mayCreate() || room.body.created_by !== id) throw new ApiError("not_allowed");
+			if (rules.body.room !== key) throw new ApiError("bad_request");
+			if (Math.max(room.body.version, rules.body.version) > seconds()) throw new Refused("future_version");
+			checkMembers(members, null, room.body, rules.body, this.registry(), seconds());
+			if (!listed(members.body, id)) throw new ApiError("bad_request");
+			const taken = "SELECT (SELECT COUNT(*) FROM rooms WHERE id = ?1) + (SELECT COUNT(*) FROM closed WHERE id = ?1) AS n";
+			if (this.count(taken, key)) throw new ApiError("conflict");
+			if (this.count("SELECT COUNT(*) AS n FROM rooms") >= LIMITS.rooms) throw new ApiError("limit");
+			// By whoever made them, whomever they name as creator since.
+			if (this.count("SELECT COUNT(*) AS n FROM rooms WHERE made_by = ?", id) >= LIMITS.roomsPerCreator) {
+				throw new ApiError("limit");
+			}
+			this.checkDevices(members.body, null);
+		};
+		check();
+		await this.checkSignatures(members.body.members);
+		check();
 		this.ctx.storage.transactionSync(() => {
+			this.takeShares([[`rooms of ${id}`, LIMITS.roomsPerCreatorDay]], seconds());
 			this.sql.exec(
-				"INSERT INTO rooms (id, created_by, room, rules, members) VALUES (?, ?, ?, ?, ?)",
-				key, id, JSON.stringify(room.envelope), JSON.stringify(rules.envelope), JSON.stringify(members.envelope),
+				"INSERT INTO rooms (id, made_by, created_by, room, rules, members) VALUES (?, ?, ?, ?, ?, ?)",
+				key, id, id, JSON.stringify(room.envelope), JSON.stringify(rules.envelope), JSON.stringify(members.envelope),
 			);
 			this.tidy(key, new Set());
 		});
@@ -291,6 +325,9 @@ export class Control extends DurableObject<Env> {
 		if (next.body.room !== key) throw new Refused("unknown_room");
 		if (this.sameOrConflict(next, state[part].version, state.envelopes[part])) return DONE;
 		if (next.body.version > seconds()) throw new Refused("future_version");
+		if ("created_by" in next.body && next.body.created_by !== state.room.created_by) {
+			this.checkNewCreator(next.body.created_by, state.members);
+		}
 		this.sql.exec(`UPDATE rooms SET ${part} = ? WHERE id = ?`, JSON.stringify(next.envelope), key);
 		if ("created_by" in next.body) this.sql.exec("UPDATE rooms SET created_by = ? WHERE id = ?", next.body.created_by, key);
 		this.tidy(key);
@@ -299,17 +336,38 @@ export class Control extends DurableObject<Env> {
 		return DONE;
 	}
 
+	/** The place of a creator goes only to somebody who could have made the room. */
+	private checkNewCreator(id: string, members: Members) {
+		if (!listed(members, id) || !this.registry()?.creators.includes(id) || isBanned(this.registry(), id)) {
+			throw new ApiError("not_allowed");
+		}
+		const rooms = this.count("SELECT COUNT(*) AS n FROM rooms WHERE made_by = ?1 OR created_by = ?1", id);
+		if (rooms >= LIMITS.roomsPerCreator) throw new ApiError("limit");
+	}
+
 	private async putMembers(id: string, key: string, bytes: Uint8Array): Promise<Reply> {
 		const next = await openBytes("members", bytes);
-		const state = this.member(id, key);
-		if (next.body.room !== key) throw new Refused("unknown_room");
-		if (this.sameOrConflict(next, state.members.version, state.envelopes.members)) return DONE;
-		// Made under rules that are not here yet: the caller has to send them first. The other way round, it has to
-		// make the list again under the rules that the current one knows.
-		if (next.body.rules > state.rules.version) throw new ApiError("conflict", state.envelopes.rules);
-		if (next.body.rules < state.members.rules) throw new ApiError("conflict", state.envelopes.members);
-		checkMembers(next, state.members, state.room, state.rules, this.registry(), seconds());
-		this.checkDevices(next.body, state.members);
+		// Everything is checked before the signatures of the entries, and again after that wait.
+		const check = (): RoomState | null => {
+			const state = this.member(id, key);
+			if (next.body.room !== key) throw new Refused("unknown_room");
+			if (this.sameOrConflict(next, state.members.version, state.envelopes.members)) return null;
+			// Made under rules that are not here yet: the caller has to send them first. The other way round, it has to
+			// make the list again under the rules that the current one knows.
+			if (next.body.rules > state.rules.version) throw new ApiError("conflict", { current: state.envelopes.rules });
+			if (next.body.rules < state.members.rules) throw new ApiError("conflict", { current: state.envelopes.members });
+			checkMembers(next, state.members, state.room, state.rules, this.registry(), seconds());
+			this.checkDevices(next.body, state.members);
+			return state;
+		};
+		const first = check();
+		if (!first) return DONE;
+		const old = new Map(first.members.members.map((m) => [m.id, m]));
+		await this.checkSignatures(
+			next.body.members.filter((m) => old.get(m.id)?.ip !== m.ip || old.get(m.id)?.ip_sig !== m.ip_sig),
+		);
+		const state = check();
+		if (!state) return DONE;
 
 		this.ctx.storage.transactionSync(() => {
 			const before = this.withAccess(key, state.members);
@@ -329,15 +387,25 @@ export class Control extends DurableObject<Env> {
 		const { body, by, envelope } = next;
 		if (body.version === version && envelope.payload === stored.payload) return true;
 		if (body.version === version + 1 || (body.version > version && by === body.room)) return false;
-		throw new ApiError("conflict", stored);
+		throw new ApiError("conflict", { current: stored });
 	}
 
-	/** Entries that are new or changed must be devices of ours with their own address. */
+	/**
+	 * Entries that are new or changed must be devices of ours with their own address. The answer names those that are not,
+	 * so that an admin's app can make the list without them.
+	 */
 	private checkDevices(next: Members, old: Members | null) {
 		const known = new Map(old?.members.map((m) => [m.id, m.ip]));
-		for (const { id, ip } of next.members) {
-			if (known.get(id) !== ip && this.addressOf(id) !== ip) throw new ApiError("bad_request");
-		}
+		const wrong = next.members.filter(({ id, ip }) => known.get(id) !== ip && this.addressOf(id) !== ip);
+		if (wrong.length) throw new ApiError("bad_request", { ids: wrong.map((m) => m.id) });
+	}
+
+	/** Whether the address key signed the address of each of these. */
+	private async checkSignatures(entries: { id: string; ip: string; ip_sig: string }[]) {
+		const key = await this.addressKey();
+		const good = await Promise.all(entries.map((m) => verify(key.id, m.ip_sig, addressMessage(m.id, m.ip))));
+		const wrong = entries.filter((_, i) => !good[i]);
+		if (wrong.length) throw new ApiError("bad_request", { ids: wrong.map((m) => m.id) });
 	}
 
 	private deleteRoom(id: string, key: string): Reply {
@@ -412,8 +480,8 @@ export class Control extends DurableObject<Env> {
 			this.sql.exec("DELETE FROM invites WHERE room = ? AND joined IS NULL AND expires <= ?", key, seconds());
 		}
 		this.sql.exec(
-			"INSERT INTO invites (room, key, expires, doc) VALUES (?, ?, ?, ?)",
-			key, invite.body.invite, invite.body.expires, stored,
+			"INSERT INTO invites (room, key, expires, doc, posted_by) VALUES (?, ?, ?, ?, ?)",
+			key, invite.body.invite, invite.body.expires, stored, id,
 		);
 		this.tell(key, { kind: "invite", room: key, doc: invite.envelope });
 		return { status: 201, body: null };
@@ -434,14 +502,16 @@ export class Control extends DurableObject<Env> {
 		const join = await open("join", fieldsOf(bytes, "join").join);
 		if (join.body.id !== id) throw new ApiError("not_allowed");
 		if (join.body.ip !== this.addressOf(id)) throw new ApiError("bad_request");
+		await this.checkSignatures([join.body]);
 
 		const key = join.body.room;
-		this.tidy(key);
-		const state = this.load(key);
-		const rows = this.inviteRows(key);
-		const row = rows.find((r) => r.key === join.body.invite);
-		if (!state) throw new ApiError("not_found");
 		if (this.isMember(id, key)) return ok(this.view(key));
+		// The caller may be a stranger here: a few rows, and no more unless the invite is one of this room.
+		const row = this.sql
+			.exec<InviteRow>("SELECT key, expires, doc, joined_by, joined FROM invites WHERE room = ? AND key = ?", key, join.body.invite)
+			.toArray()[0];
+		const state = this.load(key);
+		if (!state) throw new ApiError("not_found");
 		if (state.members.closed_invites.includes(join.body.invite)) throw new ApiError("used");
 		if (!row) throw new ApiError("not_found");
 		if (row.joined) throw new ApiError("used");
@@ -451,7 +521,7 @@ export class Control extends DurableObject<Env> {
 		checkInvite(invite, state.rules, state.members, this.registry(), now);
 		if (state.members.removed.includes(id)) throw new Refused("removed");
 		if (state.members.expires <= now) throw new ApiError("expired");
-		if (state.members.members.length + this.pendingJoins(rows, state.members).length >= MAX_MEMBERS) {
+		if (state.members.members.length + this.pendingJoins(this.inviteRows(key), state.members).length >= MAX_MEMBERS) {
 			throw new ApiError("limit");
 		}
 		if (this.count("SELECT COUNT(*) AS n FROM access WHERE id = ?", id) >= LIMITS.roomsPerDevice) {
@@ -519,7 +589,6 @@ export class Control extends DurableObject<Env> {
 
 	private grant(id: string, key: string) {
 		this.sql.exec("INSERT OR IGNORE INTO access (id, room) VALUES (?, ?)", id, key);
-		this.sql.exec("UPDATE devices SET used = 1 WHERE id = ? AND used = 0", id);
 	}
 
 	private addressOf(id: string): string | null {
@@ -555,12 +624,13 @@ export class Control extends DurableObject<Env> {
 		const { id, rooms: before } = attached(ws);
 		const rooms = this.tooMany(ws) ? null : wantedRooms(message);
 		if (!rooms) return this.drop(ws, before, 4400, "bad_request");
-		for (const key of rooms) this.tidy(key);
 		const allowed = rooms.filter((key) => this.isMember(id, key));
 		ws.serializeAttachment({ id, rooms: allowed } satisfies Attachment);
 		// The same answer for a room that does not exist and one that is none of the caller's business.
 		for (const key of rooms) if (!allowed.includes(key)) send(ws, JSON.stringify({ kind: "closed", room: key }));
-		for (const key of new Set([...before, ...allowed])) this.tellOnline(key);
+		for (const key of allowed) if (before.includes(key)) this.tellOnline(key, ws);
+		for (const key of before) if (!allowed.includes(key)) this.tellOnline(key);
+		for (const key of allowed) if (!before.includes(key)) this.tellOnline(key);
 	}
 
 	override webSocketClose(ws: WebSocket) {
@@ -577,7 +647,22 @@ export class Control extends DurableObject<Env> {
 			const last = this.ctx.getWebSocketAutoResponseTimestamp(ws);
 			if (last && Date.now() - last.getTime() > LIMITS.silentSeconds * 1000) this.drop(ws, rooms, 4408, "silent");
 		}
+		this.dropExpired();
 		if (this.sockets().length) await this.scheduleSweep();
+	}
+
+	/** Once a day: joins that nobody wrote into a list in time. All other changes to a room tidy it at once. */
+	private dropExpired() {
+		const day = String(Math.floor(seconds() / DAY));
+		if (this.meta("swept") === day) return;
+		this.setMeta("swept", day);
+		const rooms = this.sql
+			.exec<{ room: string }>("SELECT DISTINCT room FROM invites WHERE expires <= ?", seconds() - JOIN_AFTER_EXPIRY)
+			.toArray();
+		for (const { room } of rooms) {
+			this.tidy(room);
+			this.dismiss(room);
+		}
 	}
 
 	private scheduleSweep() {
@@ -606,10 +691,11 @@ export class Control extends DurableObject<Env> {
 		}
 	}
 
-	private tellOnline(key: string) {
+	/** To everybody who listens, or to one of them. */
+	private tellOnline(key: string, only?: WebSocket) {
 		const listening = this.sockets().filter(({ id, rooms }) => rooms.includes(key) && this.isMember(id, key));
 		const text = JSON.stringify({ kind: "online", room: key, ids: [...new Set(listening.map((s) => s.id))].sort() });
-		for (const { ws } of listening) send(ws, text);
+		for (const { ws } of listening) if (!only || ws === only) send(ws, text);
 	}
 
 	/** Takes the room away from every socket whose device is no longer in it. */

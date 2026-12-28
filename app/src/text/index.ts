@@ -30,7 +30,7 @@ const CODES = [
   ...['no_internet', 'control_down', 'range_in_use', 'adapter_failed', 'clock_wrong', 'update_needed'],
   ...['identity_damaged', 'name_lookup_bypassed', 'service_missing', 'service_failed', 'service_untrusted'],
   ...['service_gone', 'version_mismatch', 'timeout', 'bad_request', 'bad_signature', 'clock', 'replay', 'not_allowed'],
-  ...['not_found', 'conflict', 'used', 'expired', 'limit', 'not_alan', 'no_browser'],
+  ...['not_found', 'conflict', 'used', 'expired', 'limit', 'not_alan', 'no_browser', 'needs_admin', 'admin_failed'],
 ]
 
 /** Finer codes of the service, for which another sentence is right. */

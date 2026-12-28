@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
+use windows::Win32::{
+    Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash},
+    UI::Shell::FOLDERID_ProgramFiles,
+};
 
 use crate::{
     folder,
@@ -11,6 +14,43 @@ use crate::{
     run, scm,
     win::known_folder,
 };
+
+/// `sums`: `name=SHA-256` of every file that the installer brings. When files are replaced, one that is in use is
+/// skipped without a word, and the old one would go on running. An old version of this program fails here too.
+pub fn check(sums: &[&str]) -> Result<()> {
+    compare(&here()?.1, sums)
+}
+
+fn compare(folder: &Path, sums: &[&str]) -> Result<()> {
+    ensure!(!sums.is_empty(), "no files to check");
+    let sums = sums
+        .iter()
+        .map(|sum| sum.split_once('=').context("name=sum is needed"));
+    let sums = sums.collect::<Result<Vec<_>>>()?;
+    for (name, sum) in &sums {
+        let path = folder.join(name);
+        let found = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        ensure!(
+            sha256(&found)?.eq_ignore_ascii_case(sum),
+            "{} was not replaced, because another program uses it",
+            path.display()
+        );
+    }
+    let root = folder.join(ROOT);
+    ensure!(
+        sums.iter().any(|(name, _)| *name == ROOT) || !root.exists(),
+        "{} is of an older version and could not be deleted",
+        root.display()
+    );
+    Ok(())
+}
+
+fn sha256(bytes: &[u8]) -> Result<String> {
+    let mut sum = [0; 32];
+    // SAFETY: a constant for the algorithm, and room for its result.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut sum) }.ok()?;
+    Ok(data_encoding::HEXLOWER.encode(&sum))
+}
 
 fn here() -> Result<(PathBuf, PathBuf)> {
     let program = std::env::current_exe()?;
@@ -95,6 +135,30 @@ fn check_place(folder: &Path, programs: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_file_that_stayed_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let (app, service) = (
+            format!("Alan.exe={abc}"),
+            format!("alan-service.exe={}", abc.to_uppercase()),
+        );
+        let sums = [app.as_str(), service.as_str()];
+        std::fs::write(dir.path().join("Alan.exe"), "abc").unwrap();
+        assert!(compare(dir.path(), &sums).is_err());
+        std::fs::write(dir.path().join("alan-service.exe"), "old").unwrap();
+        let error = compare(dir.path(), &sums).unwrap_err().to_string();
+        assert!(error.contains("alan-service.exe was not replaced"), "{error}");
+        std::fs::write(dir.path().join("alan-service.exe"), "abc").unwrap();
+        compare(dir.path(), &sums).unwrap();
+        assert!(compare(dir.path(), &[]).is_err());
+        // A certificate that only the older version brought.
+        std::fs::write(dir.path().join(ROOT), "abc").unwrap();
+        assert!(compare(dir.path(), &sums).is_err());
+        let root = format!("{ROOT}={abc}");
+        compare(dir.path(), &[sums[0], sums[1], &root]).unwrap();
+    }
 
     #[test]
     fn only_program_files_is_a_safe_place() {

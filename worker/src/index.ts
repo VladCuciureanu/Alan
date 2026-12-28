@@ -14,6 +14,8 @@ export interface Env {
 	/** Device ids, separated by commas. */
 	ADMIN_IDS: string;
 	DOWNLOAD_URL: string;
+	/** Secret: the seed of the address key, 64 hex digits. */
+	ADDRESS_KEY?: string;
 }
 
 /** A request whose signature is good. */
@@ -52,7 +54,7 @@ export default {
 			return await answer(request, env);
 		} catch (error) {
 			// Anything unexpected, such as a used up daily quota: no detail.
-			return toResponse((error instanceof ApiError ? error : new ApiError("limit", undefined, 503)).reply());
+			return toResponse((error instanceof ApiError ? error : new ApiError("limit", { status: 503 })).reply());
 		}
 	},
 } satisfies ExportedHandler<Env>;
@@ -95,7 +97,7 @@ async function answer(request: Request, env: Env): Promise<Response> {
 }
 
 async function readBody(request: Request, max: number): Promise<Uint8Array<ArrayBuffer>> {
-	const tooLarge = () => new ApiError("limit", undefined, 413);
+	const tooLarge = () => new ApiError("limit", { status: 413 });
 	if (Number(request.headers.get("Content-Length") ?? 0) > max) throw tooLarge();
 	if (!request.body) return new Uint8Array();
 	const chunks: Uint8Array[] = [];

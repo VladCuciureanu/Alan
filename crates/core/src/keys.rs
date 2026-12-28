@@ -65,6 +65,16 @@ impl<'de> Deserialize<'de> for Id {
     }
 }
 
+/// The public keys that every device starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootKeys {
+    /// Signs the registry.
+    pub alan: Id,
+    /// Signs which device has which address, and nothing else.
+    pub address: Id,
+}
+
 /// Exactly `N` bytes as lower-case hex digits.
 pub(crate) fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     HEXLOWER.decode(text.as_bytes()).ok()?.try_into().ok()

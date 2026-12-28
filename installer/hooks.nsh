@@ -1,5 +1,13 @@
 ; What Alan's installer does besides Tauri's own: the service, the network driver, the certificate and alan:// links.
 ; The work with admin rights is in alan-service.exe (service\src\setup.rs).
+;
+; Both programs here run with admin rights, so they never touch a folder that the user can write to: he, or a program
+; of his, could have put a junction there. NSIS's own folder for plugins is closed to him.
+
+!define ALAN_SUMS_SCRIPT "${__FILEDIR__}\sums.ps1"
+!ifndef ALAN_SUMS
+  !define ALAN_SUMS "${__FILEDIR__}\..\target\installer\sums.txt"
+!endif
 
 !define MUI_WELCOMEPAGE_TEXT "This installs Alan, a private network for friends.$\r$\n$\r$\nIt adds a Windows service that runs only while Alan is open, the WireGuard project's network driver (wintun.dll), and, if this version has one, a certificate that Windows accepts for addresses ending in .alan and for nothing else.$\r$\n$\r$\nUninstalling Alan removes the service and the certificate."
 
@@ -9,15 +17,77 @@
   !undef MUI_PAGE_CUSTOMFUNCTION_PRE
 !macroend
 
+; 1 while an older version is stopped and its service disabled, before the new files are checked.
+Var AlanStopped
+; When the window of the older version was made. It is the first file that is replaced.
+Var AlanMade
+Var AlanMadeHigh
+
+; Every end of the installation before all files are there comes here.
+Function .onInstFailed
+  ${If} $AlanStopped = 1
+    StrCpy $1 ""
+    ClearErrors
+    GetFileTime "$INSTDIR\Alan.exe" $3 $4
+    ${If} "$3 $4" == "$AlanMadeHigh $AlanMade"
+      nsExec::ExecToStack '"$INSTDIR\alan-service.exe" install'
+      Pop $0
+      Pop $1
+    ${Else}
+      StrCpy $0 1
+    ${EndIf}
+    ${If} $0 == 0
+      MessageBox MB_ICONINFORMATION "Nothing was changed: the Alan that was installed before can be used again." /SD IDOK
+    ${Else}
+      MessageBox MB_ICONSTOP "Alan is switched off and cannot be used now. Restart Windows and run this installer again.$\r$\n$\r$\n$1" /SD IDOK
+    ${EndIf}
+  ${EndIf}
+  SetErrorLevel 2
+FunctionEnd
+
+; Leaves in $2 the name of a file that somebody holds. One that has just ended may take a moment.
+!macro ALAN_IS_FREE FILE
+  ${If} ${FileExists} "$INSTDIR\${FILE}"
+    StrCpy $3 0
+    ${Do}
+      ClearErrors
+      FileOpen $0 "$INSTDIR\${FILE}" a
+      ${IfNot} ${Errors}
+        FileClose $0
+        ${ExitDo}
+      ${EndIf}
+      IntOp $3 $3 + 1
+      ${If} $3 = 10
+        StrCpy $2 "${FILE}"
+        ${ExitDo}
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+    ClearErrors
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+  ; Tauri would download Microsoft's installer into the user's folder and run it with admin rights.
+  ${If} $Webview2Version == ""
+    DetailPrint "Microsoft Edge WebView2 is missing: https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+    MessageBox MB_ICONEXCLAMATION "Alan needs Microsoft Edge WebView2, which is part of Windows 11 but missing on this PC. Nothing was installed.$\r$\n$\r$\nInstall it from Microsoft, and then run this installer again:$\r$\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703$\r$\n$\r$\n(Ctrl+C copies this message.)" /SD IDOK
+    SetOutPath $PROGRAMFILES64
+    RMDir $INSTDIR
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
   SetOutPath $INSTDIR
   ; The window would start the service again, so it closes first.
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   ${If} ${FileExists} "$INSTDIR\alan-service.exe"
+    ; Also disables it, so that nobody can start it before the new files are there.
     nsExec::ExecToStack '"$INSTDIR\alan-service.exe" stop'
     Pop $0
     Pop $1
+    GetFileTime "$INSTDIR\${MAINBINARYNAME}.exe" $AlanMadeHigh $AlanMade
+    StrCpy $AlanStopped 1
     ${If} $0 != 0
       DetailPrint "$1"
       MessageBox MB_ICONSTOP "The older Alan could not be stopped. Restart Windows and try again.$\r$\n$\r$\n$1" /SD IDOK
@@ -25,16 +95,38 @@
       Abort
     ${EndIf}
   ${EndIf}
+  StrCpy $2 ""
+  !insertmacro ALAN_IS_FREE "${MAINBINARYNAME}.exe"
+  !insertmacro ALAN_IS_FREE "alan-service.exe"
+  !insertmacro ALAN_IS_FREE "wintun.dll"
+  !insertmacro ALAN_IS_FREE "old-roots.txt"
+  !insertmacro ALAN_IS_FREE "root.crt"
+  ${If} $2 != ""
+    DetailPrint "$INSTDIR\$2 is in use"
+    MessageBox MB_ICONSTOP "Another program uses $INSTDIR\$2, so it cannot be replaced. Close that program or restart Windows, and try again." /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  DetailPrint "Setting up the service"
-  nsExec::ExecToStack '"$INSTDIR\alan-service.exe" install'
+  ; From here on the older version is not whole any more, and its service stays disabled until the new one is checked.
+  StrCpy $AlanStopped 0
+  !system 'powershell -NoProfile -ExecutionPolicy Bypass -File "${ALAN_SUMS_SCRIPT}" -App "${MAINBINARYSRCPATH}" -Out "${ALAN_SUMS}"' = 0
+  !define /file ALAN_SUMS_TEXT "${ALAN_SUMS}"
+  DetailPrint "Checking the files"
+  nsExec::ExecToStack '"$INSTDIR\alan-service.exe" check ${ALAN_SUMS_TEXT}'
   Pop $0
   Pop $1
+  ${If} $0 == 0
+    DetailPrint "Setting up the service"
+    nsExec::ExecToStack '"$INSTDIR\alan-service.exe" install'
+    Pop $0
+    Pop $1
+  ${EndIf}
   ${If} $0 != 0
     DetailPrint "$1"
-    MessageBox MB_ICONSTOP "Alan could not be set up.$\r$\n$\r$\n$1" /SD IDOK
+    MessageBox MB_ICONSTOP "Alan was not installed completely and cannot be used now. Close other programs or restart Windows, and run this installer again.$\r$\n$\r$\n$1" /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
@@ -63,6 +155,15 @@
       SetErrorLevel 2
       Abort
       alan_go_on:
+    ${EndIf}
+  ${EndIf}
+  ; Tauri would now empty %LOCALAPPDATA%\${BUNDLEID} with admin rights, and with it whatever a junction there leads to.
+  ; Only the window's cache is in that folder, so it stays.
+  ${If} $DeleteAppDataCheckboxState = 1
+    StrCpy $DeleteAppDataCheckboxState 0
+    ${If} $UpdateMode <> 1
+      DeleteRegKey HKLM "${MANUPRODUCTKEY}"
+      DeleteRegKey /ifempty HKLM "${MANUKEY}"
     ${EndIf}
   ${EndIf}
 !macroend

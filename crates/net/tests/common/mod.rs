@@ -8,24 +8,40 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alan_core::{Id, NewRoom, Secret, envelope::Envelope, filter::Port, rooms::Rooms};
+use alan_core::{
+    Id, NewRoom, RootKeys, Secret, addresses::Address, envelope::Envelope, filter::Port, rooms::Rooms,
+};
 use alan_net::{
     adapter::{Adapter, QUEUE},
-    book::{Book, Hosting},
-    commands::Request,
+    book::{Book, From, Hosting},
+    commands::{OURSELVES, Request},
     daemon::{Daemon, Failure, Options},
     firewall::Firewall,
     names::NoSystemNames,
+    node::ALPN,
     store::{KeyFiles, KeyStore},
-    util::{endpoint_id, new_secret, unix_now},
+    util::{endpoint_id, endpoint_key, new_secret, unix_now},
 };
 use etherparse::PacketBuilder;
-use iroh::{Endpoint, EndpointAddr, address_lookup::memory::MemoryLookup, endpoint::presets};
+use iroh::{
+    Endpoint, EndpointAddr,
+    address_lookup::memory::MemoryLookup,
+    endpoint::{Connection, QuicTransportConfig, VarInt, presets},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 pub const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// Of the tests' control service, as in crates/core's vectors.
+pub fn address_key() -> Secret {
+    Secret::from_bytes(&[0x31; 32])
+}
+
+pub fn address(of: &Id, ip: Ipv4Addr) -> Address {
+    Address::sign(&address_key(), of, ip)
+}
 
 pub struct World {
     pub lookup: MemoryLookup,
@@ -91,6 +107,7 @@ impl World {
             folder: folder.path().into(),
             control: self.control.clone(),
             alan: Some(self.alan.id()),
+            address_key: Some(address_key().id()),
             port: 0,
             external: None,
             endpoint: Box::new(move || {
@@ -129,7 +146,8 @@ impl World {
     /// A device that the control service gave this address.
     pub fn known(&self, n: u8) -> Device {
         let device = self.device(new_secret());
-        device.book().registered(Ipv4Addr::new(10, 213, 1, n)).unwrap();
+        let address = address(&device.id, Ipv4Addr::new(10, 213, 1, n));
+        device.book().registered(address).unwrap();
         device
     }
 }
@@ -145,7 +163,7 @@ impl Device {
 
     pub fn accept(&self, documents: &[Envelope]) {
         for document in documents {
-            self.book().accept(document).unwrap();
+            self.book().accept(document, From::ControlService).unwrap();
         }
     }
 
@@ -155,7 +173,7 @@ impl Device {
     }
 
     pub async fn ask(&self, request: Value) -> Result<Value, Failure> {
-        self.daemon.handle(Request::parse(request)?, None).await
+        self.daemon.handle(Request::parse(request)?, OURSELVES).await
     }
 
     pub async fn on(&self) {
@@ -224,7 +242,11 @@ impl Owner {
     /// A room by this device, with these others in it.
     pub fn new(creator: &Device, alan: &Secret, name: &str, others: &[&Device]) -> Self {
         let key = new_secret();
-        let mut rooms = Rooms::new(alan.id(), creator.id, creator.ip());
+        let keys = RootKeys {
+            alan: alan.id(),
+            address: address_key().id(),
+        };
+        let mut rooms = Rooms::new(keys, creator.id, creator.book().address().unwrap()).unwrap();
         let new: NewRoom = rooms.new_room(&key, name, "creator", unix_now()).unwrap();
         rooms.add_room(new.id).unwrap();
         for document in [&new.room, &new.rules, &new.members] {
@@ -252,7 +274,9 @@ impl Owner {
             .rooms
             .invite(&self.room, &self.key, new_secret(), "", 3600, unix_now());
         let (invite, code) = invited.unwrap();
-        let join = code.join(device.book().device(), name, device.ip()).unwrap();
+        let join = code
+            .join(device.book().device(), name, &device.book().address().unwrap())
+            .unwrap();
         self.take(&invite);
         self.take(&join);
         [invite, join]
@@ -295,4 +319,42 @@ pub fn udp(from: (Ipv4Addr, u16), to: (Ipv4Addr, u16), payload: &[u8]) -> Vec<u8
     let mut packet = Vec::new();
     builder.write(&mut packet, payload).unwrap();
     packet
+}
+
+/// A program that is no Alan, with a key of its choice.
+pub async fn dial(world: &World, key: &Secret, to: &Device) -> (Endpoint, Connection) {
+    dial_from(world, key, to, "127.0.0.1:0", 100).await
+}
+
+/// `streams`: how many the other end may open.
+pub async fn dial_from(
+    world: &World,
+    key: &Secret,
+    to: &Device,
+    from: &str,
+    streams: u32,
+) -> (Endpoint, Connection) {
+    let transport = QuicTransportConfig::builder()
+        .max_concurrent_uni_streams(VarInt::from_u32(streams))
+        .keep_alive_interval(Duration::from_secs(2))
+        .build();
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr(from)
+        .unwrap()
+        .transport_config(transport)
+        .address_lookup(world.lookup.clone())
+        .secret_key(endpoint_key(key))
+        .bind()
+        .await
+        .unwrap();
+    let address = EndpointAddr::new(endpoint_id(&to.id).unwrap()).with_ip_addr(to.address);
+    let connection = endpoint.connect(address, ALPN).await.unwrap();
+    (endpoint, connection)
+}
+
+pub fn frame(json: &Value) -> Vec<u8> {
+    let json = json.to_string();
+    [&(json.len() as u32).to_be_bytes()[..], json.as_bytes()].concat()
 }

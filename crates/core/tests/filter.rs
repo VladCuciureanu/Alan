@@ -127,6 +127,129 @@ fn ping(from: [u8; 4], to: [u8; 4], id: u16, reply: bool) -> Vec<u8> {
     packet
 }
 
+/// Everything that can make the filter let answers in, and why it may. A row that is added to the filter without one
+/// here is a mistake.
+#[test]
+fn every_way_that_we_open_for_others() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum OurPort {
+        /// Never hosted: a program of the user's.
+        Client,
+        /// Hosted for a room that the other one is not in.
+        Server,
+        /// The same, but no longer hosted while the server goes on.
+        ClosedServer,
+    }
+    use OurPort::*;
+    const P: u16 = 4000;
+    const Q: u16 = 7000;
+    let (us, them) = (ip(1), ip(2));
+    let out = |flags| tcp(us, P, them, Q, flags);
+    let back = |flags| tcp(them, Q, us, P, flags);
+    // (what we send, what comes back, whether it opens a way from a client's port, why)
+    let ways = [
+        (out("s"), back("sa"), true, "the user's program connects to them"),
+        (out("s"), back("a"), true, "the same connection, later"),
+        (
+            out("s"),
+            back("s"),
+            false,
+            "a lone SYN is no answer, but a connection of theirs",
+        ),
+        (out("sa"), back("a"), false, "accepting is not connecting"),
+        (out("a"), back("a"), false, "no SYN of ours was seen"),
+        (out("r"), back("a"), false, "a refusal opens nothing"),
+        (
+            udp(us, P, them, Q, 9),
+            udp(them, Q, us, P, 9),
+            true,
+            "the user's program asks them",
+        ),
+        (
+            udp(us, P, them, Q, 9),
+            udp(them, Q + 1, us, P, 9),
+            false,
+            "another port of theirs was not asked",
+        ),
+        (
+            udp(us, P, EVERYONE, Q, 9),
+            udp(them, Q, us, P, 9),
+            true,
+            "the user's game looks for servers in the LAN room, in which they are",
+        ),
+        (
+            udp(us, P, SUBNET, Q, 9),
+            udp(them, Q, us, P, 9),
+            true,
+            "the same by the other broadcast address",
+        ),
+        (
+            udp(us, P, MINECRAFT, 4445, 9),
+            udp(them, 4445, us, P, 9),
+            false,
+            "nobody answers an announcement directly",
+        ),
+    ];
+    for (sent, answer, opens, why) in &ways {
+        for port in [Client, Server, ClosedServer] {
+            let mut t = Test::new(&[]);
+            t.allow(&[(2, &[ROOM]), (3, &[OTHER])]);
+            if port != Client {
+                t.host(OTHER, &[Port::Tcp(P), Port::Udp(P)]);
+            }
+            if port == ClosedServer {
+                t.host(OTHER, &[]);
+            }
+            t.send(sent).unwrap();
+            // Only the hosting decides who reaches a server.
+            let expected = match *opens && port == Client {
+                true => Ok(()),
+                false => Err(Drop::ClosedPort),
+            };
+            assert_eq!(t.receive(2, answer), expected, "{port:?}: {why}");
+        }
+    }
+
+    // A ping has no port. Its answer comes only from whom we asked.
+    let mut t = Test::new(&[]);
+    t.send(&ping(us, them, 7, true)).unwrap();
+    assert_eq!(t.receive(2, &ping(them, us, 7, true)), Err(Drop::ClosedPort));
+    t.send(&ping(us, them, 7, false)).unwrap();
+    assert_eq!(t.receive(2, &ping(them, us, 7, true)), Ok(()));
+    assert_eq!(t.receive(2, &ping(them, us, 7, false)), Err(Drop::ClosedPort));
+}
+
+#[test]
+fn a_way_from_before_does_not_lead_to_a_server() {
+    let mut t = Test::new(&[]);
+    t.allow(&[(2, &[ROOM]), (3, &[OTHER])]);
+    let to_us = udp(ip(2), 5000, ip(1), 4000, 9);
+    for destination in [ip(2), EVERYONE] {
+        t.send(&udp(ip(1), 4000, destination, 5000, 9)).unwrap();
+        assert_eq!(t.receive(2, &to_us), Ok(()));
+        t.host(OTHER, &[Port::Udp(4000)]);
+        assert_eq!(t.receive(2, &to_us), Err(Drop::ClosedPort));
+        t.host(OTHER, &[]);
+        assert_eq!(t.receive(2, &to_us), Err(Drop::ClosedPort));
+        t.wait(120);
+    }
+}
+
+#[test]
+fn whoever_loses_the_hosting_room_loses_the_server() {
+    let to_us = udp(ip(2), 5000, ip(1), 4000, 9);
+    let mut t = Test::new(&[Port::Udp(4000)]);
+    t.allow(&[(2, &[ROOM, OTHER])]);
+    assert_eq!(t.receive(2, &to_us), Ok(()));
+    // Removed, or the room is switched off here; they still share another one.
+    t.allow(&[(2, &[OTHER])]);
+    for _ in 0..100 {
+        t.send(&udp(ip(1), 4000, ip(2), 5000, 9)).unwrap();
+        assert_eq!(t.receive(2, &to_us), Err(Drop::ClosedPort));
+        t.wait(60);
+    }
+}
+
 /// Cuts the packet after `at` bytes of its payload.
 fn fragments(packet: &[u8], at: usize) -> [Vec<u8>; 2] {
     let part = |bytes: &[u8], offset: usize, more: bool| {
@@ -311,11 +434,10 @@ fn a_port_is_open_to_its_room_only() {
             assert_eq!(t.receive(n, &packet), expected, "{n}");
         }
     }
-    // What the server sends to somebody of another room comes back only as an answer.
+    // What the server sends to somebody of another room opens nothing.
     t.send(&udp(ip(1), 3979, ip(3), 5000, 9)).unwrap();
-    assert_eq!(t.receive(3, &udp(ip(3), 5000, ip(1), 3979, 9)), Ok(()));
     assert_eq!(
-        t.receive(3, &udp(ip(3), 5001, ip(1), 3979, 9)),
+        t.receive(3, &udp(ip(3), 5000, ip(1), 3979, 9)),
         Err(Drop::ClosedPort)
     );
 }
@@ -327,13 +449,22 @@ fn closing_a_port_closes_it_although_the_server_still_sends() {
     let mut t = Test::new(&[Port::Udp(3979)]);
     assert_eq!(t.receive(2, &to_us), Ok(()));
     t.host(ROOM, &[]);
-    for _ in 0..10 {
+    for _ in 0..60 {
         t.wait(10);
         t.send(&from_us).unwrap();
         assert_eq!(t.receive(2, &to_us), Err(Drop::ClosedPort));
     }
-    // Later the port is free for a game that joins somebody else's server from it.
-    t.wait(30);
+    // A server also announces itself, and sends to those who are gone from every room.
+    for packet in [
+        udp(ip(1), 3979, EVERYONE, 5000, 9),
+        udp(ip(1), 3979, ip(7), 5000, 9),
+    ] {
+        t.wait(119);
+        let _ = t.send(&packet);
+        assert_eq!(t.receive(2, &to_us), Err(Drop::ClosedPort));
+    }
+    // Once it is silent, the port is free for a game that joins somebody else's server from it.
+    t.wait(120);
     t.send(&from_us).unwrap();
     assert_eq!(t.receive(2, &to_us), Ok(()));
 

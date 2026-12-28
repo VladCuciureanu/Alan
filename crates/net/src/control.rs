@@ -1,9 +1,15 @@
 //! The control service's client. The service is never trusted: `Book` checks every document again.
 
-use std::{fmt, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    fmt,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use alan_core::{
     Id, Refused, Secret,
+    addresses::Address,
     code::InviteCode,
     envelope::{Envelope, MAX_ENVELOPE},
     request,
@@ -14,11 +20,15 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio_websockets::{ClientBuilder, Limits, WebSocketStream};
 
-use crate::util::{random, unix_now};
+use crate::util::{lock, random, unix_now};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// A room with all its invites and joins.
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
+/// The service allows each device 90 requests in this time. What the app does by itself stops at half of them, so that
+/// whatever happens in the rooms, the user can still remove somebody.
+const PERIOD: Duration = Duration::from_secs(185);
+const BY_ITSELF: usize = 45;
 
 #[derive(Debug, Clone)]
 pub enum ControlError {
@@ -86,6 +96,8 @@ pub struct Control {
     device: Secret,
     url: Arc<Url>,
     client: Client,
+    /// When the last requests were made.
+    recent: Arc<Mutex<VecDeque<Instant>>>,
 }
 
 impl Control {
@@ -109,6 +121,7 @@ impl Control {
             device,
             url: Arc::new(url),
             client,
+            recent: Arc::default(),
         })
     }
 
@@ -121,7 +134,22 @@ impl Control {
         }
     }
 
+    /// Whether there are requests left for something that the user did not ask for.
+    pub fn has_reserve(&self) -> bool {
+        let mut recent = lock(&self.recent);
+        while recent.front().is_some_and(|t| t.elapsed() > PERIOD) {
+            recent.pop_front();
+        }
+        recent.len() < BY_ITSELF
+    }
+
     fn signed(&self, method: Method, path: &str, body: String) -> Result<reqwest::RequestBuilder> {
+        let mut recent = lock(&self.recent);
+        if recent.len() > BY_ITSELF {
+            recent.pop_front();
+        }
+        recent.push_back(Instant::now());
+        drop(recent);
         let url = self
             .url
             .join(path)
@@ -162,18 +190,14 @@ impl Control {
     }
 
     /// Finds this device's address, or gives it one if it holds an invite or is an admin of the service.
-    pub async fn register(&self, invite: Option<&InviteCode>) -> Result<Ipv4Addr> {
-        #[derive(Deserialize)]
-        struct Answer {
-            ip: Ipv4Addr,
-        }
+    pub async fn register(&self, invite: Option<&InviteCode>) -> Result<Address> {
         let mut body = json!({"version": env!("CARGO_PKG_VERSION")});
         if let Some(code) = invite {
             let proof = request::registration_proof(&code.key, &self.device.id());
             body["invite"] = json!({"room": code.room, "invite": code.key.id(), "proof": proof});
         }
         let answer = self.send(Method::POST, "/v1/device", body.to_string()).await?;
-        Ok(parse::<Answer>(&answer)?.ip)
+        parse(&answer)
     }
 
     /// `None` if there is none, or none for this device.
@@ -340,6 +364,20 @@ mod tests {
         assert!(
             matches!(refused, ControlError::Refused { code, message } if code == "not_allowed" && message == "no")
         );
+    }
+
+    #[test]
+    fn some_requests_are_left_for_the_user() {
+        let control = Control::new("http://127.0.0.1:9", crate::util::new_secret()).unwrap();
+        for _ in 0..BY_ITSELF {
+            assert!(control.has_reserve());
+            let _ = control.signed(Method::GET, "/", String::new());
+        }
+        assert!(!control.has_reserve());
+        for _ in 0..500 {
+            let _ = control.signed(Method::GET, "/", String::new());
+        }
+        assert!(lock(&control.recent).len() <= BY_ITSELF + 1);
     }
 
     #[test]

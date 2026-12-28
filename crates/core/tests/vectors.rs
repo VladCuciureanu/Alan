@@ -6,8 +6,9 @@ mod common;
 
 use alan_core::{
     Refused, Secret,
+    addresses::Address,
     code::{InviteCode, encode_backup},
-    documents::{Members, NameEntry, Registry, Rules, ShortName, Who, check_address, check_relay},
+    documents::{Join, Members, NameEntry, Registry, Rules, ShortName, Who, check_address, check_relay},
     envelope::{Envelope, MAX_ENVELOPE, seal},
     request,
     rooms::Rooms,
@@ -444,7 +445,7 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         ROOM,
     );
     let many: Vec<_> = (0..251u32)
-        .map(|n| json!({"id": format!("{n:064x}"), "name": "m", "ip": format!("10.213.{}.{}", 1 + n / 200, 1 + n % 200)}))
+        .map(|n| json!({"id": format!("{n:064x}"), "name": "m", "ip": format!("10.213.{}.{}", 1 + n / 200, 1 + n % 200), "ip_sig": "00".repeat(64)}))
         .collect();
     let mut crowd = serde_json::to_value(members(1, &[])).unwrap();
     crowd["members"] = json!(many);
@@ -498,6 +499,14 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         unsigned,
         INVITE,
     );
+    let mut unproven = join_.clone();
+    unproven.as_object_mut().unwrap().remove("ip_sig");
+    bad("a join without `ip_sig`", p, "join", unproven, INVITE);
+    let short = change("/ip_sig", json!("ab"));
+    bad("a join with a short `ip_sig`", p, "join", short, INVITE);
+    let mut unproven = list_.clone();
+    unproven["members"][2].as_object_mut().unwrap().remove("ip_sig");
+    bad("a member without `ip_sig`", p, m, unproven, ROOM);
     let mut unruled = list_.clone();
     unruled.as_object_mut().unwrap().remove("rules");
     bad("a list without the version of the rules", p, m, unruled, ROOM);
@@ -602,6 +611,27 @@ fn sequences() -> Vec<Value> {
     far_invite.expires = NOW + 32 * DAY;
     let mut old_invite = invite(INVITE);
     old_invite.expires = NOW;
+    let mut admin_moved = list(6, &[1, 2, 3, 4]);
+    admin_moved.members[3].ip = ip(40).into();
+    let with_proof = |address: Address| {
+        let mut m = list(6, &[1, 2, 3, 4]);
+        m.members[3].ip_sig = address.ip_sig;
+        m
+    };
+    let join_with = |address: Address| {
+        let join = Join::new(id(ROOM), id(INVITE), &key(4), "m4", &address);
+        sign(join, INVITE)
+    };
+    let by_alan = || Address::sign(&key(ALAN), &id(4), ip(4).into());
+    let of_other = || Address {
+        ip_sig: address(5).ip_sig,
+        ..address(4)
+    };
+    let elsewhere = || Address {
+        ip: ip(40).into(),
+        ..address(4)
+    };
+    let unproven = Err(Refused::AddressNotProven);
     let invited = || and(usual(), vec![sign(invite(INVITE), 2)]);
 
     type Case = (&'static str, Vec<Envelope>, Envelope, Result<(), Refused>);
@@ -840,6 +870,60 @@ fn sequences() -> Vec<Value> {
             Err(Refused::Banned),
         ),
         (
+            "a list that skips a version, by the room key",
+            usual(),
+            sign(list(7, &[1, 2, 3]), ROOM),
+            Ok(()),
+        ),
+        (
+            "a list that skips a version, by an admin",
+            usual(),
+            sign(list(7, &[1, 2, 3]), 2),
+            Ok(()),
+        ),
+        (
+            "a list with an address that was given to another device",
+            usual(),
+            sign(with_proof(of_other()), 2),
+            unproven,
+        ),
+        (
+            "a list with another address than was given",
+            usual(),
+            sign(admin_moved, ROOM),
+            unproven,
+        ),
+        (
+            "a list with an address signed by the Alan key",
+            usual(),
+            sign(with_proof(by_alan()), ROOM),
+            unproven,
+        ),
+        (
+            "a join with an address that was given to another device",
+            invited(),
+            join_with(of_other()),
+            unproven,
+        ),
+        (
+            "a join with another address than was given",
+            invited(),
+            join_with(elsewhere()),
+            unproven,
+        ),
+        (
+            "a join with an address signed by the Alan key",
+            invited(),
+            join_with(by_alan()),
+            unproven,
+        ),
+        (
+            "a member joins again with another invite",
+            invited(),
+            sign(join(INVITE, 3), INVITE),
+            Err(Refused::AlreadyIn),
+        ),
+        (
             "a registry by somebody else",
             usual(),
             sign(registry(), ROOM),
@@ -858,21 +942,49 @@ fn sequences() -> Vec<Value> {
         ),
     ];
     let run = |(name, before, then, expected): Case| {
-        let mut rooms = Rooms::new(id(ALAN), id(1), ip(1).into());
+        let mut rooms = Rooms::new(keys(), id(1), address(1)).unwrap();
         rooms.add_room(id(ROOM)).unwrap();
         for doc in &before {
             rooms.accept(doc, NOW).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         let unchanged = rooms.clone();
-        let result = rooms.accept(&then, NOW).map(|_| ());
+        // A held list does not count yet, and only the list itself is remembered.
+        let result = rooms.accept(&then, NOW).map(|change| change.held);
+        let held = result == Ok(true);
+        let result = result.map(|_| ());
         assert_eq!(result, expected, "{name}");
         if expected.is_err() {
             assert_eq!(rooms, unchanged, "{name}");
         }
-        let reason = expected.err().map(Refused::code);
+        let reason = match held {
+            true => Some("held"),
+            false => expected.err().map(Refused::code),
+        };
         json!({"name": name, "before": before, "then": then, "ok": reason.is_none(), "reason": reason})
     };
     cases.into_iter().map(run).collect()
+}
+
+/// Who may use which address. In a member list and in a join, each `ip_sig` must be good.
+fn address_proofs() -> Vec<Value> {
+    let good = address(4);
+    let by_alan = Address::sign(&key(ALAN), &id(4), good.ip);
+    let elsewhere: std::net::Ipv4Addr = ip(5).into();
+    [
+        ("valid", 4, good.ip, &good, true),
+        ("of another device", 5, good.ip, &good, false),
+        ("of another address", 4, elsewhere, &good, false),
+        ("signed by the Alan key", 4, good.ip, &by_alan, false),
+    ]
+    .map(|(name, device, ip, signed, ok)| {
+        let shown = Address {
+            ip,
+            ip_sig: signed.ip_sig.clone(),
+        };
+        assert_eq!(shown.check(&id(ADDRESS), &id(device)).is_ok(), ok, "{name}");
+        json!({"name": name, "device": id(device), "ip": ip, "ip_sig": shown.ip_sig, "ok": ok})
+    })
+    .into()
 }
 
 fn registration_proofs() -> Vec<Value> {
@@ -987,7 +1099,8 @@ fn generate() -> Value {
             concern one document alone, without the time or a room's state. Several faults may be found in any order, \
             so compare `reason` only as far as it is useful; every one of `refused` must be refused. In \
             `sequences`, the documents of `before` are accepted at the time `now`, and then the one in `then` is or \
-            is not. They are for a device, which accepts any higher version; the Worker takes the next one only.",
+            is not. They are for a device. It puts an admin's list that skips versions aside (`held`), where the Worker \
+            answers with a conflict.",
         "now": NOW,
         "max_envelope_bytes": MAX_ENVELOPE,
         "keys": [
@@ -995,6 +1108,7 @@ fn generate() -> Value {
             secret("newcomer", &key(4)), secret("stranger", &key(5)), secret("removed", &key(8)),
             secret("banned", &key(9)), secret("room", &key(ROOM)), secret("invite", &key(INVITE)),
             secret("closed invite", &key(0x21)), secret("alan", &key(ALAN)),
+            secret("address", &key(ADDRESS)),
         ],
         "valid": valid,
         "refused": refused,
@@ -1009,6 +1123,7 @@ fn generate() -> Value {
             "headers": headers.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         },
         "registration_proofs": registration_proofs(),
+        "address_proofs": address_proofs(),
         "codes": {
             "invite": code.encode(), "link": code.link("alan.example"),
             "room": id(ROOM), "invite_id": id(INVITE), "backup_of_room_key": encode_backup(&key(ROOM)),

@@ -42,6 +42,8 @@ export interface Member {
 	id: string;
 	name: string;
 	ip: string;
+	/** Of the address key; checked in control.ts, which has it. */
+	ip_sig: string;
 	only?: string[];
 }
 export interface Members {
@@ -67,6 +69,7 @@ export interface Join {
 	id: string;
 	name: string;
 	ip: string;
+	ip_sig: string;
 	device_sig: string;
 }
 
@@ -99,6 +102,7 @@ const must = (good: boolean, reason: string) => {
 
 const form = (good: boolean) => must(good, "bad_payload");
 const id: Check = (v) => form(isHex(v, 32));
+const signature: Check = (v) => form(isHex(v, 64));
 const text: Check = (v) => form(typeof v === "string");
 const whole: Check = (v) => form(Number.isInteger(v) && (v as number) >= 0);
 const ip: Check = (v) => form(typeof v === "string" && IPV4.test(v));
@@ -150,13 +154,13 @@ const SHAPES: Record<Type, Check> = {
 		version: whole,
 		rules: whole,
 		expires: whole,
-		members: listOf(shape({ id, name: text, ip, "only?": ids })),
+		members: listOf(shape({ id, name: text, ip, ip_sig: signature, "only?": ids })),
 		removed: ids,
 		closed_invites: ids,
 		names: mapOf(shape({ id })),
 	}),
 	invite: shape({ room: id, invite: id, expires: whole, label: text }),
-	join: shape({ room: id, invite: id, id, name: text, ip, device_sig: (v) => form(isHex(v, 64)) }),
+	join: shape({ room: id, invite: id, id, name: text, ip, ip_sig: signature, device_sig: signature }),
 };
 
 // ---- The content: the same checks, limits and order as in crates/core/src/documents.rs

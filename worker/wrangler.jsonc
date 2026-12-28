@@ -9,6 +9,8 @@
 	"observability": { "enabled": false },
 	"durable_objects": { "bindings": [{ "name": "CONTROL", "class_name": "Control" }] },
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Control"] }],
+	// The seed of the key that signs addresses. Without it nobody can register.
+	"secrets": { "required": ["ADDRESS_KEY"] },
 	"vars": {
 		// Public half of the Alan key, 64 hex digits. While empty, no registry is accepted and so no room is created.
 		"ALAN_KEY": "",

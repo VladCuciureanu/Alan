@@ -261,6 +261,22 @@ await test('administration only for the admin', async () => {
   await button(admin, 'Unban Maria').waitFor()
 })
 
+await test('saying no to Windows is not an error, and changes nothing', async () => {
+  const page = await window.page({ scenario: 'declined', on: true })
+  await button(page, 'Administration').click()
+  await see(page, 'Windows asks for permission')
+  const creator = page.getByRole('switch', { name: 'Maria may create rooms' })
+  const before = await creator.isChecked()
+  await creator.click()
+  await see(page, 'Nothing was changed.')
+  assert.equal(await page.locator('#toast.error').count(), 0)
+  assert.equal(await creator.isChecked(), before)
+  await page.getByLabel('New name').fill('wiki')
+  await button(page, 'Add').click()
+  await see(page, 'Nothing was changed.')
+  assert.equal(await page.getByLabel('New name').inputValue(), 'wiki')
+})
+
 await test('every problem has a sentence of its own, in both languages', async () => {
   for (const language of ['en', 'ro']) {
     const seen = new Set<string>()

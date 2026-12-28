@@ -1,17 +1,20 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
-import type { Failure, Hello, Request, State } from './model.ts'
+import type { AdminChange, Failure, Hello, Request, State } from './model.ts'
 
 export type Message = { kind: 'state'; state: State } | { kind: 'link'; code: string } | { kind: 'gone' }
 
 interface Backend {
   connect(listen: (message: Message) => void): Promise<Hello>
   request<T>(request: Request): Promise<T>
+  /** One of the changes that need admin rights: Windows asks for them. */
+  adminChange(change: AdminChange): Promise<void>
   openName(name: string, https: boolean): Promise<void>
 }
 
 const tauri: Backend = {
   connect: (listen) => invoke('connect', { messages: new Channel(listen) }),
   request: (request) => invoke('request', { request }),
+  adminChange: (change) => invoke('admin_change', { change }),
   openName: (name, https) => invoke('open_name', { name, https }),
 }
 
@@ -51,6 +54,7 @@ function browser(hot: NonNullable<ImportMeta['hot']>): Backend {
       return hello
     },
     request: send,
+    adminChange: send,
     openName: async (name, https) => console.info(`open ${https ? 'https' : 'http'}://${name}/`),
   }
 }

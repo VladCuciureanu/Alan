@@ -1,8 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { deviceMessage, joiningMessage, requestMessage, sha256Hex } from "../src/crypto";
+import { addressMessage, deviceMessage, joiningMessage, requestMessage, sha256Hex } from "../src/crypto";
 import type { Envelope, Invite, Join, Members, Registry, Rules, Type } from "../src/docs";
-import { ADMIN, ALAN, type Key, randomKey } from "./keys";
+import { ADDRESS, ADMIN, ALAN, type Key, randomKey } from "./keys";
 
 export const now = () => Math.floor(Date.now() / 1000);
 export const DAY = 86400;
@@ -24,6 +24,10 @@ export interface Answer {
 let addresses = 0;
 export const control = () => env.CONTROL.get(env.CONTROL.idFromName("control"));
 
+/** Reaches into the running object. */
+export const change = <R>(act: (object: any) => R): Promise<R> =>
+	runInDurableObject(control() as DurableObjectStub, (object) => act(object) as any) as Promise<R>;
+
 /** What a new device sends to be let in. */
 export const introduce = async (device: Device, room: string, invite: { key: Key; id: string }) => ({
 	invite: { room, invite: invite.id, proof: await invite.key.sign(deviceMessage(device.id)) },
@@ -31,6 +35,7 @@ export const introduce = async (device: Device, room: string, invite: { key: Key
 
 export class Device {
 	ip = "";
+	ip_sig = "";
 	readonly address = `198.51.${100 + (++addresses >> 8)}.${addresses & 255}`;
 	private constructor(
 		readonly key: Key,
@@ -40,9 +45,17 @@ export class Device {
 	/** Known devices are put into storage; how a device registers has tests of its own. */
 	static async create(key = randomKey(), known = true): Promise<Device> {
 		const device = new Device(key, await key.id());
-		if (known && key === ADMIN) device.ip = (await device.send("POST", "/v1/device", {})).json.ip;
+		if (known && key === ADMIN) Object.assign(device, (await device.send("POST", "/v1/device", {})).json);
 		else if (known) {
-			device.ip = `10.213.${200 + Math.floor(addresses / 250)}.${1 + (addresses % 250)}`;
+			// Another device may have got this address by chance.
+			for (let n = addresses; !device.ip; n += 7) {
+				const ip = `10.213.${200 + (Math.floor(n / 250) % 50)}.${1 + (n % 250)}`;
+				const taken = await runInDurableObject(control(), (_, state) =>
+					state.storage.sql.exec("SELECT 1 FROM devices WHERE ip = ?", ip).toArray(),
+				);
+				if (!taken.length) device.ip = ip;
+			}
+			device.ip_sig = await ADDRESS.sign(addressMessage(device.id, device.ip));
 			await runInDurableObject(control(), (_, state) => {
 				const row = [device.id, device.ip, now(), now()];
 				state.storage.sql.exec("INSERT INTO devices (id, ip, created, seen, nonces) VALUES (?, ?, ?, ?, '[]')", ...row);
@@ -70,7 +83,7 @@ export class Device {
 	}
 
 	member(name = "m", only?: string[]) {
-		return { id: this.id, name, ip: this.ip, ...(only && { only }) };
+		return { id: this.id, name, ip: this.ip, ip_sig: this.ip_sig, ...(only && { only }) };
 	}
 
 	async live(): Promise<Live> {
@@ -204,7 +217,7 @@ export class TestRoom {
 		return { key, id, doc, answer: await by.send("POST", this.path("/invites"), doc) };
 	}
 	async join(device: Device, invite: { key: Key; id: string }, change: Partial<Join> = {}): Promise<Answer> {
-		const join = { room: this.id, invite: invite.id, id: device.id, name: "newcomer", ip: device.ip, device_sig: "", ...change };
+		const join = { room: this.id, invite: invite.id, id: device.id, name: "newcomer", ip: device.ip, ip_sig: device.ip_sig, device_sig: "", ...change };
 		join.device_sig ||= await device.key.sign(joiningMessage(join.room, join.invite, join.id, join.ip));
 		return device.send("POST", "/v1/join", { join: await sign("join", join, invite.key) });
 	}

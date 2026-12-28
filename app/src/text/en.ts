@@ -81,6 +81,7 @@ export const en = {
   done: 'Done',
   save: 'Save',
   saved: 'Saved.',
+  notChanged: 'Nothing was changed.',
   back: 'Back',
 
   // Rooms
@@ -272,6 +273,10 @@ export const en = {
   banTitle: 'Ban {name}?',
   banText: 'This device is locked out of every room until you unban it.',
   shortNames: 'Short names',
+  adminHelp: 'For each change of devices or short names, Windows asks for permission. Then Alan shows what would change.',
+  adminAsking: 'Answer Windows’ question, and then Alan’s.',
+  needs_admin: 'This needs admin rights.',
+  admin_failed: 'That didn’t work.',
   shortNamesHelp: 'Names such as mygame.alan that work without a room’s name. Only you can give them out.',
   inRoom: 'in {room}',
   loading: 'Loading…',

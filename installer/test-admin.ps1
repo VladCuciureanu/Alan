@@ -4,15 +4,17 @@ Installs Alan on this PC, tries it, removes it, and shows that Windows is as it 
     1. As yourself, build an installer for the test (test key and test certificate, control service on this PC):
        cd C:\src\alan\installer
        .\build.ps1 -Control http://127.0.0.1:8793 -AlanKey 8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394 `
+           -AddressKey 48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd `
            -Wintun 'C:\Program Files\Tailscale\wintun.dll' -RootCertificate <test root.crt>
     2. In a PowerShell with admin rights, signed in as the same user:
        powershell -ExecutionPolicy Bypass -File C:\src\alan\installer\test-admin.ps1 `
            -Installer <the installer> -TestRoot <test root.crt>
 
-It asks nothing, does not restart Windows, and takes about five minutes. It stops at once if an Alan is already
+It asks nothing, does not restart Windows, and takes about eight minutes. It stops at once if an Alan is already
 installed. Tailscale and other programs are only looked at. The log has no keys and no names of other devices.
 
--OnlyPipe tries the script's own functions without admin rights, on the pipe of a service started for tests.
+-OnlyPipe tries the script's own functions without admin rights, on the pipe of a service started for tests
+with $env:ALAN_ALL_ARE_ADMINS = 1.
 #>
 param(
     [string] $Installer,
@@ -24,6 +26,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $program = Join-Path $env:ProgramFiles 'Alan'
 $state = Join-Path $env:ProgramData 'Alan'
+$cache = Join-Path $env:LOCALAPPDATA 'alan.app'
 $nrpt = 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig',
     'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig'
 $ourRule = '{6c4b9a1e-4d0b-4c7c-9b57-a1a9213e0053}'
@@ -90,7 +93,7 @@ function Get-Snapshot {
         'services' = @(Get-Service | ForEach-Object { "$($_.Name) $($_.StartType)" })
         'drivers' = @(Get-CimInstance Win32_SystemDriver | ForEach-Object { $_.Name })
         'trusted roots' = @(Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root | ForEach-Object { "$($_.PSParentPath) $($_.Thumbprint)" })
-        'files and registry of Alan' = @($places | Where-Object { Test-Path -LiteralPath $_ })
+        'files and registry of Alan' = @($places | Where-Object { Test-Path -LiteralPath $_ }) + @(Get-Item "$state.not-ours-*", "$cache*" | ForEach-Object { $_.FullName })
         'Tailscale' = @(Test-Tailscale)
     }
 }
@@ -192,11 +195,40 @@ function Invoke-Unprivileged([string] $script) {
     $result
 }
 
+# Goes on beside this script until the file $stop appears.
+function Start-Unprivileged([string] $script) {
+    $file = Join-Path $env:TEMP "alan-beside-$PID.ps1"
+    $script:stop = "$file.stop"
+    $script:ready = "$file.ready"
+    Remove-Item $stop, $ready -ErrorAction SilentlyContinue
+    Set-Content $file "`$end = (Get-Date).AddSeconds(120); $script" -Encoding UTF8
+    & runas.exe /machine:amd64 /trustlevel:0x20000 "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$file`"" | Out-Null
+    $end = (Get-Date).AddSeconds(20)
+    while (-not (Test-Path $ready) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+    if (-not (Test-Path $ready)) { throw 'the program beside this one did not start' }
+}
+
+function Stop-Unprivileged {
+    if (-not $stop) { return }
+    New-Item $stop -Force | Out-Null
+    Start-Sleep -Seconds 2
+    Remove-Item (Join-Path $env:TEMP "alan-beside-$PID.ps1*") -Force -ErrorAction SilentlyContinue
+}
+
 # --- Steps
 
-function Install-Alan([string] $what) {
+function Install-Alan([string] $what, [int] $code = 0) {
     $run = Start-Process $Installer '/S' -PassThru -Wait
-    Check "$what ends without error" { $run.ExitCode -eq 0 }
+    Check "$what ends with $code" { $run.ExitCode -eq $code }
+}
+
+function Get-Sums { @(Get-ChildItem $program -File | Where-Object Name -ne 'uninstall.exe' | ForEach-Object { "$($_.Name) $((Get-FileHash $_.FullName).Hash)" }) -join ' ' }
+
+# So that a file that was not replaced can be told from a new one. The program does not mind.
+function Set-OldProgram {
+    $file = [IO.File]::Open("$program\alan-service.exe", 'Append')
+    $file.WriteByte(0)
+    $file.Close()
 }
 
 function Uninstall-Alan([string] $options) {
@@ -214,6 +246,12 @@ function Start-Control([string] $device) {
 
 function Remove-Everything {
     foreach ($connection in @($connections)) { $connection.Stream.Dispose() }
+    Stop-Unprivileged
+    # Only the junction itself.
+    if ((Get-Item $cache -ErrorAction SilentlyContinue).LinkType) { [IO.Directory]::Delete($cache) }
+    if (Test-Path "$cache.test-$PID") { Move-Item "$cache.test-$PID" $cache }
+    Remove-Item "$env:TEMP\alan-victim-$PID" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$state.not-ours-*" -Recurse -Force
     if ($worker) { & taskkill.exe /T /F /PID $worker.Id 2>&1 | Out-Null }
     if (Test-Path "$program\uninstall.exe") {
         Start-Process "$program\uninstall.exe" '/S /DELETEAPPDATA' -Wait
@@ -277,7 +315,7 @@ $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $thumbprint = $null
 $rootFile = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (Resolve-Path -LiteralPath $TestRoot).Path
 $present = @($program, $state, 'HKLM:\SOFTWARE\Classes\alan', 'HKLM:\SOFTWARE\Alan', "Cert:\LocalMachine\Root\$($rootFile.Thumbprint)") | Where-Object { Test-Path -LiteralPath $_ }
-if ($present -or (Get-Service Alan -ErrorAction SilentlyContinue) -or (Get-OurFirewallRules).Count -or (Get-Adapter)) {
+if ($present -or (Test-Path "$state.not-ours-*") -or (Get-Service Alan -ErrorAction SilentlyContinue) -or (Get-OurFirewallRules).Count -or (Get-Adapter)) {
     throw "Something of Alan is on this PC already, so nothing was changed: $present"
 }
 $thumbprint = $rootFile.Thumbprint
@@ -288,8 +326,16 @@ Say 'looking at this PC'
 $before = Get-Snapshot
 Say "Tailscale: $($before['Tailscale'])"
 try {
+    Say '== a planted folder in the place of the state folder'
+    Check 'any program can plant it' { (Invoke-Unprivileged "New-Item -ItemType Directory '$state' | Out-Null; Set-Content '$state\planted.txt' 'x'; Test-Path '$state\planted.txt'") -eq 'True' }
+    Start-Unprivileged "`$f = [IO.File]::Open('$state\planted.txt', 'Open', 'Read', 'None'); New-Item '$env:TEMP\alan-beside-$PID.ps1.ready' | Out-Null; while (-not (Test-Path '$env:TEMP\alan-beside-$PID.ps1.stop') -and (Get-Date) -lt `$end) { Start-Sleep -Milliseconds 100 }"
+    Install-Alan 'the installer, while a program holds that folder,' 2
+    Check 'and there is no service' { -not (Get-Service Alan -ErrorAction SilentlyContinue) }
+    Stop-Unprivileged
+
     Say '== install'
     Install-Alan 'the installer'
+    Check 'the planted folder was moved aside' { (Test-Path "$state.not-ours-*\planted.txt") -and -not (Test-Path "$state\planted.txt") }
     Check 'the service exists, on demand only, and is not running' { $s = Get-Service Alan; $s.StartType -eq 'Manual' -and $s.Status -eq 'Stopped' }
     Check 'its path is in quotes and in Program Files' { (Get-CimInstance Win32_Service -Filter "Name='Alan'").PathName -eq "`"$program\alan-service.exe`" service" }
     Check 'the test certificate is trusted' { Test-Path "Cert:\LocalMachine\Root\$thumbprint" }
@@ -320,6 +366,11 @@ try {
         (Invoke-Unprivileged '$p = New-Object IO.Pipes.NamedPipeClientStream ".", "alan", ([IO.Pipes.PipeAccessRights]::ReadWrite), "None", "Identification", "None"; $p.Connect(8000); try { New-Object IO.Pipes.NamedPipeServerStream "alan", "InOut", -1 | Out-Null; "open" } catch { "closed" }') -eq 'closed'
     }
     Check 'the service ends when nobody is connected' { (Get-Service Alan).Status -eq 'Stopped' } 30
+
+    Check 'may not use the Alan key' {
+        (Invoke-Unprivileged ('$p = New-Object IO.Pipes.NamedPipeClientStream ".", "alan", ([IO.Pipes.PipeAccessRights]::ReadWrite), "None", "Identification", "None"; $p.Connect(8000); $w = New-Object IO.StreamWriter $p; $w.WriteLine((@{ id = 1; do = "admin_ban"; device = "22" * 32; banned = $true } | ConvertTo-Json -Compress)); $w.Flush(); ((New-Object IO.StreamReader $p).ReadLine() | ConvertFrom-Json).error')) -eq 'needs_admin'
+    }
+    Check 'the service has ended again' { (Get-Service Alan).Status -eq 'Stopped' } 30
 
     Say '== on'
     $alan = Connect-Alan
@@ -393,6 +444,29 @@ try {
     Check 'same identity after the installation' { $alan.State.me.id -eq $me }
     Close-Alan $alan
 
+    Say '== a new version while somebody keeps starting the service'
+    Check 'the service ends before that' { (Get-Service Alan).Status -eq 'Stopped' } 30
+    $new = Get-Sums
+    Set-OldProgram
+    Check 'the installed program counts as old' { (Get-Sums) -ne $new }
+    Start-Unprivileged "New-Item '$env:TEMP\alan-beside-$PID.ps1.ready' | Out-Null; while (-not (Test-Path '$env:TEMP\alan-beside-$PID.ps1.stop') -and (Get-Date) -lt `$end) { & sc.exe start Alan | Out-Null }"
+    Check 'somebody starts it' { (Get-Service Alan).Status -eq 'Running' } 10
+    Install-Alan 'the installer'
+    Stop-Unprivileged
+    Check 'all files are the new ones' { (Get-Sums) -eq $new }
+    Check 'the service can be started' { (Get-Service Alan).StartType -eq 'Manual' }
+
+    Say '== a new version while somebody holds a file'
+    Check 'the service ends before that, too' { (Get-Service Alan).Status -eq 'Stopped' } 30
+    Set-OldProgram
+    $old = Get-Sums
+    Start-Unprivileged "`$f = [IO.File]::Open('$program\wintun.dll', 'Open', 'Read', 'None'); New-Item '$env:TEMP\alan-beside-$PID.ps1.ready' | Out-Null; while (-not (Test-Path '$env:TEMP\alan-beside-$PID.ps1.stop') -and (Get-Date) -lt `$end) { Start-Sleep -Milliseconds 100 }"
+    Install-Alan 'the installer' 2
+    Stop-Unprivileged
+    Check 'the older version is untouched and can be used' { (Get-Sums) -eq $old -and (Get-Service Alan).StartType -eq 'Manual' }
+    Install-Alan 'the installer after that'
+    Check 'now all files are the new ones' { (Get-Sums) -eq $new }
+
     Say '== uninstall'
     Uninstall-Alan ''
     Check 'the identity is kept' { Test-Path "$state\$sid\device.key" }
@@ -401,7 +475,14 @@ try {
     $alan = Connect-Alan
     Check 'the kept identity is used' { $alan.State.me.id -eq $me }
     Close-Alan $alan
+    # A junction in the place of the window's cache, as any program could plant it.
+    $victim = "$env:TEMP\alan-victim-$PID"
+    New-Item -ItemType Directory $victim | Out-Null
+    Set-Content "$victim\canary.txt" 'x'
+    if (Test-Path $cache) { Move-Item $cache "$cache.test-$PID" }
+    Check 'any program can plant a junction' { (Invoke-Unprivileged "New-Item -ItemType Junction '$cache' -Target '$victim' | Out-Null; Test-Path '$cache\canary.txt'") -eq 'True' }
     Uninstall-Alan '/DELETEAPPDATA'
+    Check 'what the junction leads to is still there' { Test-Path "$victim\canary.txt" }
     Check 'the identity is deleted when asked for' { -not (Test-Path $state) }
 } catch {
     Say "FAIL  the test broke off: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"

@@ -4,14 +4,20 @@ mod common;
 
 use std::{net::Ipv4Addr, time::Duration};
 
-use alan_core::{dns::NAME_SERVER, envelope::Envelope, filter::Port};
-use alan_net::{
-    node::ALPN,
-    pipe::serve_connection,
-    util::{endpoint_id, endpoint_key, new_secret, unix_now},
+use alan_core::{
+    Refused,
+    dns::NAME_SERVER,
+    documents::{Join, Members, NameEntry},
+    envelope::{Document, Envelope, Signed},
+    filter::Port,
 };
-use common::{Device, NOWHERE, Owner, World, connected, udp, until};
-use iroh::{Endpoint, EndpointAddr, endpoint::Connection, endpoint::presets};
+use alan_net::{
+    book::From,
+    pipe::serve_connection,
+    util::{new_secret, unix_now},
+};
+use common::{Device, NOWHERE, Owner, World, address, connected, dial, dial_from, frame, udp, until};
+use iroh::endpoint::Connection;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -134,28 +140,6 @@ async fn names_are_answered_inside_the_adapter() {
     assert_eq!(names[0]["full"], "game.room.alan");
 }
 
-/// A program that is no Alan, with a key of its choice.
-async fn dial(world: &World, key: &alan_core::Secret, to: &Device) -> (Endpoint, Connection) {
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .relay_mode(iroh::RelayMode::Disabled)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .unwrap()
-        .address_lookup(world.lookup.clone())
-        .secret_key(endpoint_key(key))
-        .bind()
-        .await
-        .unwrap();
-    let address = EndpointAddr::new(endpoint_id(&to.id).unwrap()).with_ip_addr(to.address);
-    let connection = endpoint.connect(address, ALPN).await.unwrap();
-    (endpoint, connection)
-}
-
-fn frame(json: &Value) -> Vec<u8> {
-    let json = json.to_string();
-    [&(json.len() as u32).to_be_bytes()[..], json.as_bytes()].concat()
-}
-
 async fn closed(connection: &Connection, seconds: u64, code: &str) {
     let reason = tokio::time::timeout(Duration::from_secs(seconds), connection.closed()).await;
     let reason = reason.expect("still connected").to_string();
@@ -270,7 +254,7 @@ async fn the_network_ends_with_the_window() {
 
     let open = || {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
-        tokio::spawn(serve_connection(one.daemon.clone(), theirs));
+        tokio::spawn(serve_connection(one.daemon.clone(), theirs, false));
         let (read, write) = tokio::io::split(ours);
         (BufReader::new(read).lines(), write)
     };
@@ -311,7 +295,7 @@ async fn the_network_ends_with_the_window() {
 
     // A line without an end is not collected for ever.
     let (ours, theirs) = tokio::io::duplex(1 << 20);
-    let served = tokio::spawn(serve_connection(one.daemon.clone(), theirs));
+    let served = tokio::spawn(serve_connection(one.daemon.clone(), theirs, false));
     let (mut read, mut write) = tokio::io::split(ours);
     let _ = write.write_all(&[b' '; 70_000]).await;
     served.await.unwrap();
@@ -365,10 +349,190 @@ async fn a_restart_keeps_rooms_and_versions() {
     let refused = old
         .iter()
         .filter(|d| d.kind == "members")
-        .map(|d| again.book().accept(d));
+        .map(|d| again.book().accept(d, From::Member));
     assert!(refused.into_iter().all(|r| r == Err(alan_core::Refused::Older)));
     again.on().await;
     assert_eq!(again.state()["rooms"][0]["name"], "room");
     let down = || again.state()["problem"]["code"] == "control_down";
     until(5, "the missing service is shown", down).await;
+}
+
+/// Strangers who take nothing from us hold their places no longer than others, and a friend gets in between them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_friend_gets_in_while_strangers_try() {
+    let world = std::sync::Arc::new(World::new(NOWHERE));
+    let one = std::sync::Arc::new(world.known(1));
+    let mut owner = Owner::new(&one, &world.alan, "room", &[]);
+    owner.give(&[&one]);
+    one.on().await;
+
+    let mut first = Vec::new();
+    for _ in 0..6 {
+        first.push(dial_from(&world, &new_secret(), &one, "127.0.0.1:0", 0).await);
+    }
+    for (_, connection) in &first {
+        closed(connection, 7, "403").await;
+    }
+
+    // Now without end, from as many addresses as it takes to fill every place.
+    let mut strangers = tokio::task::JoinSet::new();
+    for n in 0..40 {
+        let (world, one) = (world.clone(), one.clone());
+        strangers.spawn(async move {
+            loop {
+                let from = format!("127.0.1.{}:0", 1 + n % 10);
+                let visit = async {
+                    let (_endpoint, c) = dial_from(&world, &new_secret(), &one, &from, 0).await;
+                    c.closed().await;
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(8), visit).await;
+            }
+        });
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let friend = world.known(2);
+    owner.join(&friend, "friend");
+    owner.give(&[&friend]);
+    friend.on().await;
+    until(20, "the friend is in", || one.sees(&friend)).await;
+}
+
+/// What strangers show never makes this device ask the control service, and what members show does so rarely.
+#[tokio::test(flavor = "multi_thread")]
+async fn documents_that_do_not_fit_cause_few_requests() {
+    let world = World::new(NOWHERE);
+    let one = world.known(1);
+    let owner = Owner::new(&one, &world.alan, "room", &[]);
+    owner.give(&[&one]);
+    let bogus = || {
+        let (invite, device) = (new_secret(), new_secret());
+        let place = address(&device.id(), Ipv4Addr::new(10, 213, 5, 5));
+        let join = Join::new(owner.room, invite.id(), &device, "x", &place);
+        Signed::new(join, &invite).unwrap().into_envelope()
+    };
+    let book = one.book();
+    let asks = async || {
+        let wait = Duration::from_millis(200);
+        tokio::time::timeout(wait, book.wanted(|| true)).await.is_ok()
+    };
+    assert_eq!(book.accept(&bogus(), From::Visitor), Err(Refused::MissingInvite));
+    book.take(&bogus(), Some(&owner.room), From::Visitor);
+    assert!(!asks().await);
+    book.take(&bogus(), Some(&owner.room), From::Member);
+    // Not while the user's own requests need what is left.
+    let wait = Duration::from_millis(200);
+    assert!(tokio::time::timeout(wait, book.wanted(|| false)).await.is_err());
+    assert!(asks().await);
+    for _ in 0..50 {
+        book.take(&bogus(), Some(&owner.room), From::Member);
+        assert!(!asks().await, "again within a minute");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_list_that_skips_versions_waits_for_the_service() {
+    let world = World::new(NOWHERE);
+    let (one, two, three) = (world.known(1), world.known(2), world.known(3));
+    let mut owner = Owner::new(&one, &world.alan, "room", &[&two, &three]);
+    let change = alan_core::RulesChange {
+        admins: Some(vec![two.id]),
+        ..Default::default()
+    };
+    let docs = owner.rooms.change_rules(&owner.key, change, unix_now()).unwrap();
+    docs.iter().for_each(|d| owner.take(d));
+    owner.give(&[&one]);
+
+    let known = owner.rooms.room(&owner.room).unwrap().member_list().unwrap();
+    let by_two = |version: u64| {
+        let mut list: Members = known.clone();
+        list.version = version;
+        list.members.retain(|m| m.id != three.id);
+        list.names = [("bank".to_string(), NameEntry { id: two.id })].into();
+        Signed::new(list, two.book().device()).unwrap().into_envelope()
+    };
+    let list = by_two(unix_now());
+    one.book().take(&list, Some(&owner.room), From::Visitor);
+    assert!(one.book().permits(&three.id), "held, not applied");
+    one.book().take(&list, Some(&owner.room), From::Member);
+    let asked = tokio::time::timeout(Duration::from_secs(1), one.book().wanted(|| true));
+    assert_eq!(asked.await.unwrap(), [owner.room].into());
+    let confirmed = by_two(known.version + 3);
+    one.book()
+        .take(&confirmed, Some(&owner.room), From::ControlService);
+    assert!(!one.book().permits(&three.id));
+    assert!(matches!(confirmed.open(), Ok(Document::Members(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_service_says_is_checked_and_bounded() {
+    let world = World::new(NOWHERE);
+    let one = world.device(new_secret());
+    let ip = |a, b, c, d| address(&one.id, Ipv4Addr::new(a, b, c, d));
+    let mut forged = ip(10, 213, 1, 1);
+    forged.ip = Ipv4Addr::new(10, 213, 1, 2);
+    for wrong in [
+        ip(192, 168, 1, 1),
+        ip(10, 213, 0, 53),
+        ip(10, 213, 1, 255),
+        ip(127, 0, 0, 1),
+        forged,
+    ] {
+        assert!(one.book().registered(wrong).is_err());
+        assert_eq!(one.book().ip(), None);
+    }
+    one.book().registered(ip(10, 213, 1, 1)).unwrap();
+    let owner = Owner::new(&one, &world.alan, "room", &[]);
+    owner.give(&[&one]);
+
+    let ids: Vec<_> = (0..2000).map(|_| new_secret().id()).collect();
+    for id in &ids {
+        one.book().set_online(*id, [one.id]);
+        one.book().set_closed(*id, true);
+    }
+    assert_eq!(one.book().is_online(&one.id), None);
+    assert!(ids.iter().all(|id| !one.book().is_closed(id)));
+    one.book().set_online(owner.room, ids.clone());
+    let online = ids.iter().filter(|id| one.book().is_online(id) == Some(true));
+    assert_eq!(online.count(), 250);
+    one.book().set_closed(owner.room, true);
+    one.ask(json!({"do": "leave", "room": owner.room})).await.unwrap();
+    assert!(!one.book().is_closed(&owner.room));
+}
+
+/// Any program of the owner's account can open the pipe.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_alan_key_signs_only_for_admins() {
+    let world = World::new(NOWHERE);
+    let one = world.known(1);
+    let alan = data_encoding::HEXLOWER.encode(&world.alan.to_bytes());
+    std::fs::write(one.folder.path().join("alan.key"), alan).unwrap();
+    let requests = [
+        (
+            json!({"do": "admin_creators", "device": one.id, "allowed": true}),
+            true,
+        ),
+        (json!({"do": "admin_ban", "device": one.id, "banned": true}), true),
+        (
+            json!({"do": "admin_names", "name": "x", "device": null, "room": null}),
+            true,
+        ),
+        (json!({"do": "admin_overview"}), false),
+    ];
+    for (mut request, signs) in requests {
+        for admin in [false, true] {
+            let (ours, theirs) = tokio::io::duplex(1 << 20);
+            tokio::spawn(serve_connection(one.daemon.clone(), theirs, admin));
+            let (read, mut write) = tokio::io::split(ours);
+            request["id"] = 1.into();
+            write.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+            let line = BufReader::new(read).lines().next_line().await.unwrap().unwrap();
+            let answer: Value = serde_json::from_str(&line).unwrap();
+            // Without the control service, nobody gets further than to it.
+            let expected = match signs && !admin {
+                true => "needs_admin",
+                false => "control_down",
+            };
+            assert_eq!(answer["error"], expected, "{request} {admin}");
+        }
+    }
 }

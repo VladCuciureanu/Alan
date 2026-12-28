@@ -1,4 +1,4 @@
-//! What strangers at the open port can use up: handshakes are counted for each source.
+//! What strangers at the open port can use up: handshakes are counted for each source, and places go round.
 
 use std::{
     collections::HashMap,
@@ -9,7 +9,7 @@ use std::{
 
 use alan_core::Id;
 use iroh::endpoint::IncomingAddr;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Notify;
 
 use crate::util::{id_of, lock};
 
@@ -17,9 +17,11 @@ use crate::util::{id_of, lock};
 /// theirs back: see `Slot::of_member`.
 const BURST: u32 = 30;
 const REFILL: Duration = Duration::from_secs(1);
-const RUNNING_PER_SOURCE: u32 = 12;
+const RUNNING_PER_SOURCE: usize = 12;
 const RUNNING_DIRECT: usize = 32;
 const RUNNING_RELAYED: usize = 16;
+/// An honest handshake is done by then, also through a relay.
+const SURE_HANDSHAKE: Duration = Duration::from_secs(4);
 const MAX_SOURCES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,11 +46,84 @@ impl Source {
     }
 }
 
+/// A limited number of places. When all are taken, a newcomer gets the place of whoever has been there longest, as soon
+/// as that one had it for the time that an honest one needs. So nobody can hold them all.
+pub struct Places {
+    most: usize,
+    per_source: usize,
+    sure: Duration,
+    taken: Mutex<Vec<Arc<Taken>>>,
+}
+
+struct Taken {
+    source: Source,
+    since: Instant,
+    lost: Notify,
+}
+
+/// Free again when it is dropped.
+pub struct Place {
+    all: Arc<Places>,
+    taken: Arc<Taken>,
+}
+
+impl Places {
+    pub fn new(most: usize, per_source: usize, sure: Duration) -> Arc<Self> {
+        Arc::new(Places {
+            most,
+            per_source,
+            sure,
+            taken: Mutex::default(),
+        })
+    }
+
+    pub fn enter(self: &Arc<Self>, source: Source, now: Instant) -> Option<Place> {
+        let mut taken = lock(&self.taken);
+        let of_source = |t: &&Arc<Taken>| t.source == source;
+        let longest = if taken.iter().filter(of_source).count() >= self.per_source {
+            taken.iter().filter(of_source).min_by_key(|t| t.since)
+        } else if taken.len() >= self.most {
+            taken.iter().min_by_key(|t| t.since)
+        } else {
+            None
+        };
+        if let Some(longest) = longest.cloned() {
+            if now.saturating_duration_since(longest.since) < self.sure {
+                return None;
+            }
+            longest.lost.notify_one();
+            taken.retain(|t| !Arc::ptr_eq(t, &longest));
+        }
+        let new = Arc::new(Taken {
+            source,
+            since: now,
+            lost: Notify::new(),
+        });
+        taken.push(new.clone());
+        Some(Place {
+            all: self.clone(),
+            taken: new,
+        })
+    }
+}
+
+impl Place {
+    /// Waits until somebody else has this place.
+    pub async fn lost(&self) {
+        self.taken.lost.notified().await;
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        lock(&self.all.taken).retain(|t| !Arc::ptr_eq(t, &self.taken));
+    }
+}
+
 struct Usage {
     /// Handshakes that this source may still start, at the time `since`.
     left: u32,
     since: Instant,
-    running: u32,
 }
 
 impl Usage {
@@ -65,32 +140,32 @@ impl Usage {
 
 pub struct Handshakes {
     sources: Mutex<HashMap<Source, Usage>>,
-    direct: Arc<Semaphore>,
-    relayed: Arc<Semaphore>,
+    direct: Arc<Places>,
+    relayed: Arc<Places>,
 }
 
-/// The right to run one handshake, until it is dropped.
+/// One handshake, and the connection that came of it.
 pub struct Slot {
     all: Arc<Handshakes>,
-    source: Source,
-    _running: OwnedSemaphorePermit,
+    pub source: Source,
 }
 
 impl Handshakes {
     pub fn new() -> Arc<Self> {
         Arc::new(Handshakes {
             sources: Mutex::default(),
-            direct: Arc::new(Semaphore::new(RUNNING_DIRECT)),
-            relayed: Arc::new(Semaphore::new(RUNNING_RELAYED)),
+            direct: Places::new(RUNNING_DIRECT, RUNNING_PER_SOURCE, SURE_HANDSHAKE),
+            relayed: Places::new(RUNNING_RELAYED, RUNNING_PER_SOURCE, SURE_HANDSHAKE),
         })
     }
 
-    pub fn start(self: &Arc<Self>, source: Source, now: Instant) -> Option<Slot> {
+    /// The place is for the handshake alone.
+    pub fn start(self: &Arc<Self>, source: Source, now: Instant) -> Option<(Slot, Place)> {
         let mut sources = lock(&self.sources);
         if sources.len() >= MAX_SOURCES && !sources.contains_key(&source) {
             sources.retain(|_, u| {
                 u.refill(now);
-                u.running > 0 || u.left < BURST
+                u.left < BURST
             });
             if sources.len() >= MAX_SOURCES {
                 return None;
@@ -99,24 +174,19 @@ impl Handshakes {
         let usage = sources.entry(source).or_insert(Usage {
             left: BURST,
             since: now,
-            running: 0,
         });
         usage.refill(now);
-        if usage.left == 0 || usage.running >= RUNNING_PER_SOURCE {
+        if usage.left == 0 {
             return None;
         }
         let group = match source {
             Source::Relayed(_) => &self.relayed,
             _ => &self.direct,
         };
-        let running = group.clone().try_acquire_owned().ok()?;
+        let place = group.enter(source, now)?;
         usage.left -= 1;
-        usage.running += 1;
-        Some(Slot {
-            all: self.clone(),
-            source,
-            _running: running,
-        })
+        let all = self.clone();
+        Some((Slot { all, source }, place))
     }
 }
 
@@ -125,14 +195,6 @@ impl Slot {
     pub fn of_member(self) {
         if let Some(usage) = lock(&self.all.sources).get_mut(&self.source) {
             usage.left = (usage.left + 1).min(BURST);
-        }
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        if let Some(usage) = lock(&self.all.sources).get_mut(&self.source) {
-            usage.running -= 1;
         }
     }
 }
@@ -165,7 +227,7 @@ mod tests {
         let all = Handshakes::new();
         let now = Instant::now();
         for _ in 0..200 {
-            all.start(v4(1), now).unwrap().of_member();
+            all.start(v4(1), now).unwrap().0.of_member();
         }
     }
 
@@ -176,6 +238,30 @@ mod tests {
         let direct: Vec<_> = (0..1000).filter_map(|n| all.start(v4(n), now)).collect();
         assert_eq!(direct.len(), 32);
         assert!(all.start(Source::Relayed(Id::from_bytes([1; 32])), now).is_some());
+    }
+
+    #[tokio::test]
+    async fn places_go_round() {
+        const SURE: Duration = Duration::from_secs(2);
+        let all = Places::new(4, 2, SURE);
+        let start = Instant::now();
+        let mut held: Vec<_> = (0..10).filter_map(|n| all.enter(v4(n / 5), start)).collect();
+        assert_eq!(held.len(), 4);
+        assert!(all.enter(v4(9), start + SURE / 2).is_none());
+        // Whoever came first makes room, but not twice.
+        let new = all.enter(v4(9), start + SURE).unwrap();
+        held[0].lost().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), held[1].lost())
+                .await
+                .is_err()
+        );
+        // One source takes only its own places.
+        assert!(all.enter(v4(1), start + SURE).is_some());
+        held[2].lost().await;
+        drop(held.remove(0));
+        drop((held, new));
+        assert_eq!(lock(&all.taken).len(), 0);
     }
 
     #[test]

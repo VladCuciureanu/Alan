@@ -63,7 +63,7 @@ const done = (text) => console.log(`ok  ${text}`);
 
 async function life(alan, vlad) {
 	const ana = new Device("ana");
-	vlad.ip = (await vlad.send(200, "POST", "/v1/device", { version: "0.1.0" })).ip;
+	Object.assign(vlad, await vlad.send(200, "POST", "/v1/device", { version: "0.1.0" }));
 	done(`vlad, an admin, has the address ${vlad.ip}`);
 	await ana.send(403, "POST", "/v1/device", { version: "0.1.0" });
 	done("ana cannot register without an invite");
@@ -73,7 +73,7 @@ async function life(alan, vlad) {
 
 	const key = newKey();
 	const path = `/v1/rooms/${key.id}`;
-	const member = (d) => ({ id: d.id, name: d.name, ip: d.ip });
+	const member = (d) => ({ id: d.id, name: d.name, ip: d.ip, ip_sig: d.ip_sig });
 	const rules = { room: key.id, version: 1, name: "treehouse", admins: [], invite: "admins", remove: "admins", names_by: "admins", relays: [] };
 	const list = { room: key.id, version: 1, rules: 1, expires: now() + 30 * 86400, members: [member(vlad)], removed: [], closed_invites: [], names: {} };
 	await vlad.send(201, "POST", "/v1/rooms", {
@@ -88,7 +88,7 @@ async function life(alan, vlad) {
 	await vlad.send(201, "POST", `${path}/invites`, document("invite", invitation, key));
 	const proof = invite.sign(Buffer.concat([Buffer.from("alan/v1/device\0"), Buffer.from(ana.id, "hex")]));
 	const introduction = { room: key.id, invite: invite.id, proof };
-	ana.ip = (await ana.send(200, "POST", "/v1/device", { version: "0.1.0", invite: introduction })).ip;
+	Object.assign(ana, await ana.send(200, "POST", "/v1/device", { version: "0.1.0", invite: introduction }));
 	done(`ana registers with an invite and has the address ${ana.ip}`);
 	await ana.send(404, "GET", path);
 	done("ana cannot see the room yet");
@@ -96,7 +96,7 @@ async function life(alan, vlad) {
 	await vlad.hears("vlad online", (m) => m.kind === "online" && m.ids.length === 1);
 	const ids = Buffer.from(key.id + invite.id + ana.id, "hex");
 	const joining = Buffer.concat([Buffer.from("alan/v1/joining\0"), ids, Buffer.from(ana.ip.split(".").map(Number))]);
-	const entry = { room: key.id, invite: invite.id, id: ana.id, name: "ana", ip: ana.ip, device_sig: ana.key.sign(joining) };
+	const entry = { room: key.id, invite: invite.id, id: ana.id, name: "ana", ip: ana.ip, ip_sig: ana.ip_sig, device_sig: ana.key.sign(joining) };
 	const join = document("join", entry, invite);
 	const room = await ana.send(200, "POST", "/v1/join", { join });
 	if (room.joins.length !== 1) throw new Error("the join is missing");
@@ -138,6 +138,7 @@ const server = spawn(
 		`${root}node_modules/wrangler/bin/wrangler.js`, "dev", "--local", "--ip", "127.0.0.1", "--port", String(PORT),
 		"--persist-to", state, "--show-interactive-dev-session=false", "--log-level", "error",
 		"--var", `ALAN_KEY:${alan.id}`, "--var", `ADMIN_IDS:${vlad.id}`,
+		"--var", `ADDRESS_KEY:${randomBytes(32).toString("hex")}`,
 	],
 	{ cwd: root, stdio: ["ignore", "inherit", "inherit", "ipc"], env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
 );

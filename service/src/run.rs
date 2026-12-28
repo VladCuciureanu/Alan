@@ -11,10 +11,11 @@ use alan_net::{
 };
 use anyhow::{Context, Result};
 use iroh::{Endpoint, endpoint::presets};
-use tokio::{sync::watch, time::timeout};
+use tokio::{net::windows::named_pipe::NamedPipeServer, sync::watch, time::timeout};
 use tracing::info;
 
 use crate::{
+    client::is_admin,
     firewall::WindowsFirewall,
     folder,
     keys::ProtectedKeys,
@@ -22,9 +23,10 @@ use crate::{
     win::{Rights, active_user},
 };
 
-/// Address of the control service and the public Alan key, fixed when this is built.
+/// Address of the control service, the public Alan key and the public address key, fixed when this is built.
 const CONTROL: Option<&str> = option_env!("ALAN_CONTROL");
 const ALAN: Option<&str> = option_env!("ALAN_PUBLIC_KEY");
+const ADDRESS_KEY: Option<&str> = option_env!("ALAN_ADDRESS_KEY");
 /// Without a client the service ends after this time.
 const UNUSED: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(2);
@@ -49,6 +51,7 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
         folder: folder.join(&user),
         control: CONTROL.context("built without ALAN_CONTROL")?.into(),
         alan: Some(ALAN.context("built without ALAN_PUBLIC_KEY")?.parse()?),
+        address_key: Some(ADDRESS_KEY.context("built without ALAN_ADDRESS_KEY")?.parse()?),
         names: Box::new(Nrpt),
         firewall: Box::new(WindowsFirewall),
         ..common()
@@ -63,16 +66,27 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
             }
         }
     };
-    let result = run(serve(options, pipe::DEFAULT_PATH, &rights, stop, other_user));
+    let result = run(serve(
+        options,
+        pipe::DEFAULT_PATH,
+        &rights,
+        is_admin,
+        stop,
+        other_user,
+    ));
     if let Err(e) = &result {
         tracing::error!("{e:#}");
     }
     result
 }
 
+/// Reads from the environment ALAN_ADDRESS_KEY (else the one of harness/worker.mjs), and ALAN_ALL_ARE_ADMINS=1.
 #[cfg(debug_assertions)]
 pub fn console(state: &str, pipe: &str, control: &str, alan: &str) -> Result<()> {
     use alan_net::{firewall::NoFirewall, names::NoSystemNames};
+    const TEST_KEY: &str = "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd";
+    let address_key = std::env::var("ALAN_ADDRESS_KEY").unwrap_or(TEST_KEY.into());
+    let all_are_admins = std::env::var("ALAN_ALL_ARE_ADMINS").is_ok_and(|v| v == "1");
     tracing_subscriber::fmt()
         .with_env_filter(filter())
         .with_writer(std::io::stderr)
@@ -82,6 +96,7 @@ pub fn console(state: &str, pipe: &str, control: &str, alan: &str) -> Result<()>
         folder: state.into(),
         control: control.into(),
         alan: Some(alan.parse()?),
+        address_key: Some(address_key.parse()?),
         names: Box::new(NoSystemNames),
         firewall: Box::new(NoFirewall),
         ..common()
@@ -90,7 +105,15 @@ pub fn console(state: &str, pipe: &str, control: &str, alan: &str) -> Result<()>
     // Here the user is also the one who runs the service, and adds the ends.
     let rights = format!("{}(A;;GA;;;{me})", pipe_rights(&me, &me));
     let (_stop, never) = watch::channel(false);
-    run(serve(options, pipe, &rights, never, std::future::pending()))
+    let is_admin = move |end: &NamedPipeServer| all_are_admins || is_admin(end);
+    run(serve(
+        options,
+        pipe,
+        &rights,
+        is_admin,
+        never,
+        std::future::pending(),
+    ))
 }
 
 fn common() -> Options {
@@ -99,6 +122,7 @@ fn common() -> Options {
         keys: Arc::new(ProtectedKeys(PathBuf::new())),
         control: String::new(),
         alan: None,
+        address_key: None,
         port: 0,
         external: None,
         endpoint: Box::new(|| Endpoint::builder(presets::N0)),
@@ -127,6 +151,7 @@ async fn serve(
     options: Options,
     path: &str,
     rights: &str,
+    is_admin: impl Fn(&NamedPipeServer) -> bool,
     mut stop: watch::Receiver<bool>,
     other_user: impl Future<Output = ()>,
 ) -> Result<()> {
@@ -140,7 +165,7 @@ async fn serve(
         unsafe { options.create_with_security_attributes_raw(path, (&raw mut attributes).cast()) }
     };
     let result = tokio::select! {
-        result = pipe::listen_with(&daemon, path, create, &clients) => result.context("the pipe"),
+        result = pipe::listen_with(&daemon, path, create, is_admin, &clients) => result.context("the pipe"),
         () = unused(clients.subscribe()) => { info!("nobody is connected: the service ends"); Ok(()) }
         () = other_user => { info!("somebody else uses this computer now: the service ends"); Ok(()) }
         _ = stop.wait_for(|stop| *stop) => { info!("Windows ends the service"); Ok(()) }

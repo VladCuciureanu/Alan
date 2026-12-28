@@ -65,11 +65,7 @@ impl KeyStore for KeyFiles {
         let Some(text) = read(&path)? else {
             return Ok(None);
         };
-        let key = HEXLOWER.decode(text.trim_ascii()).ok();
-        match key.and_then(|k| <[u8; 32]>::try_from(k).ok()) {
-            Some(key) => Ok(Some(Secret::from_bytes(&key))),
-            None => Err(StoreError::Damaged(path)),
-        }
+        parse_key(&text).map(Some).ok_or(StoreError::Damaged(path))
     }
 
     fn write(&self, name: &str, key: &Secret) -> Result<()> {
@@ -219,6 +215,31 @@ impl Store {
     }
 }
 
+/// A new key in a file of its own, or the one that is there: nothing is ever overwritten.
+pub fn create_key_file(path: &Path) -> Result<Secret> {
+    let io = |e| StoreError::Io(path.into(), e);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = match options.open(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let key = parse_key(&fs::read(path).map_err(io)?);
+            return key.ok_or(StoreError::Damaged(path.into()));
+        }
+        file => file.map_err(io)?,
+    };
+    let key = new_secret();
+    let write = file.write_all(HEXLOWER.encode(&key.to_bytes()).as_bytes());
+    write.and_then(|()| file.sync_all()).map_err(io)?;
+    Ok(key)
+}
+
+fn parse_key(text: &[u8]) -> Option<Secret> {
+    let key = HEXLOWER.decode(text.trim_ascii()).ok()?;
+    <[u8; 32]>::try_from(key).ok().map(|key| Secret::from_bytes(&key))
+}
+
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -301,6 +322,18 @@ mod tests {
             assert!(is_damaged(open(dir.path())), "{gone}");
             assert!(!dir.path().join(gone).exists());
         }
+    }
+
+    #[test]
+    fn a_key_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("address.key");
+        let made = create_key_file(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap().len(), 64);
+        assert_eq!(create_key_file(&path).unwrap().id(), made.id());
+        fs::write(&path, "something else").unwrap();
+        assert!(matches!(create_key_file(&path), Err(StoreError::Damaged(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"something else");
     }
 
     #[test]
