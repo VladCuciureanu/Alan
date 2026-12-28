@@ -224,7 +224,13 @@ impl Daemon {
                 };
                 keeper.change(&room, invite).await?;
                 let code = InviteCode { room, key };
-                return Ok(json!({"link": code.link(&keeper.control.host())}));
+                // A plain member's ends sooner than asked.
+                let invite = code.key.id();
+                let expires = book.with_room(&room, |_, r| {
+                    let mut all = r.invites().map(|(i, _)| i.content());
+                    all.find(|i| i.invite == invite).map(|i| i.expires)
+                });
+                return Ok(json!({"link": code.link(&keeper.control.host()), "expires": expires.flatten()}));
             }
             Request::CancelInvite { room, invite } => {
                 keeper.known(&room)?;

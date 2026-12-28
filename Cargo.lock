@@ -133,7 +133,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "pem",
+ "pem 4.0.1",
  "rcgen",
  "ring",
  "rustls",
@@ -142,6 +142,26 @@ dependencies = [
  "windows-sys 0.61.2",
  "x509-parser",
  "yasna",
+]
+
+[[package]]
+name = "alan-service"
+version = "0.1.0"
+dependencies = [
+ "alan-core",
+ "alan-net",
+ "alan-pki",
+ "anyhow",
+ "data-encoding",
+ "iroh",
+ "pem 3.0.6",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3904,6 +3924,16 @@ dependencies = [
 
 [[package]]
 name = "pem"
+version = "3.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
+dependencies = [
+ "base64 0.22.1",
+ "serde_core",
+]
+
+[[package]]
+name = "pem"
 version = "4.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2562f7914a879222f3cd7641f89ed8f7f0d9784cd17252fb6ca092e7eab03560"
@@ -4271,7 +4301,7 @@ version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
- "pem",
+ "pem 4.0.1",
  "ring",
  "rustls-pki-types",
  "time",
@@ -5701,7 +5731,7 @@ dependencies = [
  "futures-core",
  "n0-future",
  "num-bigint",
- "pem",
+ "pem 4.0.1",
  "rcgen",
  "reqwest",
  "ring",

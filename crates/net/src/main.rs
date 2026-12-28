@@ -8,6 +8,7 @@ use alan_net::{
     book::Hosting,
     commands::Request,
     daemon::{Daemon, External, Options},
+    firewall::NoFirewall,
     gateway::{Forward, forward, parse_port},
     names::SystemNames,
     pipe,
@@ -180,6 +181,7 @@ fn options(device: Device, port: Option<PortOptions>, persistent: bool) -> Resul
         relays: true,
         adapter: Box::new(adapter::open),
         names: system_names(),
+        firewall: Box::new(NoFirewall),
         persistent,
     })
 }

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use std::{
+    collections::BTreeSet,
     net::{Ipv4Addr, UdpSocket},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -13,6 +14,7 @@ use alan_net::{
     book::{Book, Hosting},
     commands::Request,
     daemon::{Daemon, Failure, Options},
+    firewall::Firewall,
     names::NoSystemNames,
     store::{KeyFiles, KeyStore},
     util::{endpoint_id, new_secret, unix_now},
@@ -33,7 +35,23 @@ pub struct World {
 
 type Ends = Arc<Mutex<Option<(mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>)>>>;
 
+/// What the system's firewall was told; `None` when it has none of our rules.
+#[derive(Clone, Default)]
+pub struct FakeFirewall(pub Arc<Mutex<Option<BTreeSet<Port>>>>);
+
+impl Firewall for FakeFirewall {
+    fn set(&self, hosted: &BTreeSet<Port>) -> anyhow::Result<()> {
+        *self.0.lock().unwrap() = Some(hosted.clone());
+        Ok(())
+    }
+
+    fn clear(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
 pub struct Device {
+    pub firewall: FakeFirewall,
     pub daemon: Daemon,
     pub id: Id,
     pub folder: TempDir,
@@ -66,6 +84,7 @@ impl World {
         self.lookup
             .add_endpoint_info(EndpointAddr::new(endpoint_id(&id).unwrap()).with_ip_addr(address));
         let ends = Ends::default();
+        let firewall = FakeFirewall::default();
         let (lookup, of_adapter) = (self.lookup.clone(), ends.clone());
         let daemon = Daemon::new(Options {
             keys: Arc::new(KeyFiles(folder.path().into())),
@@ -92,11 +111,13 @@ impl World {
                 })
             }),
             names: Box::new(NoSystemNames),
+            firewall: Box::new(firewall.clone()),
             persistent: false,
         })
         .unwrap();
         daemon.start();
         Device {
+            firewall,
             daemon,
             id,
             folder,

@@ -1,0 +1,3 @@
+# SHA-256 fingerprints of Alan's root certificates that must no longer be trusted, one per line, as `alan-pki show`
+# prints them. The installer removes these from the PC. After a theft of a root or intermediate key, add it here and
+# publish a new version with the new root.

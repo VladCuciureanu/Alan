@@ -139,8 +139,8 @@ at `/i` explains how to get the app, and opens `alan://join#<code>`. The app als
 
 ## Service pipe
 
-Windows: `\\.\pipe\alan`, access for the interactive user who installed or started it, SYSTEM and Administrators; the client
-checks that the server is owned by SYSTEM. Linux: `/run/alan.sock`. One JSON object per line; requests at most 64 KiB, answers and events at most 1 MiB.
+Windows: `\\.\pipe\alan`, access for the user who sits at the PC now, SYSTEM and Administrators, never over the network. The
+user may read and write but not add an end to the pipe; the client checks that its owner is SYSTEM or the administrators. Linux: `/run/alan.sock`. One JSON object per line; requests at most 64 KiB, answers and events at most 1 MiB.
 Requests `{"id": n, "do": NAME, ...}`, answers `{"id": n, "ok": true, ...}` or `{"id": n, "ok": false, "error": code, "message"}`.
 Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: when it closes, the service switches off.
 
@@ -188,6 +188,17 @@ the same version, else the window does not connect. The pipe's owner may be SYST
 
 Problem codes: `no_internet`, `control_down`, `range_in_use`, `adapter_failed`, `clock_wrong`, `update_needed`,
 `identity_damaged`, `name_lookup_bypassed`.
+
+## Windows service
+
+`alan-service.exe`, started on demand by the app, ends 10 s after its last client and when another user becomes active. State in
+`ProgramData\Alan\<SID>`, for SYSTEM and administrators only: each Windows account has its own identity. A folder that somebody
+else made is moved aside unread; one of ours that was opened to others is refused. Keys are encrypted with DPAPI for SYSTEM. The
+owner's `alan.key` is put into that folder as a plain file by an administrator and encrypted at the first start.
+
+While on, and never otherwise: one name rule (NRPT, own id, gone after a restart of Windows) and firewall rules in the group
+`Alan` on our adapter only: a block for the never-open ports, and one permission per hosted port from `10.213.0.0/16`. A crash
+makes Windows start the service once more, which cleans up.
 
 ## Names
 

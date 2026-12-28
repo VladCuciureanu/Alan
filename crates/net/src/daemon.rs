@@ -22,6 +22,7 @@ use crate::{
     adapter::{self, Adapter},
     book::Book,
     control::{Control, ControlError},
+    firewall::Firewall,
     names::SystemNames,
     node::Node,
     relay::{Home, Relays},
@@ -61,6 +62,7 @@ pub struct Options {
     pub relays: bool,
     pub adapter: Box<OpenAdapter>,
     pub names: Box<dyn SystemNames>,
+    pub firewall: Box<dyn Firewall>,
     /// Starts again after a problem, for devices that nobody looks at.
     pub persistent: bool,
 }
@@ -311,6 +313,12 @@ impl Daemon {
             (None, false) => RelayMode::Disabled,
         };
         let adapter = (options.adapter)(&book.me, ip).map_err(adapter_failed)?;
+        // From here on, whatever ends this takes our rules out of the system.
+        let _rules = SystemRules(options);
+        let mut open = book.hosted_ports();
+        if let Err(e) = options.firewall.set(&open) {
+            warn!("the system's firewall: {e:#}");
+        }
         let node = Node::bind(book.clone(), builder.relay_mode(mode), adapter.to_system).await;
         let node = node.map_err(no_internet)?;
         let endpoint = node.endpoint().clone();
@@ -339,17 +347,29 @@ impl Daemon {
                 _ => std::future::pending().await,
             }
         };
+        // Without waiting inside, so that it cannot be overtaken by switching off.
+        let firewall = async {
+            let mut changed = book.subscribe();
+            while changed.changed().await.is_ok() {
+                let new = book.hosted_ports();
+                if new != open {
+                    if let Err(e) = options.firewall.set(&new) {
+                        warn!("the system's firewall: {e:#}");
+                    }
+                    open = new;
+                }
+            }
+        };
         let result = tokio::select! {
             result = node.run(adapter.from_system) => result.map_err(adapter_failed),
             _ = async {
-                tokio::join!(relaying, external, keeper.follow(), keeper.do_duties(), host_relay(book))
+                tokio::join!(relaying, external, firewall, keeper.follow(), keeper.do_duties(), host_relay(book))
             } => Ok(()),
             () = &mut off => Ok(()),
         };
         self.set_power("stopping");
         // Tells the others, so that they need not wait for a timeout.
         let _ = timeout(CLOSE, endpoint.close()).await;
-        options.names.clear();
         self.0.names_failed.store(false, Relaxed);
         info!("off");
         result
@@ -423,6 +443,15 @@ impl Daemon {
 }
 
 struct Failed(&'static str, anyhow::Error);
+
+struct SystemRules<'a>(&'a Options);
+
+impl Drop for SystemRules<'_> {
+    fn drop(&mut self) {
+        self.0.names.clear();
+        self.0.firewall.clear();
+    }
+}
 
 fn open(options: &Options) -> Result<Keeper> {
     let loaded = Store::open(&options.folder, options.keys.clone())?;

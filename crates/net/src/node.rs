@@ -266,8 +266,14 @@ impl Node {
                 return self.refuse(&link.connection);
             };
             visit = Some((place, slot));
-        } else if !self.adopt(&link) {
-            return;
+        } else {
+            // Not held while connected: many friends may share one address.
+            if let Some(slot) = slot {
+                slot.of_member();
+            }
+            if !self.adopt(&link) {
+                return;
+            }
         }
 
         let mut running = JoinSet::new();
@@ -354,7 +360,9 @@ impl Node {
                 if !self.adopt(link) {
                     return Ok(());
                 }
-                visit = None;
+                if let Some((_, Some(slot))) = visit.take() {
+                    slot.of_member();
+                }
             }
             self.update_ready(link);
 
