@@ -146,7 +146,6 @@ impl Daemon {
                 let state: Value = serde_json::from_str(&self.states().borrow()).unwrap_or_default();
                 return Ok(json!({
                     "version": env!("CARGO_PKG_VERSION"),
-                    "id": book.map(|b| b.me.to_string()).unwrap_or_default(),
                     "admin": book.is_some_and(|b| matches!(b.store.alan_key(), Ok(Some(_)))),
                     "state": state,
                 }));

@@ -106,7 +106,7 @@ async fn the_state_has_every_field() {
     let world = World::new(NOWHERE);
     let one = world.device(alan_net::util::new_secret());
     let empty = one.ask(json!({"do": "hello", "protocol": 1})).await.unwrap();
-    assert_eq!(keys(&empty), ["admin", "id", "state", "version"]);
+    assert_eq!(keys(&empty), ["admin", "state", "version"]);
     assert_eq!(empty["state"]["me"]["ip"], Value::Null);
 
     let one = world.known(1);

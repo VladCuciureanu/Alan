@@ -63,7 +63,6 @@ export interface Failure {
 
 export interface Hello {
   version: string
-  id: string
   admin: boolean
   state: State
 }
