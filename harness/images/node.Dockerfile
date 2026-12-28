@@ -7,9 +7,10 @@ COPY crates/net crates/net
 COPY harness/evil harness/evil
 # The other members of the workspace are not needed here.
 RUN sed -i 's/^members = .*/members = ["crates\/core", "crates\/net"]/; s/^exclude = .*/exclude = ["harness"]/' Cargo.toml
+# Cargo compares dates, and the cache is shared: without new dates, a program made from other sources would be kept.
 RUN --mount=type=cache,id=alan-net-cargo,target=/usr/local/cargo/registry \
     --mount=type=cache,id=alan-net-target,target=/target \
-    export CARGO_TARGET_DIR=/target && cargo build --release -p alan-net && cp /target/release/alan /alan \
+    find crates harness -type f -exec touch {} + && export CARGO_TARGET_DIR=/target && cargo build --release -p alan-net && cp /target/release/alan /alan \
     && cp Cargo.lock harness/evil/ && cd harness/evil && cargo build --release && cp /target/release/evil /evil
 
 FROM debian:trixie-slim
