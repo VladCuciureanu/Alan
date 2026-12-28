@@ -8,9 +8,10 @@ setLanguage(localStorage.getItem(LANGUAGE))
 
 const isName = (name: string) => name.trim().length > 0 && [...name.trim()].length <= 32
 
-export function nameForm(label: string, after: () => void, focus = false) {
+/** `first`: nobody has chosen a name yet, and the one that the service has is only the computer's. */
+export function nameForm(label: string, after: () => void, first = false) {
   const task = new Task()
-  let name = app.state?.me.name ?? ''
+  let name = first ? '' : (app.state?.me.name ?? '')
   const given = name
   const save = () => {
     if (!isName(name)) return task.fail(t('nameBad'))
@@ -27,7 +28,7 @@ export function nameForm(label: string, after: () => void, focus = false) {
         { class: 'line' },
         field(
           t('yourName'),
-          h('input', { id: 'myName', maxlength: 32, autocomplete: 'nickname', value: given, autofocus: focus, oninput: (event: Event) => (name = (event.target as HTMLInputElement).value) }),
+          h('input', { id: 'myName', maxlength: 32, autocomplete: 'nickname', value: given, autofocus: first, oninput: (event: Event) => (name = (event.target as HTMLInputElement).value) }),
           t('nameHelp'),
           task.error,
         ),

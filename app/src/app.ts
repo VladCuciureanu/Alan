@@ -22,8 +22,16 @@ export const app = {
   dialog: null as Dialog | null,
   /** An invite that came with a link and waits until the user can look at it. */
   invite: null as string | null,
+  /** Whether the user has said what friends call them. The service starts with the name of the computer. */
+  named: null as boolean | null,
   /** The user has seen the welcome pages. */
   welcomed: false,
+}
+
+const NAMED = 'named'
+export function setNamed() {
+  app.named = true
+  localStorage.setItem(NAMED, 'yes')
 }
 
 const appElement = document.getElementById('app')!
@@ -61,6 +69,9 @@ export async function connect() {
   try {
     const hello = await backend.connect(receive)
     Object.assign(app, { version: hello.version, admin: hello.admin, state: hello.state })
+    const { me, rooms } = hello.state
+    // Without an id, what the service has stored is damaged
+    app.named ??= Boolean(!me.id || rooms.length || localStorage.getItem(NAMED))
   } catch (error) {
     app.failure = asFailure(error)
   }
@@ -105,7 +116,9 @@ export async function act(request: Request, success?: string) {
     if (success) toast(success)
     return true
   } catch (error) {
-    toast(explain(asFailure(error).code), true)
+    const { code } = asFailure(error)
+    // Alan's server knows no device that is in no room
+    toast(request.do === 'on' && code === 'not_allowed' ? t('onNeedsInvite') : explain(code), true)
     return false
   } finally {
     render()
@@ -145,7 +158,8 @@ export class Task {
   error: string | null = null
   detail = ''
 
-  async run(work: () => Promise<void>) {
+  /** `says`: a better sentence than the usual one for some codes. */
+  async run(work: () => Promise<void>, says: Record<string, string> = {}) {
     if (this.busy) return
     Object.assign(this, { busy: true, error: null, detail: '' })
     render()
@@ -153,7 +167,7 @@ export class Task {
       await work()
     } catch (error) {
       const failure = asFailure(error)
-      this.error = explain(failure.code)
+      this.error = says[failure.code] ?? explain(failure.code)
       this.detail = failure.message
     }
     this.busy = false
@@ -221,7 +235,7 @@ dialogElement.addEventListener('pointerup', (event) => {
 
 /** Shows a waiting invite as soon as nothing else is open. Only a click in the dialog joins. */
 function offerInvite() {
-  if (!app.invite || app.dialog || !app.state?.me.name) return
+  if (!app.invite || app.dialog || !app.state || !app.named) return
   const code = app.invite
   app.invite = null
   app.welcomed = true

@@ -49,6 +49,7 @@ export async function open() {
         permissions: ['clipboard-read', 'clipboard-write'],
       })
       context.setDefaultTimeout(8000)
+      if (look.scenario !== 'first-start') await context.addInitScript(() => localStorage.setItem('named', 'yes'))
       const page = await context.newPage()
       page.on('pageerror', (error) => problems.push(`${look.scenario}: ${error.message}`))
       page.on('console', (message) => message.type() === 'error' && problems.push(`${look.scenario}: ${message.text()}`))

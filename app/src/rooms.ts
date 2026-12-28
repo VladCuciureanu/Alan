@@ -37,10 +37,11 @@ export function roomsPage(): Child {
 function roomSection(room: Room) {
   const on = wished(`room ${room.id}`, room.on)
   const open = on && !room.dead && app.state!.power === 'on'
-  const friends = others(room)
-  const here = friends.filter((member) => member.online)
-  const count =
-    friends.length === 0 ? t('justYou') : open ? t('friendsHere', { n: here.length, all: friends.length }) : t('friends', { n: friends.length })
+  const rest = others(room)
+  const here = rest.filter((member) => member.online)
+  // This device counts too: a room may hold nothing but the user's own
+  const all = rest.length + 1
+  const count = rest.length === 0 ? t('justYou') : open ? t('membersHere', { n: here.length + 1, all }) : t('memberCount', { n: all })
   return h(
     'section',
     { class: 'room', 'data-key': room.id, 'data-open': String(open), 'aria-label': clean(room.name) },
@@ -55,8 +56,8 @@ function roomSection(room: Room) {
     ),
     room.dead ? h('p', { class: 'hint' }, t('roomDead')) : !on ? h('p', { class: 'hint' }, t('roomOff')) : [
       games(room, open),
-      open ? people(room, here, friends) : friends.length > 0 && absent(friends, t('everybody', { n: friends.length })),
-      friends.length === 0 && h('p', { class: 'hint' }, t('onlyYou')),
+      open ? people(room, here, rest) : rest.length > 0 && absent(rest, t('otherMembers', { n: rest.length })),
+      rest.length === 0 && h('p', { class: 'hint' }, t('onlyYou')),
       h(
         'div',
         { class: 'actions' },
@@ -70,7 +71,7 @@ function roomSection(room: Room) {
 function games(room: Room, open: boolean) {
   if (room.names.length + room.hosted.length === 0) return null
   const me = app.state!.me.id
-  return h(
+  const list = h(
     'ul',
     { class: 'games', 'aria-label': t('games') },
     room.names.map((entry) =>
@@ -104,12 +105,15 @@ function games(room: Room, open: boolean) {
       )
     }),
   )
+  // The service cannot see whether a browser asks a name server of its own
+  const help = room.names.length > 0 && h('details', { class: 'away' }, h('summary', {}, t('pageHelp')), h('p', { class: 'hint' }, t('pageHelpText')))
+  return [list, help]
 }
 
-function people(room: Room, here: Member[], friends: Member[]) {
+function people(room: Room, here: Member[], rest: Member[]) {
   const all = unfolded.has(room.id)
   const shown = all ? here : here.slice(0, AT_FIRST)
-  const away = friends.filter((member) => !member.online)
+  const away = rest.filter((member) => !member.online)
   return [
     here.length > 0 && h('ul', { class: 'people', 'aria-label': t('people') }, shown.map(person)),
     here.length > AT_FIRST &&

@@ -24,11 +24,10 @@ export function joinForm(given = '', dismiss: Child = null) {
       closeDialog()
       go({ at: 'rooms' })
       // The new state may come after the answer
-      setTimeout(() => {
-        const name = clean((room && roomOf(room)?.name) || '…')
-        toast(t(app.state?.power === 'on' ? 'joined' : 'joinedOff', { room: name }))
-      }, 300)
-    })
+      for (let i = 0; i < 20 && room && !roomOf(room); i++) await new Promise((done) => setTimeout(done, 100))
+      toast(t(app.state?.power === 'on' ? 'joined' : 'joinedOff', { room: clean((room && roomOf(room)?.name) || '…') }))
+      // What a device without a room hears about any invite that is used up, withdrawn or too old
+    }, { not_allowed: t('inviteDead') })
   }
   return () => {
     const invite = parseInvite(text)
@@ -70,18 +69,23 @@ export function inviteDialog(room: Room) {
   let label = ''
   let hours = '72'
   let link = ''
+  let expires = 0
   const spans = [
     { value: '24', label: t('days', { n: 1 }) },
     { value: '72', label: t('days', { n: 3 }) },
-    { value: '168', label: t('days', { n: 7 }) },
+    // A plain member's invite cannot be closed for everybody, so it ends after 72 hours at most
+    ...(room.role === 'member' ? [] : [{ value: '168', label: t('days', { n: 7 }) }]),
   ]
   const make = () =>
     void task.run(async () => {
-      link = (await ask<{ link: string }>({ do: 'invite', room: room.id, label: label.trim(), hours: Number(hours) })).link
+      const made = await ask<{ link: string; expires?: number }>({ do: 'invite', room: room.id, label: label.trim(), hours: Number(hours) })
+      link = made.link
+      // The service may have shortened it
+      expires = made.expires ?? Date.now() / 1000 + Number(hours) * 3600
       queueMicrotask(() => document.getElementById('link')?.focus())
     })
   const result = () => {
-    const values = { name: clean(label), date: dateTime(new Date(Date.now() + Number(hours) * 3_600_000)) }
+    const values = { name: clean(label), date: dateTime(new Date(expires * 1000)) }
     const input = h('input', { id: 'link', readonly: true, value: link, onclick: (event: Event) => (event.target as HTMLInputElement).select() })
     return [
       h('p', {}, t(label.trim() ? 'linkReady' : 'linkReadyAnyone', values)),

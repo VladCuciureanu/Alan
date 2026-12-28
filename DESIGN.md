@@ -182,7 +182,8 @@ The `state` event carries everything the window shows, whenever something change
      "hosting":[{"label","room","ports"}]}
 
 `me.ip` is null before the first registration. `state` also has `relay_host: {on, url}`; a room has `rules` (its current
-rules) and, where `may.invite`, `invites: [{invite, label, expires, mine}]`; a member has `only`. App and service must have
+rules) and, where `may.invite`, `invites: [{invite, label, expires, mine}]`; a member has `only`
+and `owner` (true for the device in `created_by`). App and service must have
 the same version, else the window does not connect. The pipe's owner may be SYSTEM or the Administrators group.
 
 Problem codes: `no_internet`, `control_down`, `range_in_use`, `adapter_failed`, `clock_wrong`, `update_needed`,

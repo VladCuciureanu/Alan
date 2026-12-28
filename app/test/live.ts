@@ -3,55 +3,15 @@
  * Windows. Opens windows for a few seconds.
  */
 import assert from 'node:assert/strict'
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { chromium } from 'playwright-core'
+import { execFileSync } from 'node:child_process'
 import { invite } from './browser.ts'
+import { ended, look, run, stop, target, tidy, wait } from './program.ts'
 
-const folder = `${process.env.CARGO_TARGET_DIR ?? '../target'}/debug`
-const program = `${folder}/alan-app.exe`
-/** A free one: a fixed port may belong to another browser. */
-const PORT = await new Promise<number>((done) => {
-  const server = createServer().listen(0, '127.0.0.1', () => {
-    const { port } = server.address() as { port: number }
-    server.close(() => done(port))
-  })
-})
-const data = mkdtempSync(join(tmpdir(), 'alan-live-'))
-const environment = (pipe?: string) => ({
-  ...process.env,
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
-  WEBVIEW2_USER_DATA_FOLDER: data,
-  ...(pipe ? { ALAN_PIPE: pipe } : {}),
-})
-const ended = (child: ChildProcess) => new Promise<number | null>((done) => child.once('exit', done))
-const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
-
-/** With its web view, which would hold the program's folder. */
-async function stop(app: ChildProcess) {
-  if (app.exitCode !== null) return
-  const end = ended(app)
-  execFileSync('taskkill', ['/pid', String(app.pid), '/t', '/f'])
-  await end
-}
-
-async function look(app: ChildProcess) {
-  for (let i = 0; i < 50 && app.exitCode === null; i++) {
-    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`).catch(() => null)
-    const page = browser?.contexts()[0]?.pages().find((one) => one.url().includes('tauri.localhost'))
-    if (browser && page) return { browser, page }
-    await browser?.close()
-    await wait(200)
-  }
-  throw new Error('no window')
-}
+const program = `${target}/debug/alan-app.exe`
 
 // Without a service: nothing named Alan is installed
 {
-  const app = spawn(program, { env: environment() })
+  const app = run(program)
   const { browser, page } = await look(app)
   await page.getByText('A part of Alan is missing on this PC.').waitFor()
   await browser.close()
@@ -60,9 +20,9 @@ async function look(app: ChildProcess) {
 }
 
 const pipe = `\\\\.\\pipe\\alan-live-${process.pid}`
-const service = spawn(`${folder}/examples/fake-service.exe`, ['friends'], { env: environment(pipe), stdio: ['ignore', 'pipe', 'inherit'] })
+const service = run(`${target}/debug/examples/fake-service.exe`, pipe, 'friends')
 await new Promise((ready) => service.stdout.once('data', ready))
-const app = spawn(program, { env: environment(pipe) })
+const app = run(program, pipe)
 try {
   const { browser, page } = await look(app)
   const problems: string[] = []
@@ -94,13 +54,13 @@ try {
   })
   assert.equal(refused.html, 'refused')
   assert.match(refused.command, /unknown variant/)
-  assert.match(refused.name, /bad_name/)
+  assert.match(refused.name, /not_alan/)
   assert.match(refused.window, /not allowed/)
   assert.equal(refused.fetch, 'refused')
   problems.length = 0
   console.log('ok      refuses HTML from text, unknown commands, other addresses and other sites')
 
-  const second = spawn(program, [`alan://join#${invite()}`], { env: environment(pipe) })
+  const second = run(program, pipe, `alan://join#${invite()}`)
   assert.equal(await ended(second), 0)
   await page.waitForSelector('dialog[open]')
   assert.match(await page.inputValue('#invite'), /^04000/)
@@ -120,12 +80,6 @@ try {
   console.log('ok      the program ends with its window')
 } finally {
   await stop(app)
-  service.kill()
-  // The web view lets go of its folder a little later
-  for (let i = 0; i < 20 && existsSync(data); i++) {
-    await wait(500)
-    try {
-      rmSync(data, { recursive: true, force: true })
-    } catch {}
-  }
+  await stop(service)
+  await tidy()
 }

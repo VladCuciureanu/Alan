@@ -1,10 +1,10 @@
-import { act, app, ask, go, nameOf, openDialog, render, roomOf, Task, toast, closeDialog, wish, wished } from './app.ts'
+import { act, app, asFailure, ask, go, nameOf, openDialog, render, roomOf, Task, toast, closeDialog, wish, wished } from './app.ts'
 import { type Child, clean, h, name } from './dom.ts'
 import { confirmDialog, inviteDialog } from './dialogs.ts'
 import { toSlug } from './games.ts'
-import type { Member, Room, Who } from './model.ts'
+import type { Invite, Member, Room, Who } from './model.ts'
 import { button, field, form, pageHead, problems, radios, select, submit, toggle } from './parts.ts'
-import { t } from './text/index.ts'
+import { dateTime, t } from './text/index.ts'
 
 const backToRooms = () => go({ at: 'rooms' })
 
@@ -20,6 +20,7 @@ export function roomPage(id: string): Child {
     { 'data-key': `settings ${id}` },
     pageHead(h('span', { class: 'plate' }, title), backToRooms),
     peoplePart(room),
+    room.invites && room.invites.length > 0 && invitesPart(room, room.invites),
     (room.may.names || room.names.length > 0) && namesPart(room),
     room.may.rules && rulesPart(room),
     room.role === 'owner' && relayPart(),
@@ -60,15 +61,17 @@ function peoplePart(room: Room) {
       room.members.map((member) => {
         const who = clean(member.name)
         const isMe = member.id === me
-        // Only the owner's key may remove somebody who runs the room
-        const removable = room.may.remove && !isMe && (owner || !member.admin)
+        const owns = member.owner ?? (isMe && owner)
+        // Only the owner's key may remove somebody who helps run the room, and nobody removes the owner
+        const removable = room.may.remove && !isMe && !owns && (owner || !member.admin)
         const only = member.only
         return h(
           'li',
           { 'data-key': member.id },
-          h('span', { class: 'what' }, h('strong', {}, name(member.name), isMe && ` (${t('you')})`), h('span', { class: 'small' }, member.ip, member.admin && ` · ${t('admin')}`)),
+          h('span', { class: 'what' }, h('strong', {}, name(member.name), isMe && ` (${t('you')})`), h('span', { class: 'small' }, member.ip, (owns || member.admin) && ` · ${t(owns ? 'ownsRoom' : 'admin')}`)),
           h('span', { class: 'tools' }, [owner &&
             !isMe &&
+            !owns &&
             h(
               'label',
               { class: 'inline' },
@@ -103,6 +106,45 @@ function peoplePart(room: Room) {
       }),
     ),
     room.may.invite && h('div', { class: 'actions' }, button(t('inviteFriend'), () => inviteDialog(room))),
+  )
+}
+
+function invitesPart(room: Room, invites: Invite[]) {
+  const runs = room.role !== 'member'
+  const withdraw = async (invite: Invite) => {
+    try {
+      await ask({ do: 'cancel_invite', room: room.id, invite: invite.invite })
+      toast(t('withdrawn'))
+    } catch (error) {
+      if (asFailure(error).code !== 'used') throw error
+      toast(t('withdrawnTooLate'), true)
+    }
+  }
+  return h(
+    'section',
+    { class: 'part' },
+    h('h2', {}, t('invites')),
+    h('p', { class: 'help' }, t('invitesHelp')),
+    h(
+      'ul',
+      { class: 'rows' },
+      [...invites]
+        .sort((a, b) => a.expires - b.expires)
+        .map((invite) => {
+          const until = t('goodUntil', { date: dateTime(new Date(invite.expires * 1000)) })
+          const label = invite.label ? clean(invite.label) : t('forAnyone')
+          return h(
+            'li',
+            { 'data-key': invite.invite },
+            h('span', { class: 'what' }, h('strong', {}, h('bdi', {}, label)), h('span', { class: 'small' }, until, !invite.mine && ` · ${t('notMine')}`)),
+            (invite.mine || runs) &&
+              button(t('withdraw'), () => confirmDialog(t('withdrawTitle', { name: label }), t(runs ? 'withdrawText' : 'withdrawTextMember'), t('withdraw'), () => withdraw(invite)), {
+                class: 'danger quiet',
+                'aria-label': t('withdrawName', { name: label }),
+              }),
+          )
+        }),
+    ),
   )
 }
 
@@ -221,7 +263,8 @@ function rulesPart(room: Room) {
       { value: 'owner', label: t('owner') },
       { value: 'admins', label: t('admins') },
     ]
-    if (rule !== 'remove') options.push({ value: 'members', label: t('members') })
+    // The other two are changes to the member list, which only those who run the room can sign
+    if (rule === 'invite') options.push({ value: 'members', label: t('members') })
     // A service that does not say what the rule is now
     if (!now) options.unshift({ value: '', label: t('chooseOne') })
     const key = `${rule} ${room.id}`
