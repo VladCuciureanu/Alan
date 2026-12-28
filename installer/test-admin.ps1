@@ -13,6 +13,7 @@ Installs Alan on this PC, tries it, removes it, and shows that Windows is as it 
 It asks nothing, does not restart Windows, and takes about eight minutes. It stops at once if an Alan is already
 installed. Tailscale and other programs are only looked at. The log has no keys and no names of other devices.
 
+-OnlyKey stops after the part about a user without admin rights, and cleans up as always.
 -OnlyPipe tries the script's own functions without admin rights, on the pipe of a service started for tests
 with $env:ALAN_ALL_ARE_ADMINS = 1.
 #>
@@ -21,7 +22,8 @@ param(
     [string] $TestRoot,
     [int] $Port = 8793,
     [string] $Log = (Join-Path $env:TEMP ("alan-test-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))),
-    [string] $OnlyPipe
+    [string] $OnlyPipe,
+    [switch] $OnlyKey
 )
 $ErrorActionPreference = 'Stop'
 $program = Join-Path $env:ProgramFiles 'Alan'
@@ -190,9 +192,14 @@ function Invoke-Unprivileged([string] $script) {
     & runas.exe /machine:amd64 /trustlevel:0x20000 $command | Out-Null
     $end = (Get-Date).AddSeconds(25)
     while (-not (Test-Path $out) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }
-    $result = if (Test-Path $out) { (Get-Content $out -Raw).Trim() } else { 'did not run' }
+    $result = if (Test-Path $out) { "$(Get-Content $out -Raw)".Trim() } else { 'did not run' }
     Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue
     $result
+}
+
+# What a program would do that wants the Alan key to sign something.
+function Get-KeyTheft([string] $pipe) {
+    '$p = New-Object IO.Pipes.NamedPipeClientStream ".", "' + $pipe + '", ([IO.Pipes.PipeAccessRights]::ReadWrite), "None", "Identification", "None"; $p.Connect(8000); $w = New-Object IO.StreamWriter $p; $w.WriteLine((@{ id = 1; do = "admin_ban"; device = "22" * 32; banned = $true } | ConvertTo-Json -Compress)); $w.Flush(); ((New-Object IO.StreamReader $p).ReadLine() | ConvertFrom-Json).error'
 }
 
 # Goes on beside this script until the file $stop appears.
@@ -286,6 +293,7 @@ if ($OnlyPipe) {
     $connection = Connect-Alan $OnlyPipe
     Check 'the pipe answers' { (Get-State $connection).power -eq 'off' }
     Check 'errors arrive' { try { [void](Ask $connection leave @{ room = 'x' }); $false } catch { $_ -match 'bad_request' } }
+    Say "      a normal user asks for the Alan key: $(Invoke-Unprivileged (Get-KeyTheft $OnlyPipe))"
     Check 'a normal user is imitated' { (Invoke-Unprivileged '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole("Administrators")') -eq 'False' }
     # Needs a service that was started with this control service: alan-service.exe console <folder> <pipe> http://127.0.0.1:8793 <key>
     try {
@@ -367,10 +375,11 @@ try {
     }
     Check 'the service ends when nobody is connected' { (Get-Service Alan).Status -eq 'Stopped' } 30
 
-    Check 'may not use the Alan key' {
-        (Invoke-Unprivileged ('$p = New-Object IO.Pipes.NamedPipeClientStream ".", "alan", ([IO.Pipes.PipeAccessRights]::ReadWrite), "None", "Identification", "None"; $p.Connect(8000); $w = New-Object IO.StreamWriter $p; $w.WriteLine((@{ id = 1; do = "admin_ban"; device = "22" * 32; banned = $true } | ConvertTo-Json -Compress)); $w.Flush(); ((New-Object IO.StreamReader $p).ReadLine() | ConvertFrom-Json).error')) -eq 'needs_admin'
-    }
+    # It has just ended, so it is started first.
+    Check 'may not use the Alan key' { $script:answer = Invoke-Unprivileged ('& sc.exe start Alan | Out-Null; ' + (Get-KeyTheft 'alan')); $answer -eq 'needs_admin' }
+    Say "      the answer: $answer"
     Check 'the service has ended again' { (Get-Service Alan).Status -eq 'Stopped' } 30
+    if ($OnlyKey) { return }
 
     Say '== on'
     $alan = Connect-Alan
