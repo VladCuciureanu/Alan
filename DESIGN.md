@@ -34,9 +34,9 @@ Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent
 | `registry` | Alan key | `version`, `creators: [device id]`, `banned: [device id]`, `names: {"mygame": {"id": device id, "room": room id}}` |
 | `room` | room key | `room` (its public key = room id), `version`, `created_by` (device id) |
 | `rules` | room key | `room`, `version`, `name`, `admins: [device id]`, `invite`, `remove`, `names_by` (`invite`: `owner`, `admins` or `members`; the other two: `owner` or `admins`), `relays: [url]` |
-| `members` | room key or an admin of the current rules | `room`, `version`, `rules` (version of the rules it was made under), `expires`, `members: [{id, name, ip, only?}]`, `removed: [device id]`, `closed_invites: [invite key]`, `names: {"minecraft": {"id": device id}}` |
+| `members` | room key or an admin of the current rules | `room`, `version`, `rules` (version of the rules it was made under), `expires`, `members: [{id, name, ip, ip_sig, only?}]`, `removed: [device id]`, `closed_invites: [invite key]`, `names: {"minecraft": {"id": device id}}` |
 | `invite` | room key, or whoever the rules allow to invite | `room`, `invite` (public key), `expires`, `label` |
-| `join` | the invite's key | `room`, `invite`, `id`, `name`, `ip`, `device_sig` |
+| `join` | the invite's key | `room`, `invite`, `id`, `name`, `ip`, `ip_sig`, `device_sig` |
 
 - Names of rooms and of entries in `names`: 1 to 32 of `a-z 0-9 -`, not starting or ending with `-`. Display names: 1 to 32
   characters, no control or text-direction characters.
@@ -46,6 +46,10 @@ Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent
 
 - `device_sig` is the joining device's signature over `"alan/v1/joining\0"`, the 32 bytes of the room id, of the invite key and of
   the device id, and the 4 bytes of the address. Nobody can enter another device.
+- `ip_sig` is the *address key*'s signature over `"alan/v1/address\0"`, the 32 bytes of the device id and the 4 bytes of the
+  address. The Worker holds that key as a secret and hands the signature out at registration; its public half is built into the
+  app, next to the Alan key's. A claim to an address without it counts for nothing, so nobody can invent or steal one. The key
+  decides about addresses only, never about membership.
 - A `members` whose `rules` is newer than the known rules waits until those rules arrive; one whose `rules` is lower than those
   of the current list is refused.
 - An invite signed by a plain member lasts at most 72 hours, because only an admin can close it for everybody.
@@ -63,7 +67,10 @@ Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent
 - Somebody removed can come back only through a new `members` that no longer has them in `removed`.
 - A room is dead when `members` has expired: nobody is allowed.
 - A device in `registry.banned` is allowed nowhere.
-- An address belongs to the first device id seen with it, over all rooms. A document that gives it to another id is
+- An admin's `members` that skips versions is held, not applied, until the Worker or the versions in between confirm it.
+  The room key may skip.
+- Closed invites leave `closed_invites` when the invite itself has expired. No limit on a list ever prevents a removal.
+- An address belongs to the first device id seen with it, over all rooms; removal from every room frees it. A document that gives it to another id is
   accepted, but that entry is ignored and reported.
 
 ## Permission between two devices
