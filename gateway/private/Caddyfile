@@ -1,0 +1,13 @@
+import /etc/caddy/common.caddy
+
+http://{$SITE}:8080 {
+	bind 127.0.0.1
+	redir https://{$SITE}{uri} 308
+}
+
+https://{$SITE}:8443 {
+	import site
+	reverse_proxy {$UPSTREAM} {
+		import backend
+	}
+}

@@ -1,0 +1,29 @@
+# What all gateways have in common. Used through `extends`; not started by itself.
+services:
+  gateway:
+    image: ${GATEWAY_IMAGE:-alan-gateway}
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    sysctls: {net.ipv4.ip_forward: 0}
+    tmpfs: ["/run/alan:uid=10001,mode=700"]
+    pids_limit: 200
+    mem_limit: 512m
+    environment:
+      ALAN_CONTROL: ${ALAN_CONTROL:?see .env.example}
+      ALAN_KEY: ${ALAN_KEY:?see .env.example}
+      ALAN_JOIN: ${ALAN_JOIN:-}
+      XDG_CONFIG_HOME: /run/alan
+      XDG_DATA_HOME: /run/alan
+    ports: ["${ALAN_BIND:-0.0.0.0}:${ALAN_PORT:?see .env.example}:${ALAN_PORT}/udp"]
+    healthcheck:
+      test: [CMD, test, -e, /sys/class/net/alan]
+      interval: 30s
+      start_interval: 2s
+      start_period: 60s
+    restart: unless-stopped
