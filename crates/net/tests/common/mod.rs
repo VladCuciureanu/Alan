@@ -3,8 +3,11 @@
 
 use std::{
     collections::BTreeSet,
-    net::{Ipv4Addr, UdpSocket},
-    sync::{Arc, Mutex},
+    net::{Ipv4Addr, TcpListener, UdpSocket},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU16, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -53,11 +56,12 @@ type Ends = Arc<Mutex<Option<(mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>)>>>
 
 /// What the system's firewall was told; `None` when it has none of our rules.
 #[derive(Clone, Default)]
-pub struct FakeFirewall(pub Arc<Mutex<Option<BTreeSet<Port>>>>);
+#[allow(clippy::type_complexity)]
+pub struct FakeFirewall(pub Arc<Mutex<Option<(BTreeSet<Port>, Option<u16>)>>>);
 
 impl Firewall for FakeFirewall {
-    fn set(&self, hosted: &BTreeSet<Port>) -> anyhow::Result<()> {
-        *self.0.lock().unwrap() = Some(hosted.clone());
+    fn set(&self, hosted: &BTreeSet<Port>, relay: Option<u16>) -> anyhow::Result<()> {
+        *self.0.lock().unwrap() = Some((hosted.clone(), relay));
         Ok(())
     }
 
@@ -89,13 +93,17 @@ impl World {
     }
 
     pub fn device_in(&self, folder: TempDir, key: Secret) -> Device {
+        self.device_with(folder, key, 0)
+    }
+
+    /// `fixed`: as with `--port`, or 0.
+    pub fn device_with(&self, folder: TempDir, key: Secret, fixed: u16) -> Device {
         let id = key.id();
         KeyFiles(folder.path().into()).write("device", &key).unwrap();
-        let port = UdpSocket::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = match fixed {
+            0 => free_port(),
+            fixed => fixed,
+        };
         let address = (Ipv4Addr::LOCALHOST, port).into();
         self.lookup
             .add_endpoint_info(EndpointAddr::new(endpoint_id(&id).unwrap()).with_ip_addr(address));
@@ -108,14 +116,16 @@ impl World {
             control: self.control.clone(),
             alan: Some(self.alan.id()),
             address_key: Some(address_key().id()),
-            port: 0,
+            port: fixed,
             external: None,
             endpoint: Box::new(move || {
-                Endpoint::builder(presets::Minimal)
+                let builder = Endpoint::builder(presets::Minimal)
                     .clear_ip_transports()
-                    .bind_addr(address)
-                    .unwrap()
-                    .address_lookup(lookup.clone())
+                    .address_lookup(lookup.clone());
+                match fixed {
+                    0 => builder.bind_addr(address).unwrap(),
+                    _ => builder,
+                }
             }),
             relays: false,
             adapter: Box::new(move |_, _| {
@@ -178,7 +188,11 @@ impl Device {
 
     pub async fn on(&self) {
         self.ask(json!({"do": "on"})).await.unwrap();
-        until(10, "switched on", || self.state()["power"] == "on").await;
+        until(10, "switched on", || {
+            assert_eq!(self.state()["problem"], Value::Null);
+            self.state()["power"] == "on"
+        })
+        .await;
     }
 
     pub fn state(&self) -> Value {
@@ -293,6 +307,27 @@ impl Owner {
     pub fn give(&self, devices: &[&Device]) {
         for device in devices {
             device.add(&self.room, &self.documents());
+        }
+    }
+}
+
+/// Free for UDP and TCP, and given only once: a test may let go of its port and take it again. Below the ports that
+/// systems hand out by themselves, and another part for each of the programs that test at the same time.
+pub fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(1);
+    // Whoever has the first port of a part has the part.
+    static PART: LazyLock<(u16, TcpListener)> = LazyLock::new(|| {
+        let mut parts = (20_000..32_000).step_by(100);
+        let mine = parts.find_map(|first| Some((first, TcpListener::bind(("127.0.0.1", first)).ok()?)));
+        mine.expect("ports for this program")
+    });
+    let first = PART.0;
+    loop {
+        let n = NEXT.fetch_add(1, Relaxed);
+        assert!(n < 100, "no free port");
+        let port = (Ipv4Addr::UNSPECIFIED, first + n);
+        if UdpSocket::bind(port).is_ok() && TcpListener::bind(port).is_ok() {
+            return first + n;
         }
     }
 }

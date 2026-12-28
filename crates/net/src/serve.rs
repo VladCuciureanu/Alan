@@ -5,9 +5,9 @@
 
 use std::{
     collections::HashSet,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr},
     sync::{Arc, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use alan_core::{
@@ -15,18 +15,48 @@ use alan_core::{
     rooms::{Room, Rooms},
 };
 use anyhow::{Context, Result};
-use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
+use http_body_util::Empty;
+use hyper::{Method, StatusCode};
+use iroh::endpoint::IncomingAddr;
+use iroh_relay::server::{
+    Access, AccessControl, ClientRequest,
+    http_server::{BytesBody, Handlers, RelayService},
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinSet,
+};
 use tracing::info;
 
 use crate::{
     book::Book,
-    util::{id_of, unix_now},
+    limits::{Places, Source},
+    util::{endpoint_id, id_of, unix_now},
 };
 
 pub const PORT: u16 = 3340;
+/// How iroh asks whether a relay works.
+const PROBE: &str = "/ping";
+
+/// For those who have not proved yet that they are members.
+const AT_THE_DOOR: usize = 512;
+const AT_THE_DOOR_PER_SOURCE: usize = 128;
+const SURE: Duration = Duration::from_secs(1);
+const ESTABLISH: Duration = Duration::from_secs(5);
+/// Rooms expire without a change.
+const REFRESH: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Default)]
 struct Members(Arc<RwLock<HashSet<Id>>>);
+
+impl Members {
+    fn set(&self, new: &HashSet<Id>) {
+        if let Ok(mut ids) = self.0.write() {
+            ids.clone_from(new);
+        }
+    }
+}
 
 impl AccessControl for Members {
     async fn on_connect(&self, request: &ClientRequest) -> Access {
@@ -59,30 +89,104 @@ fn members(book: &Book, whose: For) -> HashSet<Id> {
     alive.filter(own).flat_map(members).collect()
 }
 
-/// Runs until the server fails.
-///
-/// Somebody who is removed while connected stays connected to the relay, but no member answers them.
-pub async fn serve(book: Arc<Book>, whose: For, port: u16) -> Result<()> {
+/// Runs until the server fails. `running` has the port while it listens.
+pub async fn serve(
+    book: Arc<Book>,
+    whose: For,
+    port: u16,
+    running: &watch::Sender<Option<u16>>,
+) -> Result<()> {
     let ids = Members::default();
-    let mut relay = RelayConfig::new((Ipv4Addr::UNSPECIFIED, port));
-    relay.access = Arc::new(ids.clone());
-    let mut config = ServerConfig::default();
-    config.relay = Some(relay);
-    let mut server = Server::spawn(config).await.context("cannot start the relay")?;
+    let mut current = members(&book, whose);
+    ids.set(&current);
+    let service = RelayService::builder()
+        .access(Arc::new(ids.clone()))
+        .handlers(pages())
+        .build()?;
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+        .await
+        .with_context(|| format!("cannot start the relay on TCP port {port}"))?;
+    let _running = Running(service.clone(), running);
+    running.send_replace(Some(port));
     info!("this device is a relay on TCP port {port}");
+
+    let door = Places::new(AT_THE_DOOR, AT_THE_DOOR_PER_SOURCE, SURE);
+    let mut guests = JoinSet::new();
     let mut changed = book.subscribe();
+    let mut refresh = tokio::time::interval(REFRESH);
     loop {
-        let current = members(&book, whose);
-        if let Ok(mut ids) = ids.0.write() {
-            *ids = current;
-        }
         tokio::select! {
-            result = server.join() => return result?.context("the relay stopped"),
+            accepted = listener.accept() => match accepted {
+                Ok((stream, from)) => {
+                    guests.spawn(greet(service.clone(), door.clone(), stream, from));
+                    continue;
+                }
+                Err(_) => {
+                    // Such as too many open files.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            Some(_) = guests.join_next() => continue,
             _ = changed.changed() => {}
-            // Rooms expire without a change.
-            () = tokio::time::sleep(Duration::from_secs(30)) => {}
+            _ = refresh.tick() => {}
+        }
+        let new = members(&book, whose);
+        if new != current {
+            ids.set(&new);
+            for gone in current.difference(&new).filter_map(endpoint_id) {
+                service.clients().disconnect(gone, None);
+            }
+            current = new;
         }
     }
+}
+
+/// Dropped when the relay ends, whatever ends it.
+struct Running<'a>(RelayService, &'a watch::Sender<Option<u16>>);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.1.send_replace(None);
+        let service = self.0.clone();
+        tokio::spawn(async move { service.shutdown().await });
+    }
+}
+
+/// iroh limits neither how many wait at the door nor tells who has passed, so a place is held a little longer than the
+/// answer to the first request takes. Whoever has passed is not affected by losing it.
+async fn greet(service: RelayService, door: Arc<Places>, stream: TcpStream, from: SocketAddr) {
+    let Some(source) = Source::of(&IncomingAddr::Ip(from)) else {
+        return;
+    };
+    let Some(place) = door.enter(source, Instant::now()) else {
+        return;
+    };
+    let work = async {
+        service.handle_connection(stream, None, ESTABLISH).await;
+        tokio::time::sleep(SURE).await;
+    };
+    tokio::select! {
+        () = work => {}
+        () = place.lost() => {}
+    }
+}
+
+/// What iroh asks a relay before it uses it.
+fn pages() -> Handlers {
+    let mut pages = Handlers::default();
+
+    for path in ["/", PROBE] {
+        pages.insert(
+            (Method::GET, path),
+            Box::new(|_, response| {
+                Ok(response
+                    .status(StatusCode::OK)
+                    .body(Box::new(Empty::new()) as BytesBody)?)
+            }),
+        );
+    }
+    pages
 }
 
 /// Where the relay listens for an address that others are told.
