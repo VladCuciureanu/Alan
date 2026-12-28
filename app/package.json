@@ -1,0 +1,26 @@
+{
+  "name": "alan-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check": "tsc",
+    "build": "tsc && vite build",
+    "test": "node --test src/*.test.ts",
+    "test:window": "node test/window.ts",
+    "screenshots": "node test/screenshots.ts",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@fontsource-variable/familjen-grotesk": "^6.0.1",
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
+    "axe-core": "^4.14.1",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

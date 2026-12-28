@@ -1,0 +1,58 @@
+import { Channel, invoke } from '@tauri-apps/api/core'
+import type { Failure, Hello, Request, State } from './model.ts'
+
+export type Message = { kind: 'state'; state: State } | { kind: 'link'; code: string } | { kind: 'gone' }
+
+interface Backend {
+  connect(listen: (message: Message) => void): Promise<Hello>
+  request<T>(request: Request): Promise<T>
+  openName(name: string, https: boolean): Promise<void>
+}
+
+const tauri: Backend = {
+  connect: (listen) => invoke('connect', { messages: new Channel(listen) }),
+  request: (request) => invoke('request', { request }),
+  openName: (name, https) => invoke('open_name', { name, https }),
+}
+
+/** In a browser, for work on the window: the development server passes everything on to the stand-in service. */
+function browser(hot: NonNullable<ImportMeta['hot']>): Backend {
+  const waiting = new Map<number, { resolve: (value: any) => void; reject: (failure: Failure) => void }>()
+  let listener: (message: Message) => void = () => {}
+  let next = 1
+  const send = <T>(request: object) => {
+    const answer = Promise.withResolvers<T>()
+    waiting.set(next, answer)
+    hot.send('alan:request', { ...request, id: next++ })
+    return answer.promise
+  }
+  hot.on('alan:message', (message) => {
+    if (message.event === 'state') return listener({ kind: 'state', state: message })
+    const answer = waiting.get(message.id)
+    waiting.delete(message.id)
+    if (message.ok) answer?.resolve(message)
+    else answer?.reject({ code: message.error, message: message.message } satisfies Failure)
+  })
+  hot.on('alan:closed', () => {
+    for (const answer of waiting.values()) answer.reject({ code: 'service_missing', message: 'cargo run --example fake-service' })
+    waiting.clear()
+    listener({ kind: 'gone' })
+  })
+  return {
+    async connect(listen) {
+      listener = () => {}
+      const query = new URLSearchParams(location.search)
+      hot.send('alan:open', {})
+      await send({ do: 'scenario', name: query.get('scenario') ?? 'friends', on: query.has('on') })
+      const hello = await send<Hello>({ do: 'hello', protocol: 1 })
+      listener = listen
+      const code = query.get('invite')
+      if (code) listen({ kind: 'link', code })
+      return hello
+    },
+    request: send,
+    openName: async (name, https) => console.info(`open ${https ? 'https' : 'http'}://${name}/`),
+  }
+}
+
+export const backend = import.meta.hot && !('__TAURI_INTERNALS__' in window) ? browser(import.meta.hot) : tauri

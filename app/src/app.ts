@@ -1,0 +1,246 @@
+import { backend, type Message } from './backend.ts'
+import { type Child, clean, h, patchChildren } from './dom.ts'
+import type { Failure, Request, Room, State } from './model.ts'
+import { explain, t } from './text/index.ts'
+
+export type Page = { at: 'rooms' | 'settings' | 'admin' } | { at: 'room'; id: string }
+
+interface Dialog {
+  title: () => Child
+  body: () => Child
+  /** Stays open until the program closes it. */
+  must?: boolean
+}
+
+export const app = {
+  state: null as State | null,
+  version: '',
+  admin: false,
+  /** Why there is no connection to the service. */
+  failure: null as Failure | null,
+  page: { at: 'rooms' } as Page,
+  dialog: null as Dialog | null,
+  /** An invite that came with a link and waits until the user can look at it. */
+  invite: null as string | null,
+  /** The user has seen the welcome pages. */
+  welcomed: false,
+}
+
+const appElement = document.getElementById('app')!
+const dialogElement = document.getElementById('dialog') as HTMLDialogElement
+const toastElement = document.getElementById('toast')!
+
+let draw: () => Child = () => null
+let offer: (code: string) => void = () => {}
+let planned = false
+
+/** Draws everything again, once, after the current work. */
+export function render() {
+  if (planned) return
+  planned = true
+  queueMicrotask(() => {
+    planned = false
+    patchChildren(appElement, h('div', {}, draw()))
+    if (app.dialog) patchChildren(dialogElement, h('div', {}, dialogContent(app.dialog)))
+    offerInvite()
+  })
+}
+
+export function start(page: () => Child, onInvite: (code: string) => void) {
+  draw = page
+  offer = onInvite
+  render()
+  void connect()
+}
+
+// The service
+
+export async function connect() {
+  app.failure = null
+  render()
+  try {
+    const hello = await backend.connect(receive)
+    Object.assign(app, { version: hello.version, admin: hello.admin, state: hello.state })
+  } catch (error) {
+    app.failure = asFailure(error)
+  }
+  render()
+}
+
+function receive(message: Message) {
+  if (message.kind === 'state') {
+    tellRemoved(app.state, message.state)
+    app.state = message.state
+    for (const [key, wish] of wishes) if (wish.answered) wishes.delete(key)
+  } else if (message.kind === 'link') {
+    app.invite = message.code
+  } else {
+    app.failure ??= { code: 'service_gone', message: '' }
+    if (app.state) app.state = { ...app.state, power: 'off', problem: null, relay: null }
+    wishes.clear()
+  }
+  render()
+}
+
+/** Rooms that the user is leaving at this moment. */
+const leaving = new Set<string>()
+
+function tellRemoved(before: State | null, after: State) {
+  const gone = before?.rooms.find((room) => !leaving.has(room.id) && !after.rooms.some((other) => other.id === room.id))
+  if (gone) toast(t('removedFrom', { room: clean(gone.name) }))
+}
+
+export const ask = <T>(request: Request) => backend.request<T>(request)
+
+export function asFailure(error: unknown): Failure {
+  if (typeof error === 'object' && error && 'code' in error) return error as Failure
+  return { code: 'unknown', message: String(error) }
+}
+
+/** Asks for something that needs no form around it; an error appears as a toast. */
+export async function act(request: Request, success?: string) {
+  try {
+    if ('room' in request && (request.do === 'leave' || request.do === 'delete_room')) leaving.add(request.room)
+    await ask(request)
+    if (success) toast(success)
+    return true
+  } catch (error) {
+    toast(explain(asFailure(error).code), true)
+    return false
+  } finally {
+    render()
+  }
+}
+
+export async function openName(name: string, https: boolean) {
+  await backend.openName(name, https).catch((error) => toast(explain(asFailure(error).code), true))
+}
+
+// Switches show at once what the user wants, until the service has said what is so
+
+const wishes = new Map<string, { value: unknown; answered: boolean }>()
+
+export function wished<T>(key: string, actual: T): T {
+  const wish = wishes.get(key)
+  return wish ? (wish.value as T) : actual
+}
+
+export async function wish(key: string, value: unknown, request: Request) {
+  const own = { value, answered: false }
+  wishes.set(key, own)
+  render()
+  const worked = await act(request)
+  own.answered = true
+  const forget = () => {
+    if (wishes.get(key) === own) wishes.delete(key)
+    render()
+  }
+  if (worked) setTimeout(forget, 1500)
+  else forget()
+}
+
+/** The state of a form: whether it works on something, and what went wrong. */
+export class Task {
+  busy = false
+  error: string | null = null
+  detail = ''
+
+  async run(work: () => Promise<void>) {
+    if (this.busy) return
+    Object.assign(this, { busy: true, error: null, detail: '' })
+    render()
+    try {
+      await work()
+    } catch (error) {
+      const failure = asFailure(error)
+      this.error = explain(failure.code)
+      this.detail = failure.message
+    }
+    this.busy = false
+    render()
+  }
+
+  fail(error: string | null) {
+    this.error = error
+    render()
+  }
+}
+
+// Where the user is
+
+export const roomOf = (id: string) => app.state?.rooms.find((room) => room.id === id)
+
+export function go(page: Page) {
+  app.page = page
+  render()
+  queueMicrotask(() => {
+    document.getElementById('page')?.scrollTo(0, 0)
+    document.querySelector<HTMLElement>('#page h1')?.focus()
+  })
+}
+
+export function openDialog(dialog: Dialog) {
+  app.dialog = dialog
+  dialogElement.replaceChildren(h('div', {}, dialogContent(dialog)))
+  dialogElement.replaceChildren(...dialogElement.firstElementChild!.childNodes)
+  if (!dialogElement.open) dialogElement.showModal()
+  else (dialogElement.querySelector<HTMLElement>('[autofocus]') ?? dialogElement.querySelector('h1'))?.focus()
+}
+
+export function closeDialog() {
+  app.dialog = null
+  dialogElement.close()
+  render()
+}
+
+function dialogContent(dialog: Dialog) {
+  return [h('h1', { id: 'dialogTitle', tabindex: -1 }, dialog.title()), dialog.body()]
+}
+
+dialogElement.addEventListener('cancel', (event) => {
+  if (app.dialog?.must) event.preventDefault()
+})
+dialogElement.addEventListener('close', () => {
+  // Another one may be open by now
+  if (dialogElement.open) return
+  // The browser lets a second Escape through
+  if (app.dialog?.must) return dialogElement.showModal()
+  app.dialog = null
+  render()
+})
+// A click on the backdrop; a drag that only ends there does not count
+let pressedOutside = false
+const isOutside = (event: MouseEvent) => {
+  const box = dialogElement.getBoundingClientRect()
+  return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom
+}
+dialogElement.addEventListener('pointerdown', (event) => (pressedOutside = isOutside(event)))
+dialogElement.addEventListener('pointerup', (event) => {
+  if (pressedOutside && isOutside(event) && !app.dialog?.must) closeDialog()
+})
+
+/** Shows a waiting invite as soon as nothing else is open. Only a click in the dialog joins. */
+function offerInvite() {
+  if (!app.invite || app.dialog || !app.state?.me.name) return
+  const code = app.invite
+  app.invite = null
+  app.welcomed = true
+  offer(code)
+  render()
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+export function toast(text: string, error = false) {
+  clearTimeout(toastTimer)
+  // On top of an open dialog, too
+  toastElement.setAttribute('popover', 'manual')
+  if (toastElement.matches(':popover-open')) toastElement.hidePopover()
+  toastElement.showPopover()
+  toastElement.textContent = text
+  toastElement.classList.toggle('error', error)
+  toastElement.classList.add('shown')
+  toastTimer = setTimeout(() => toastElement.classList.remove('shown'), error ? 8000 : 4000)
+}
+
+export const others = (room: Room) => room.members.filter((member) => member.id !== app.state?.me.id)
+export const nameOf = (room: Room, id: string) => clean(room.members.find((member) => member.id === id)?.name ?? '?')

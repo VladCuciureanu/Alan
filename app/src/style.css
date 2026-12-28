@@ -1,0 +1,1190 @@
+@import '@fontsource-variable/familjen-grotesk';
+
+/* The wall of an old stairwell: plaster above, oil paint below, and a round switch. */
+:root {
+  color-scheme: light dark;
+  --plaster: #d9e1dd;
+  --plaster-edge: #c6d0cb;
+  --page: #f6f8f6;
+  --raised: #ffffff;
+  --ink: #17211c;
+  --soft: #51605a;
+  --line: #d3dbd6;
+  --field: #7d8c85;
+  --paint: #2b5f4d;
+  --paint-deep: #214a3c;
+  --on-paint: #f1f7f3;
+  --knob: #2b2320;
+  --lamp: #f0a323;
+  --lamp-text: #8a5200;
+  --wash: rgb(255 190 80 / 0.55);
+  --bad: #a42d1c;
+  --note: #fff7df;
+  --note-ink: #3b2f14;
+  --focus: #0a5bd3;
+  --shadow: rgb(20 40 30 / 0.22);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --plaster: #25302b;
+    --plaster-edge: #1a231f;
+    --page: #141a17;
+    --raised: #1f2823;
+    --ink: #e7eeea;
+    --soft: #a2b1a9;
+    --line: #2f3b35;
+    --field: #73837b;
+    --paint: #2a5a4a;
+    --paint-deep: #17372c;
+    --knob: #96a49c;
+    --lamp: #ffb945;
+    --lamp-text: #ffc766;
+    --wash: rgb(255 176 64 / 0.3);
+    --bad: #ff917c;
+    --note: #3a321d;
+    --note-ink: #f8ecc9;
+    --focus: #9cc5ff;
+    --shadow: rgb(0 0 0 / 0.5);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--page);
+  color: var(--ink);
+  font: 400 1rem/1.45 'Familjen Grotesk Variable', system-ui, sans-serif;
+  accent-color: var(--paint);
+  scrollbar-color: var(--field) transparent;
+}
+
+h1,
+h2,
+p,
+ul,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+ul {
+  list-style: none;
+}
+
+h1 {
+  font-size: 1.6rem;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+h1:focus {
+  outline: none;
+}
+
+p {
+  max-width: 62ch;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+code {
+  font: 500 0.95em ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+.hidden,
+.offscreen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.icon {
+  width: 1.25em;
+  height: 1.25em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Buttons and fields */
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 1rem;
+  border: 1.5px solid var(--field);
+  border-radius: 0.6rem;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 140ms ease;
+}
+
+button:active:not(:disabled, [aria-disabled='true']) {
+  transform: scale(0.97);
+}
+
+button:disabled,
+button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.primary {
+  border-color: transparent;
+  background: var(--paint);
+  color: var(--on-paint);
+}
+
+button.danger {
+  border-color: transparent;
+  background: var(--bad);
+  color: var(--page);
+}
+
+button.quiet {
+  border-color: transparent;
+  background: none;
+}
+
+button.quiet.danger {
+  color: var(--bad);
+}
+
+button.round {
+  width: 2.5rem;
+  padding: 0;
+}
+
+button.open {
+  border-color: var(--paint);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button:hover:not(:disabled, [aria-disabled='true'], .power) {
+    background: color-mix(in srgb, var(--ink) 8%, var(--raised));
+  }
+  button.quiet:hover {
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+  }
+  button.primary:hover:not(:disabled, [aria-disabled='true']) {
+    background: color-mix(in srgb, var(--paint) 88%, #fff);
+  }
+  button.danger:not(.quiet):hover:not(:disabled) {
+    background: color-mix(in srgb, var(--bad) 88%, var(--ink));
+  }
+}
+
+input:not([type='checkbox'], [type='radio']),
+select,
+textarea {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.45rem 0.7rem;
+  border: 1.5px solid var(--field);
+  border-radius: 0.6rem;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+}
+
+textarea {
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+
+[aria-invalid='true'] {
+  border-color: var(--bad) !important;
+}
+
+input[type='radio'],
+input[type='checkbox']:not(.toggle) {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  flex: none;
+}
+
+.field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.field label,
+legend {
+  font-weight: 600;
+}
+
+legend {
+  padding: 0;
+  margin-bottom: 0.4rem;
+}
+
+.help,
+.small,
+.hint {
+  color: var(--soft);
+}
+
+.help,
+.small {
+  font-size: 0.9rem;
+}
+
+.error {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.found {
+  padding-left: 0.8rem;
+  border-left: 4px solid var(--paint);
+}
+
+form,
+.fields {
+  display: grid;
+  gap: 1.1rem;
+}
+
+fieldset {
+  min-width: 0;
+  border: 0;
+}
+
+.radios label,
+.checks label {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 2.25rem;
+  padding: 0.2rem 0;
+  cursor: pointer;
+}
+
+.radios .small {
+  margin-left: 0.6rem;
+}
+
+.checks {
+  max-height: 14rem;
+  overflow: auto;
+  padding-left: 1.85rem;
+}
+
+.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  cursor: pointer;
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.8rem;
+}
+
+.line .field {
+  flex: 1 1 12rem;
+}
+
+.line:has(.error) {
+  align-items: start;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+/* A small toggle: the big switch's little sibling */
+.toggle {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 3rem;
+  height: 1.75rem;
+  margin: 0;
+  border: 1.5px solid var(--field);
+  border-radius: 1rem;
+  background: var(--plaster-edge);
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.toggle::before {
+  content: '';
+  position: absolute;
+  inset: 0.15rem auto 0.15rem 0.17rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--knob);
+  box-shadow: 0 1px 2px var(--shadow);
+  transition:
+    transform 180ms var(--ease-out),
+    background-color 160ms ease;
+}
+
+.toggle:checked {
+  border-color: var(--paint);
+  background: var(--paint);
+}
+
+.toggle:checked::before {
+  background: var(--lamp);
+  transform: translateX(1.25rem);
+}
+
+/* The window */
+
+#app {
+  display: grid;
+  grid-template-columns: clamp(19rem, 38vw, 25rem) minmax(0, 1fr);
+  height: 100%;
+}
+
+.wall {
+  position: relative;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-height: 0;
+  overflow: hidden auto;
+  background: linear-gradient(var(--plaster), var(--plaster-edge));
+}
+
+.light {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 36%, var(--wash), transparent 68%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+}
+
+[data-look='on'] .light {
+  opacity: 1;
+  transition: opacity 500ms var(--ease-out);
+}
+
+.middle {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.6rem;
+  padding: 2rem 1.5rem;
+}
+
+.status {
+  display: grid;
+  gap: 0.4rem;
+  justify-items: center;
+  min-height: 6.2rem;
+  align-content: start;
+  text-align: center;
+}
+
+.title {
+  font-size: 1.7rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+.wall .hint {
+  max-width: 30ch;
+  color: inherit;
+}
+
+.dado {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 4.25rem;
+  padding: 0.75rem 1rem;
+  border-top: 5px solid var(--paint-deep);
+  background: var(--paint);
+  color: var(--on-paint);
+  --focus: #fff;
+}
+
+.me {
+  flex: 1 1 3rem;
+  min-width: 0;
+  padding-left: 0.25rem;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dado button {
+  border-color: transparent;
+  background: none;
+  padding-inline: 0.7rem;
+}
+
+.dado button[aria-pressed='true'] {
+  background: var(--paint-deep);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dado button:hover:not(:disabled) {
+    background: var(--paint-deep);
+  }
+}
+
+/* The switch: a ceramic plate, and a Bakelite cap that stays down while it is on */
+
+.power {
+  position: relative;
+  flex: none;
+  width: 13.5rem;
+  height: 13.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 25%, #ffffff, #e9ebe6 60%, #cfd4ce);
+  box-shadow:
+    0 1px 1px #fff inset,
+    0 0.9rem 1.6rem -0.5rem var(--shadow),
+    0 2px 4px var(--shadow);
+}
+
+.power[aria-disabled='true'] {
+  opacity: 1;
+}
+
+.power:active:not([aria-disabled='true']) {
+  transform: none;
+}
+
+.power:focus-visible {
+  outline-width: 4px;
+  outline-offset: 5px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .power {
+    background: radial-gradient(circle at 35% 25%, #d9dcd6, #bfc5be 60%, #a2aaa2);
+    box-shadow:
+      0 1px 1px #eef0ec inset,
+      0 0.9rem 1.6rem -0.5rem var(--shadow);
+  }
+}
+
+/* The gap around the cap, where the lamp shines through */
+.ring,
+.ring::after {
+  position: absolute;
+  inset: 1.35rem;
+  border-radius: 50%;
+}
+
+.ring {
+  background: #4b4540;
+  box-shadow: 0 2px 5px rgb(0 0 0 / 0.5) inset;
+}
+
+.ring::after {
+  content: '';
+  inset: 0;
+  background: #ffb93f;
+  box-shadow: 0 0 1.6rem 0.2rem rgb(255 176 50 / 0.75);
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.cap {
+  position: absolute;
+  inset: 2.05rem;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #4d413b, #251d1a 70%);
+  color: #cfc4bc;
+  font-size: 3.6rem;
+  box-shadow:
+    0 2px 2px rgb(255 255 255 / 0.25) inset,
+    0 0.45rem 0.7rem rgb(0 0 0 / 0.45);
+  transition: transform 120ms var(--ease-out);
+}
+
+/* Pressed in: the light falls the other way round */
+.sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #1d1614, #3b302b);
+  box-shadow: 0 0.35rem 0.8rem rgb(0 0 0 / 0.7) inset;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.cap .icon {
+  position: relative;
+  grid-area: 1 / 1;
+}
+
+.glow {
+  position: relative;
+  grid-area: 1 / 1;
+  display: grid;
+  color: #ffc75e;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+[data-look='on'] .cap,
+[data-look='starting'] .cap {
+  transform: scale(0.965);
+}
+
+.power:active:not([aria-disabled='true']) .cap {
+  transform: scale(0.94);
+}
+
+[data-look='on'] :is(.sheen, .glow),
+[data-look='starting'] .sheen,
+[data-look='on'] .ring::after {
+  opacity: 1;
+}
+
+[data-look='starting'] .ring::after {
+  animation: warm-up 900ms ease-in-out infinite alternate;
+}
+
+@keyframes warm-up {
+  from {
+    opacity: 0.12;
+  }
+  to {
+    opacity: 0.7;
+  }
+}
+
+[data-look='problem'] .ring::after {
+  background: #e2523b;
+  box-shadow: none;
+  opacity: 1;
+}
+
+.note {
+  display: grid;
+  gap: 0.5rem;
+  width: 100%;
+  max-width: 21rem;
+  margin-top: 0.4rem;
+  padding: 0.8rem 1rem;
+  border-radius: 0.25rem;
+  background: var(--note);
+  color: var(--note-ink);
+  box-shadow: 0 0.3rem 0.8rem -0.2rem var(--shadow);
+  text-align: left;
+}
+
+.note .small {
+  color: inherit;
+}
+
+summary {
+  width: fit-content;
+  padding: 0.2rem 0;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+/* The page beside the wall */
+
+#page {
+  position: relative;
+  min-width: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.sheet {
+  max-width: 50rem;
+  margin-inline: auto;
+  padding: 1.75rem clamp(1rem, 3vw, 2.25rem) 2.5rem;
+}
+
+.empty {
+  display: grid;
+  gap: 1rem;
+  padding-block: 3rem;
+}
+
+.plate {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.3rem 0.8rem 0.35rem;
+  border: 2px solid var(--on-paint);
+  border-radius: 0.45rem;
+  background: var(--paint);
+  box-shadow: 0 0 0 2px var(--paint);
+  color: var(--on-paint);
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.plate.big {
+  padding: 0.5rem 1.6rem 0.6rem;
+  font-size: 3rem;
+}
+
+.room {
+  display: grid;
+  gap: 1rem;
+  padding-block: 1.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.room:first-of-type {
+  padding-top: 0.2rem;
+}
+
+.room > header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.room > header .plate {
+  min-width: 0;
+  margin: 2px;
+}
+
+.room[data-open='false'] .plate {
+  background: var(--soft);
+  box-shadow: 0 0 0 2px var(--soft);
+  color: var(--page);
+  border-color: var(--page);
+}
+
+/* A room that is switched on while Alan is off: ready, but no light */
+.room[data-open='false'] .toggle:checked {
+  border-color: var(--soft);
+  background: var(--soft);
+}
+
+.room[data-open='false'] .toggle:checked::before {
+  background: var(--page);
+}
+
+.count {
+  flex: 1 0 auto;
+  color: var(--soft);
+}
+
+.room > .actions {
+  margin-top: 0.1rem;
+}
+
+.games li,
+.rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  padding-block: 0.55rem;
+}
+
+.games li + li,
+.rows li + li {
+  border-top: 1px solid var(--line);
+}
+
+.what {
+  display: grid;
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.people {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 0.15rem 2rem;
+}
+
+.people li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 2rem;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lamp {
+  flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 2px solid var(--lamp-text);
+  border-radius: 50%;
+  background: var(--lamp);
+}
+
+.lamp.out {
+  border-color: var(--field);
+  background: none;
+}
+
+.path {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--soft);
+  font-size: 0.9rem;
+}
+
+.path.relayed {
+  color: var(--lamp-text);
+}
+
+.ms {
+  min-width: 3.6rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.fold {
+  justify-self: start;
+  margin-left: -1rem;
+}
+
+.rows.stacked li {
+  display: grid;
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.tools:empty {
+  display: none;
+}
+
+.away summary {
+  color: var(--soft);
+}
+
+.more {
+  padding-top: 1.25rem;
+  margin-left: -1rem;
+}
+
+.pageHead {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+  padding-bottom: 0.75rem;
+}
+
+.pageHead button {
+  margin-left: -0.9rem;
+}
+
+.part {
+  display: grid;
+  gap: 0.9rem;
+  justify-items: stretch;
+  padding-block: 1.4rem;
+  border-top: 1px solid var(--line);
+}
+
+.part > button,
+.part > .inline {
+  justify-self: start;
+}
+
+.part h2 {
+  font-size: 1.2rem;
+}
+
+.tag {
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 0.3rem;
+  background: var(--bad);
+  color: var(--page);
+  font-size: 0.8rem;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.3rem 1.5rem;
+}
+
+dt {
+  color: var(--soft);
+}
+
+dd {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.35rem 0.75rem 0.35rem 0;
+  text-align: left;
+}
+
+thead th {
+  color: var(--soft);
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+tbody tr {
+  border-top: 1px solid var(--line);
+}
+
+td:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+}
+
+.welcome {
+  display: grid;
+  align-content: center;
+  min-height: 100%;
+}
+
+.welcome > div {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.greeting .middle {
+  text-align: center;
+}
+
+/* Dialogs */
+
+dialog {
+  width: min(31rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  padding: 1.6rem;
+  border: 0;
+  border-radius: 1rem;
+  background: var(--page);
+  color: var(--ink);
+  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 0.4);
+  overscroll-behavior: contain;
+}
+
+dialog[open] {
+  display: grid;
+  align-content: start;
+  gap: 1.1rem;
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(8 18 13 / 0.5);
+}
+
+dialog h1 {
+  font-size: 1.4rem;
+}
+
+dialog > div {
+  display: grid;
+  gap: 1.1rem;
+}
+
+.code {
+  display: block;
+  padding: 0.9rem 1rem;
+  border: 1.5px dashed var(--field);
+  border-radius: 0.6rem;
+  background: var(--raised);
+  font-size: 1.1rem;
+  line-height: 1.6;
+  user-select: all;
+}
+
+.short {
+  max-width: 10rem;
+}
+
+#toast {
+  position: fixed;
+  inset: auto 1.25rem 1.25rem auto;
+  width: fit-content;
+  max-width: min(34rem, calc(100vw - 2rem));
+  margin: 0;
+  padding: 0.7rem 1.1rem;
+  border: 0;
+  border-radius: 0.6rem;
+  background: var(--ink);
+  color: var(--page);
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(0.75rem);
+  pointer-events: none;
+  transition:
+    opacity 200ms ease,
+    transform 200ms var(--ease-out);
+}
+
+#toast.shown {
+  opacity: 1;
+  transform: none;
+}
+
+#toast.error {
+  background: var(--bad);
+}
+
+/* A narrow window: the wall lies on top */
+
+@media (max-width: 30rem), (max-width: 46rem) and (min-height: 34.01rem) {
+  #app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    height: auto;
+    min-height: 100%;
+    align-content: start;
+  }
+
+  #page {
+    overflow: visible;
+  }
+
+  .wall {
+    overflow: hidden;
+  }
+
+  .middle {
+    gap: 1rem;
+    padding-block: 1.25rem;
+  }
+
+  .status {
+    min-height: 4.6rem;
+  }
+
+  .dado {
+    min-height: 0;
+    padding-block: 0.4rem;
+  }
+
+  .room > header {
+    flex-wrap: wrap;
+  }
+}
+
+/* Little height, for example on a strongly enlarged screen: a smaller switch, and people still in view */
+
+@media (max-width: 46rem), (max-height: 34rem) {
+  .power {
+    width: 10rem;
+    height: 10rem;
+  }
+
+  .ring {
+    inset: 1rem;
+  }
+
+  .cap {
+    inset: 1.55rem;
+    font-size: 2.7rem;
+  }
+}
+
+@media (max-height: 34rem) {
+  .middle {
+    gap: 0.8rem;
+    padding: 1rem;
+  }
+
+  .title {
+    font-size: 1.4rem;
+  }
+
+  .status {
+    min-height: 0;
+  }
+
+  .dado {
+    min-height: 0;
+    padding: 0.4rem 0.75rem;
+  }
+}
+
+@media (min-width: 30.01rem) and (max-width: 46rem) and (max-height: 34rem) {
+  #app {
+    grid-template-columns: 15rem minmax(0, 1fr);
+  }
+
+  .power {
+    width: 8rem;
+    height: 8rem;
+  }
+
+  .cap {
+    inset: 1.5rem;
+    font-size: 2rem;
+  }
+
+  .me {
+    flex-basis: 100%;
+  }
+
+  .dado button {
+    padding-inline: 0.25rem;
+  }
+
+  .sheet {
+    padding: 1rem;
+  }
+}
+
+@media (max-width: 30rem) and (max-height: 42rem) {
+  .wall:not(.greeting) .middle {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: start;
+  }
+
+  .wall:not(.greeting) .status {
+    flex: 1 1 9rem;
+    justify-items: start;
+    text-align: left;
+  }
+
+  .wall .status:has(.note) {
+    flex-basis: 100%;
+  }
+
+  .power {
+    width: 7.5rem;
+    height: 7.5rem;
+  }
+
+  .cap {
+    inset: 1.45rem;
+    font-size: 1.9rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-property: opacity, background-color !important;
+  }
+
+  [data-look='starting'] .ring::after {
+    animation: none;
+    opacity: 0.45;
+  }
+
+  dialog[open] {
+    @starting-style {
+      transform: none;
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .toggle,
+  .lamp,
+  .ring::after {
+    forced-color-adjust: none;
+  }
+
+  .power,
+  .plate,
+  .note,
+  #toast {
+    border: 2px solid CanvasText;
+  }
+}
