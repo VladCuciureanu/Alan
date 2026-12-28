@@ -249,6 +249,23 @@ if ($OnlyPipe) {
     Check 'the pipe answers' { (Get-State $connection).power -eq 'off' }
     Check 'errors arrive' { try { [void](Ask $connection leave @{ room = 'x' }); $false } catch { $_ -match 'bad_request' } }
     Check 'a normal user is imitated' { (Invoke-Unprivileged '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole("Administrators")') -eq 'False' }
+    # Needs a service that was started with this control service: alan-service.exe console <folder> <pipe> http://127.0.0.1:8793 <key>
+    try {
+        Start-Control $connection.State.me.id
+        try { [void](Ask $connection on) } catch { Say "      on: $_" }
+        Check 'the control service gives it an address' { (Get-State $connection).me.ip -like '10.213.*' } 10
+        [void](Ask $connection admin_creators @{ device = $connection.State.me.id; allowed = $true })
+        $room = (Ask $connection create_room @{ name = 'home' }).room
+        [void](Ask $connection set_name_entry @{ room = $room; name = 'web'; device = $connection.State.me.id })
+        Check 'a room and a name' { $r = (Get-State $connection).rooms[0]; $r.id -eq $room -and $r.names[0].full -eq 'web.home.alan' } 5
+        try {
+            [void](Ask $connection host @{ room = $room; label = 'test'; ports = @(@{ proto = 'tcp'; port = 3979 }, @{ proto = 'udp'; port = 3979 }) })
+            [void](Ask $connection unhost @{ label = 'test' })
+        } catch { Say "      host: $_" }
+        Check 'without admin rights there is no adapter' { (Get-State $connection).problem.code -eq 'adapter_failed' } 20
+    } finally {
+        if ($worker) { & taskkill.exe /T /F /PID $worker.Id 2>&1 | Out-Null }
+    }
     Close-Alan $connection
     Say "$($failed.Count) failed"
     exit $failed.Count
@@ -306,7 +323,8 @@ try {
 
     Say '== on'
     $alan = Connect-Alan
-    $me = $alan.Hello.id
+    $me = $alan.State.me.id
+    Check 'it has an identity' { $me -match '^[0-9a-f]{64}$' }
     Check 'the pipe belongs to the administrators' { $alan.Stream.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544' }
     Check 'the Alan key was taken over, and encrypted' { $alan.Hello.admin -and [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$state\$sid\alan.key"), 0, 5) -eq 'dpapi' }
     Start-Control $me
@@ -348,7 +366,7 @@ try {
 
     Say '== the window closes while on'
     $alan = Connect-Alan
-    Check 'same identity after a restart, and the room is there' { $alan.Hello.id -eq $me -and $alan.State.rooms[0].id -eq $room }
+    Check 'same identity after a restart, and the room is there' { $alan.State.me.id -eq $me -and $alan.State.rooms[0].id -eq $room }
     Switch-On $alan
     Close-Alan $alan
     Check-Clean 'after the window closed' 10
@@ -364,7 +382,7 @@ try {
     Check-Clean 'after the kill' 20
     Check 'the service ends again' { (Get-Service Alan).Status -eq 'Stopped' } 30
     $alan = Connect-Alan
-    Check 'same identity after the kill' { $alan.Hello.id -eq $me }
+    Check 'same identity after the kill' { $alan.State.me.id -eq $me }
 
     Say '== a new version over a running one'
     Switch-On $alan
@@ -372,7 +390,7 @@ try {
     Close-Alan $alan
     Check-Clean 'after the installation' 10
     $alan = Connect-Alan
-    Check 'same identity after the installation' { $alan.Hello.id -eq $me }
+    Check 'same identity after the installation' { $alan.State.me.id -eq $me }
     Close-Alan $alan
 
     Say '== uninstall'
@@ -381,7 +399,7 @@ try {
     Check 'the certificate is gone' { -not (Test-Path "Cert:\LocalMachine\Root\$thumbprint") }
     Install-Alan 'installing again'
     $alan = Connect-Alan
-    Check 'the kept identity is used' { $alan.Hello.id -eq $me }
+    Check 'the kept identity is used' { $alan.State.me.id -eq $me }
     Close-Alan $alan
     Uninstall-Alan '/DELETEAPPDATA'
     Check 'the identity is deleted when asked for' { -not (Test-Path $state) }

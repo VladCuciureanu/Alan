@@ -146,7 +146,7 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 
 | `do` | Fields | Meaning |
 |---|---|---|
-| `hello` | `protocol: 1` | answer: `version`, `id`, `admin: bool`, `state` |
+| `hello` | `protocol: 1` | answer: `version`, `admin: bool`, `state`; the device's id is `state.me.id` |
 | `on`, `off` | | power |
 | `set_name` | `name` | own display name |
 | `join` | `code` | invite link or code |
