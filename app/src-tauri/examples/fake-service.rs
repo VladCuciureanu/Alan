@@ -60,16 +60,24 @@ fn id(n: u64) -> String {
 
 fn member(n: u64, name: &str, admin: bool) -> Value {
     let ip = format!("10.213.{}.{}", 1 + n / 200, 7 + n % 200);
-    json!({"id": id(n), "name": name, "ip": ip, "online": false, "path": "none", "rtt_ms": null, "admin": admin, "only": null})
+    json!({"id": id(n), "name": name, "ip": ip, "online": false, "path": "none", "rtt_ms": null, "admin": admin, "owner": false, "only": null})
 }
 
-fn room(n: u64, name: &str, role: &str, members: Vec<Value>) -> Value {
+/// The first member is this device. A room of somebody else belongs to the second.
+fn room(n: u64, name: &str, role: &str, mut members: Vec<Value>) -> Value {
     let (owner, admin) = (role == "owner", role != "member");
+    if let Some(first) = members.first_mut() {
+        first["admin"] = false.into();
+    }
+    if let Some(of) = members.get_mut(usize::from(!owner)) {
+        of["admin"] = false.into();
+        of["owner"] = true.into();
+    }
     json!({
         "id": id(1000 + n), "name": name, "on": true, "dead": false, "expires": now() + 24 * DAY, "role": role,
         "may": {"invite": true, "remove": admin, "names": admin, "rules": owner},
         "rules": {"invite": "members", "remove": "admins", "names_by": "admins"},
-        "members": members, "names": [], "hosted": []
+        "members": members, "names": [], "hosted": [], "invites": []
     })
 }
 
@@ -121,10 +129,15 @@ impl World {
                 {"name": "minecraft", "full": "minecraft.saturday-night-lan-party-bucuresti.alan", "id": id(3), "https": false}
             ]);
         }
-        let name = if scenario == "first-start" { "" } else { "Vlad" };
+        // The service begins with the name of the computer, and gives an address with the first room
+        let name = if scenario == "first-start" {
+            "DESKTOP-4F2K"
+        } else {
+            "Vlad"
+        };
         let state = json!({
             "event": "state", "power": "off", "problem": null,
-            "me": {"id": id(0), "name": name, "ip": (!rooms.is_empty()).then_some("10.213.1.7")},
+            "me": {"id": id(0), "name": name, "ip": (scenario != "first-start").then_some("10.213.1.7")},
             "relay": null, "relay_host": null, "lan_room": null, "find_lan_games": false, "rooms": rooms, "hosting": []
         });
         let devices = [("Vlad", 0), ("Maria", 1), ("Andrei", 2), ("Ioana", 3), ("Radu", 4), ("Gabi's old laptop", 5)]
@@ -145,6 +158,10 @@ impl World {
             ticks: 0,
             changed: true,
         };
+        if problem == Some("identity_damaged") {
+            world.state["me"] = json!({"id": "", "name": "", "ip": null});
+            world.state["rooms"] = json!([]);
+        }
         if on {
             world.power("on");
         } else if problem == Some("identity_damaged") || problem == Some("update_needed") {
@@ -283,11 +300,29 @@ impl World {
                 );
             }
             Request::Rules(rules) => self.rules(rules)?,
-            Request::Invite { room, .. } => {
-                self.room(&room)?;
+            Request::Invite { room, label, hours } => {
+                self.ticks += 1;
+                let key = id(3000 + self.ticks);
+                let of_room = self.room(&room)?;
+                // One hour less than asked for, so that the window has to show this end and not its own
+                let hours = if of_room["role"] == "member" {
+                    hours.min(72) - 1
+                } else {
+                    hours
+                };
+                let expires = now() + u64::from(hours) * 3600;
+                let invites = of_room["invites"].as_array_mut().unwrap();
+                invites.push(json!({"invite": key, "label": label, "expires": expires, "mine": true}));
                 return Ok(
-                    json!({"link": format!("https://alan.example.workers.dev/i#{}", code_for(&room))}),
+                    json!({"link": format!("https://alan.example.workers.dev/i#{}", code_for(&room)), "expires": expires}),
                 );
+            }
+            Request::CancelInvite { room, invite } => {
+                let invites = self.room(&room)?["invites"].as_array_mut().unwrap();
+                invites.retain(|open| open["invite"] != invite.as_str());
+                if invite == id(3003) {
+                    return Err("used");
+                }
             }
             Request::RemoveMember { room, device } => {
                 self.room(&room)?["members"]
@@ -321,8 +356,8 @@ impl World {
     }
 
     fn rules(&mut self, rules: Rules) -> Result<(), &'static str> {
-        if rules.remove == Some(Who::Members) {
-            return Err("bad_request");
+        if [rules.remove, rules.names_by].contains(&Some(Who::Members)) {
+            return Err("bad_right");
         }
         let room = self.room(&rules.room)?;
         if room["role"] != "owner" {
@@ -447,6 +482,13 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
     treehouse["hosted"] = json!([
         {"label": label, "by": id(2), "ports": [{"proto": "tcp", "port": 3979}, {"proto": "udp", "port": 3979}]}
     ]);
+    let invite = |n, label, days: u64, mine| json!({"invite": id(n), "label": label, "expires": now() + days * DAY, "mine": mine});
+    let guest = if scenario == "hostile" { odd } else { "Sorin" };
+    treehouse["invites"] = json!([
+        invite(3001, guest, 1, true),
+        invite(3002, "", 6, true),
+        invite(3003, "Gabi", 2, false)
+    ]);
     let mut home = room(
         1,
         "my-things",
@@ -465,6 +507,7 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
         ],
     );
     cousins["on"] = false.into();
+    cousins["invites"] = json!([invite(3004, "Bogdan", 2, true), invite(3005, "Alina", 1, false)]);
     let mut old = room(3, "summer-2025", "member", vec![me, member(22, "Paul", true)]);
     old["dead"] = true.into();
     vec![treehouse, home, cousins, old]

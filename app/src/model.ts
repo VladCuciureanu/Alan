@@ -16,6 +16,7 @@ export interface Member {
   path: 'direct' | 'relayed' | 'none'
   rtt_ms: number | null
   admin: boolean
+  owner?: boolean
   only?: string[] | null
 }
 
@@ -31,6 +32,15 @@ export interface Room {
   members: Member[]
   names: { name: string; full: string; id: string; https: boolean }[]
   hosted: { label: string; by: string; ports: Port[] }[]
+  /** The open ones, where this device may invite. */
+  invites?: Invite[]
+}
+
+export interface Invite {
+  invite: string
+  label: string
+  expires: number
+  mine: boolean
 }
 
 export interface State {
@@ -86,6 +96,7 @@ export type Request =
   | { do: 'create_room'; name: string }
   | { do: 'rules'; room: string; name?: string; admins?: string[]; invite?: Who; remove?: Who; names_by?: Who }
   | { do: 'invite'; room: string; label: string; hours: number }
+  | { do: 'cancel_invite'; room: string; invite: string }
   | { do: 'remove_member'; room: string; device: string }
   | { do: 'set_only'; room: string; device: string; only: string[] | null }
   | { do: 'set_name_entry'; room: string; name: string; device: string | null }

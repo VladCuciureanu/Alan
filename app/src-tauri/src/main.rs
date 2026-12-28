@@ -76,7 +76,7 @@ async fn request(request: Request, alan: State<'_, Alan>) -> Result<Value, Failu
 /// Opens a name under `.alan` in the browser of the system.
 #[tauri::command(async)]
 fn open_name(name: String, https: bool) -> Result<(), Failure> {
-    let address = link::address_of(&name, https).ok_or_else(|| Failure::new("bad_name", name))?;
+    let address = link::address_of(&name, https).ok_or_else(|| Failure::new("not_alan", name))?;
     open::that_detached(address).map_err(|e| Failure::new("no_browser", e.to_string()))
 }
 

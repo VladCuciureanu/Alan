@@ -30,11 +30,31 @@ const CODES = [
   ...['no_internet', 'control_down', 'range_in_use', 'adapter_failed', 'clock_wrong', 'update_needed'],
   ...['identity_damaged', 'name_lookup_bypassed', 'service_missing', 'service_failed', 'service_untrusted'],
   ...['service_gone', 'version_mismatch', 'timeout', 'bad_request', 'bad_signature', 'clock', 'replay', 'not_allowed'],
-  ...['not_found', 'conflict', 'used', 'expired', 'limit', 'bad_name', 'no_browser'],
+  ...['not_found', 'conflict', 'used', 'expired', 'limit', 'not_alan', 'no_browser'],
 ]
 
+/** Finer codes of the service, for which another sentence is right. */
+const SAME: Record<string, Key> = {
+  bad_code: 'inviteBad',
+  bad_display_name: 'nameBad',
+  bad_name: 'roomNameBad',
+  bad_relay: 'relayBad',
+  missing_invite: 'not_found',
+  unknown_room: 'not_found',
+  closed: 'used',
+  full: 'limit',
+  older: 'conflict',
+  older_rules: 'conflict',
+  waits_for_rules: 'conflict',
+  protected: 'not_allowed',
+  wrong_signer: 'not_allowed',
+  not_a_member: 'not_allowed',
+  removed: 'not_allowed',
+  banned: 'not_allowed',
+}
+
 /** The sentence for a code, and a general one for a code that this version does not know. */
-export const explain = (code: string) => t(CODES.includes(code) ? (code as Key) : 'unknown')
+export const explain = (code: string) => t(CODES.includes(code) ? (code as Key) : Object.hasOwn(SAME, code) ? SAME[code]! : 'unknown')
 
 export const list = (names: string[]) => new Intl.ListFormat(language).format(names)
 

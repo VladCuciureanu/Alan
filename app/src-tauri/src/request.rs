@@ -46,6 +46,10 @@ pub enum Request {
         label: String,
         hours: u32,
     },
+    CancelInvite {
+        room: String,
+        invite: String,
+    },
     RemoveMember {
         room: String,
         device: String,
@@ -144,6 +148,7 @@ mod tests {
             json!({"do": "host", "room": "r", "ports": [{"proto": "udp", "port": 3979}], "label": "OpenTTD"}),
         );
         same(json!({"do": "rules", "room": "r", "invite": "members"}));
+        same(json!({"do": "cancel_invite", "room": "r", "invite": "i"}));
         same(json!({"do": "set_only", "room": "r", "device": "a", "only": null}));
         same(json!({"do": "set_name_entry", "room": "r", "name": "minecraft", "device": null}));
         same(json!({"do": "admin_names", "name": "mygame", "device": "a", "room": "r"}));
@@ -158,6 +163,7 @@ mod tests {
             json!({"do": "host", "room": "r", "ports": [{"proto": "tcp", "port": 70000}], "label": ""}),
             json!({"do": "rules", "room": "r", "relays": 5}),
             json!({"do": "remove_member", "room": "r", "device": "a", "id": "a"}),
+            json!({"do": "cancel_invite", "room": "r"}),
             json!({"room": "r"}),
         ] {
             assert!(

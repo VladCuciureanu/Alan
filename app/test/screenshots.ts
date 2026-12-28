@@ -32,6 +32,8 @@ const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['24-backup-code', { on: true }, click('button', 'Create a room'), (page) => page.fill('#roomName', 'Attic'), click('button', 'Create'), (page) => page.waitForSelector('.code')],
   ['25-room-settings', { on: true, height: 1500 }, click('button', 'Settings of treehouse')],
   ['26-room-settings-dark-romanian', { on: true, height: 1500, dark: true, language: 'ro' }, click('button', 'Setări pentru treehouse')],
+  ['36-withdraw-invite', { on: true }, click('button', 'Settings of cousins'), click('button', 'Withdraw the invite: Bogdan')],
+  ['37-page-help', { on: true }, (page) => page.getByText('A page won’t open?').first().click()],
   ['27-delete-room', { on: true }, click('button', 'Settings of treehouse'), click('button', 'Delete the room')],
   ['28-settings', { on: true, height: 1000 }, click('button', 'Settings')],
   ['29-admin', { on: true, height: 1150 }, click('button', 'Administration'), (page) => page.waitForSelector('table')],

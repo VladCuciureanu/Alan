@@ -9,13 +9,16 @@ use crate::service::Failure;
 pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
-/// A stand-in service for development. Release builds do not know this.
+/// A stand-in for the service, or one that was started by hand, for development. It may belong to anybody.
+#[cfg(debug_assertions)]
 fn stand_in() -> Option<String> {
-    if cfg!(debug_assertions) {
-        std::env::var("ALAN_PIPE").ok()
-    } else {
-        None
-    }
+    std::env::var("ALAN_PIPE").ok()
+}
+
+/// A release build does not even contain the name of the variable.
+#[cfg(not(debug_assertions))]
+fn stand_in() -> Option<String> {
+    None
 }
 
 fn failure(code: &str, error: impl ToString) -> Failure {
@@ -208,6 +211,14 @@ mod tests {
         let _server = ServerOptions::new().create(&path).unwrap();
         let error = windows::open(&path, true).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    /// `cargo test --release` is what makes this worth something; `test/release.ts` tries the finished program.
+    #[test]
+    fn only_a_debug_build_takes_another_pipe() {
+        // SAFETY: no other test reads or writes the environment.
+        unsafe { std::env::set_var("ALAN_PIPE", r"\\.\pipe\alan-test-other") };
+        assert_eq!(super::stand_in().is_some(), cfg!(debug_assertions));
     }
 
     #[test]

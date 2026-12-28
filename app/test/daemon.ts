@@ -1,0 +1,234 @@
+/**
+ * node test/daemon.ts [folder for pictures]: the window with the real daemon (`cargo build -p alan-net`) and a control
+ * service on this PC, without admin rights. Two daemons, one window after the other. Keys and rooms go to a temporary
+ * folder. Switching on looks for public relays and then fails, because there is no network adapter without admin rights.
+ */
+import assert from 'node:assert/strict'
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { cpSync, mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import type { Page } from 'playwright-core'
+import { data, freePort, look, run, stop, target, tidy, wait } from './program.ts'
+
+const alan = `${target}/debug/alan.exe`
+const pictures = process.argv[2]
+const running: ChildProcess[] = []
+const control = `http://127.0.0.1:${await freePort()}`
+
+const ctl = (...args: string[]) => execFileSync(alan, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
+const pipeOf = (who: string) => `\\\\.\\pipe\\alan-daemon-${who}-${process.pid}`
+const ask = (who: string, request: object) => JSON.parse(spawnSync(alan, ['ctl', '--socket', pipeOf(who), JSON.stringify(request)], { encoding: 'utf8' }).stdout)
+const says = (child: ChildProcess, text: RegExp) =>
+  new Promise<void>((done, fail) => {
+    for (const stream of [child.stdout!, child.stderr!]) createInterface(stream).on('line', (line) => text.test(line) && done())
+    child.once('exit', () => fail(new Error(`${child.spawnfile} ended`)))
+  })
+
+/** A copy, because wrangler writes next to its settings. */
+async function startWorker(key: string, admin: string) {
+  const [from, to] = [resolve('../worker'), join(data, 'worker')]
+  mkdirSync(to)
+  for (const part of ['src', 'wrangler.jsonc', 'tsconfig.json']) cpSync(join(from, part), join(to, part), { recursive: true })
+  const { port } = new URL(control)
+  const settings = ['--ip', '127.0.0.1', '--port', port, '--persist-to', join(data, 'store'), '--show-interactive-dev-session=false']
+  const values = ['--var', `ALAN_KEY:${key}`, '--var', `ADMIN_IDS:${admin}`]
+  const child = spawn(process.execPath, [join(from, 'node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', ...settings, ...values], {
+    cwd: to,
+    env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
+  })
+  running.push(child)
+  child.stderr.pipe(process.stderr)
+  child.stdout.resume()
+  for (let i = 0; i < 150; i++) {
+    if (await fetch(`${control}/v1/health`).then((answer) => answer.ok, () => false)) return
+    await wait(200)
+  }
+  throw new Error('the control service does not start')
+}
+
+async function startDaemon(who: string, key: string) {
+  const child = spawn(alan, ['daemon', '--state', join(data, who), '--control', control, '--alan', key, '--socket', pipeOf(who)])
+  running.push(child)
+  child.stderr.on('data', (text) => process.stderr.write(`  ${who}: ${text}`))
+  await says(child, /listening at/)
+}
+
+async function withWindow(who: string, use: (page: Page) => Promise<void>) {
+  const app = run(`${target}/debug/alan-app.exe`, pipeOf(who))
+  running.push(app)
+  const { browser, page } = await look(app)
+  const problems: string[] = []
+  page.on('pageerror', (error) => problems.push(error.message))
+  page.on('console', (message) => message.type() === 'error' && problems.push(message.text()))
+  try {
+    await use(page)
+    assert.deepEqual(problems, [])
+  } catch (error) {
+    await picture(page, `${who}-failed`).catch(() => {})
+    console.log((await page.locator('body').innerText()).slice(0, 1500))
+    throw error
+  } finally {
+    await browser.close()
+    await stop(app)
+  }
+}
+
+const picture = async (page: Page, name: string) => pictures && (await wait(400), await page.screenshot({ path: join(pictures, `${name}.png`) }))
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).first()
+const see = (page: Page, text: string | RegExp) => page.getByText(text).first().waitFor()
+const ok = (text: string) => console.log(`ok      ${text}`)
+
+async function introduce(page: Page, name: string) {
+  await page.fill('#myName', name)
+  await button(page, 'Next').click()
+  await page.waitForSelector('#invite')
+}
+
+async function makeLink(page: Page, label: string) {
+  await button(page, 'Invite a friend').click()
+  await page.fill('#for', label)
+  await button(page, 'Make a link').click()
+  const link = await page.locator('#link').inputValue()
+  await button(page, 'Done').click()
+  return link
+}
+
+try {
+  const key = ctl('alan-key', 'create', '--state', join(data, 'one'))
+  const admin = ctl('id', '--state', join(data, 'one'))
+  await startWorker(key, admin)
+  ctl('alan-key', 'publish', '--state', join(data, 'one'), '--control', control, '--creator', admin)
+  await startDaemon('one', key)
+  await startDaemon('two', key)
+
+  let link = ''
+  let lost = ''
+  await withWindow('one', async (page) => {
+    await introduce(page, 'Vlad')
+    await button(page, 'I don’t have one yet').click()
+    await button(page, 'Create a room').click()
+    await page.fill('#roomName', 'Pod Vechi')
+    await page.keyboard.press('Enter')
+    const code = await page.locator('.code').innerText()
+    await page.fill('#backupCheck', code.replace(/[^A-Za-z0-9]/g, '').slice(-5))
+    await page.keyboard.press('Enter')
+    await see(page, 'pod-vechi')
+    ok('a name, a room and its backup code')
+
+    await page.click('#power')
+    await see(page, 'Windows wouldn’t set up Alan’s network connection.')
+    await see(page, 'You’re not connected')
+    await picture(page, 'one-adapter-failed')
+    ok('says that the adapter failed, and is off again')
+
+    await button(page, 'Settings of pod-vechi').click()
+    await page.selectOption('#rule-invite', 'members')
+    await wait(2500)
+    assert.equal(await page.inputValue('#rule-invite'), 'members')
+    for (const rule of ['remove', 'names_by']) {
+      const values = await page.locator(`#rule-${rule} option`).evaluateAll((all) => all.map((one) => (one as HTMLOptionElement).value))
+      assert.deepEqual(values, ['owner', 'admins'])
+    }
+    await page.fill('#newName', 'Wiki')
+    await button(page, 'Add').click()
+    await see(page, 'wiki.pod-vechi.alan')
+    await page.fill('#rename', 'Podul Nou')
+    await page.locator('form', { has: page.locator('#rename') }).getByRole('button', { name: 'Save' }).click()
+    await see(page, 'wiki.podul-nou.alan')
+    ok('rules, a name and the new name of the room')
+
+    lost = await makeLink(page, 'Sorin')
+    link = await makeLink(page, 'Maria')
+    await see(page, 'Open invites')
+    await picture(page, 'one-invites')
+    await button(page, 'Withdraw the invite: Sorin').click()
+    await page.locator('dialog button.danger').click()
+    await see(page, 'The invite is withdrawn.')
+    await button(page, 'Withdraw the invite: Sorin').waitFor({ state: 'detached' })
+    ok('two invites, and one withdrawn')
+  })
+
+  await withWindow('two', async (page) => {
+    await introduce(page, 'Maria')
+    await button(page, 'I don’t have one yet').click()
+    await page.click('#power')
+    await see(page, 'The switch works once you’re in a room.')
+    await picture(page, 'two-needs-an-invite')
+    ok('without a room, the switch says what is missing')
+
+    await button(page, 'Paste an invite').click()
+    await page.fill('#invite', lost)
+    await button(page, 'Join').click()
+    await see(page, 'This invite no longer works')
+    ok('a withdrawn invite does not work')
+
+    await page.fill('#invite', link.slice(0, -4))
+    await button(page, 'Join').click()
+    await see(page, 'That’s not a whole invite.')
+    await page.fill('#invite', link)
+    await button(page, 'Join').click()
+    await see(page, 'You’re in podul-nou.')
+    ok('joins with the link')
+
+    // Rights need an entry in the member list, which only somebody who runs the room can write. While the power is off,
+    // no news arrives; joining again fetches it.
+    const room: string = ask('two', { do: 'hello', protocol: 1 }).state.rooms[0].id
+    assert.equal(await button(page, 'Invite a friend').count(), 0)
+    assert.equal(ask('one', { do: 'set_name_entry', room, name: 'map', device: null }).ok, true)
+    await button(page, 'Paste an invite').click()
+    await page.fill('#invite', link)
+    await see(page, 'You’re already in this room: podul-nou')
+    await button(page, 'Join').click()
+    await button(page, 'Invite a friend').waitFor()
+
+    await button(page, 'Settings of podul-nou').click()
+    await button(page, 'Leave the room').waitFor()
+    await page.locator('.rows li', { hasText: 'Vlad' }).getByText('· owns the room').waitFor()
+    await button(page, 'Invite a friend').click()
+    assert.equal(await page.locator('dialog input[type=radio]').count(), 2)
+    await page.keyboard.press('Escape')
+    await makeLink(page, 'Ioana')
+    await button(page, 'Withdraw the invite: Ioana').click()
+    await see(page, 'aren’t told')
+    await picture(page, 'two-withdraw')
+    await page.locator('dialog button.danger').click()
+    await see(page, 'The invite is withdrawn.')
+    ok('a member invites for three days at most, and withdraws')
+    ask('two', { do: 'invite', room, label: 'week', hours: 168 })
+    const { invites } = ask('two', { do: 'hello', protocol: 1 }).state.rooms[0]
+    assert.ok(invites.every((one: { expires: number }) => one.expires <= Date.now() / 1000 + 72 * 3600 + 5))
+    ok(`the daemon shortens a member's week to 72 hours (${invites.length} open)`)
+  })
+
+  await withWindow('one', async (page) => {
+    await button(page, 'Settings of podul-nou').click()
+    await makeLink(page, '')
+    await button(page, 'Remove Maria').waitFor()
+    await picture(page, 'one-members')
+    await page.locator('.rows li', { hasText: 'Maria' }).getByRole('switch').click()
+    await page.locator('.rows li', { hasText: 'Maria' }).getByText(/· helps run it/).waitFor()
+    await page.keyboard.press('Escape')
+    ok('sees who joined, and lets her help')
+
+    await button(page, 'Administration').click()
+    await page.waitForSelector('table')
+    await see(page, 'podul-nou')
+    await picture(page, 'one-admin')
+    await page.getByRole('switch', { name: 'Maria may create rooms' }).click()
+    await button(page, 'Ban Maria').click()
+    await page.locator('dialog button.danger').click()
+    await button(page, 'Unban Maria').click()
+    await button(page, 'Ban Maria').waitFor()
+    ok('the admin overview, creators and bans')
+
+    await button(page, 'Settings').click()
+    await page.getByRole('switch', { name: 'Find LAN games' }).click()
+    await wait(2500)
+    assert.equal(ask('one', { do: 'hello', protocol: 1 }).state.find_lan_games, await page.getByRole('switch', { name: 'Find LAN games' }).isChecked())
+    ok('settings reach the daemon')
+  })
+} finally {
+  for (const one of running.reverse()) await stop(one)
+  await tidy()
+}

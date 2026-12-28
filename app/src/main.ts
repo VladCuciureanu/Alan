@@ -1,4 +1,4 @@
-import { app, go, render, start } from './app.ts'
+import { app, go, render, setNamed, start } from './app.ts'
 import { adminPage } from './admin-page.ts'
 import { joinDialog, joinForm } from './dialogs.ts'
 import { type Child, clean, h } from './dom.ts'
@@ -11,17 +11,22 @@ import { wall } from './wall.ts'
 
 let named: (() => HTMLElement) | null = null
 let invited: (() => HTMLElement) | null = null
-let hadName: boolean | null = null
+let wasNamed: boolean | null = null
+
+function greeted() {
+  setNamed()
+  queueMicrotask(() => document.getElementById('invite')?.focus())
+}
 
 /** Whoever starts Alan for the first time gives a name and then an invite. */
 function welcome(): Child {
   const { state } = app
   if (!state) return null
-  hadName ??= Boolean(state.me.name)
-  if (hadName || app.welcomed) return null
+  wasNamed ??= app.named
+  if (wasNamed || app.welcomed) return null
   let step: Child
-  if (!state.me.name) {
-    named ??= nameForm(t('next'), () => queueMicrotask(() => document.getElementById('invite')?.focus()), true)
+  if (!app.named) {
+    named ??= nameForm(t('next'), greeted, true)
     step = h('div', { 'data-key': 'name' }, h('h1', { tabindex: -1 }, t('nameTitle')), named(), languageChoice())
   } else {
     const skip = () => {
