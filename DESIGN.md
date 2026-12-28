@@ -48,7 +48,7 @@ Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent
   the device id, and the 4 bytes of the address. Nobody can enter another device.
 - `ip_sig` is the *address key*'s signature over `"alan/v1/address\0"`, the 32 bytes of the device id and the 4 bytes of the
   address. The Worker holds that key as a secret and hands the signature out at registration; its public half is built into the
-  app, next to the Alan key's. A claim to an address without it counts for nothing, so nobody can invent or steal one. The key
+  app, next to the Alan key's. A document with a wrong or missing `ip_sig` is refused as a whole, by devices and Worker alike. The key
   decides about addresses only, never about membership.
 - A `members` whose `rules` is newer than the known rules waits until those rules arrive; one whose `rules` is lower than those
   of the current list is refused.
@@ -104,7 +104,7 @@ Every request except `GET /v1/health` is signed by the device key, in headers: `
 
 | Request | Does | Answer |
 |---|---|---|
-| `POST /v1/device` `{version, invite?}` | Registers the device, or finds it. A device that is not yet known needs `invite: {room, invite, proof}` for a stored, valid and unused invite, or must be in `ADMIN_IDS` | `{ip}`; the same address every time |
+| `POST /v1/device` `{version, invite?}` | Registers the device, or finds it. A device that is not yet known needs `invite: {room, invite, proof}` for a stored, valid and unused invite, or must be in `ADMIN_IDS` | `{ip, ip_sig}`; the same address every time. An address that was signed once is never given to another device |
 | `GET /v1/registry` | | the `registry` envelope or 404 |
 | `PUT /v1/registry` | Stores a newer one, signed by the Alan key | 204, 409 if not newer |
 | `POST /v1/rooms` `{room, rules, members}` (envelopes) | Creates a room; the caller must be a creator and `created_by` | 201 |
@@ -172,7 +172,7 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 | `cancel_invite` | `room`, `invite` | deletes it at the Worker and, as admin, puts it into `closed_invites` |
 | `delete_room` | `room` | |
 | `relay_host` | `on`, `url` | runs a relay here, offered in the rules of own rooms |
-| `admin_overview` | | answer: `rooms`, `devices`, `names`; shapes in `app/src/model.ts`. All `admin_...` only with the Alan key present |
+| `admin_overview` | | answer: `rooms`, `devices`, `names`; shapes in `app/src/model.ts`. All `admin_...` only with the Alan key present; the three that change something only from a client with elevated admin rights, else `needs_admin` |
 | `admin_creators` | `device`, `allowed` | |
 | `admin_ban` | `device`, `banned` | |
 | `admin_names` | `name`, `device` or null, `room` or null | |
