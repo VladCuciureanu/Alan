@@ -5,14 +5,20 @@
 
 use crate::{
     Id, Refused, Result, Secret,
+    addresses::Address,
     code::InviteCode,
-    documents::{Invite, Join, MAX_CLOSED_INVITES, Member, Members, NameEntry, RoomDoc, Rules, Who},
+    documents::{
+        Invite, Join, MAX_CLOSED_INVITES, MAX_REMOVED, Member, Members, NameEntry, RoomDoc, Rules, Who,
+    },
     envelope::{Envelope, Payload, Signed},
-    rooms::{KEEP_CLOSED, MAX_VALIDITY, MAX_VALIDITY_OF_MEMBERS_INVITE, Right, Room, Rooms, keep_members},
+    rooms::{MAX_VALIDITY, MAX_VALIDITY_OF_MEMBERS_INVITE, Right, Room, Rooms, keep_members},
 };
 
 /// How long a new member list is valid. A day less than the most that others accept, for clocks that differ.
 pub const LIST_VALIDITY: u64 = 30 * 86_400;
+
+/// So many closed invites remain in a list that would be too large.
+const FEW_CLOSED: usize = 100;
 
 /// The first documents of a room, in the order in which they are accepted.
 #[derive(Debug, Clone)]
@@ -36,9 +42,9 @@ pub struct RulesChange {
 
 impl InviteCode {
     /// The document with which the owner of this code joins.
-    pub fn join(&self, device: &Secret, display_name: &str, ip: std::net::Ipv4Addr) -> Result<Envelope> {
+    pub fn join(&self, device: &Secret, display_name: &str, address: &Address) -> Result<Envelope> {
         sign(
-            Join::new(self.room, self.key.id(), device, display_name, ip),
+            Join::new(self.room, self.key.id(), device, display_name, address),
             &self.key,
         )
     }
@@ -52,6 +58,7 @@ impl Rooms {
             id: self.me(),
             name: display_name.into(),
             ip: self.ip(),
+            ip_sig: self.address().ip_sig.clone(),
             only: None,
         };
         let new = NewRoom {
@@ -110,7 +117,10 @@ impl Rooms {
         rules.remove = change.remove.unwrap_or(rules.remove);
         rules.names_by = change.names_by.unwrap_or(rules.names_by);
         rules.relays = change.relays.unwrap_or(rules.relays);
-        let mut result = Vec::from_iter(self.merge_joins(&room.id(), room_key, now)?);
+        let mut result = match self.merge_joins(&room.id(), room_key, now) {
+            Err(Refused::Limit | Refused::TooLarge) => vec![],
+            merged => Vec::from_iter(merged?),
+        };
         result.push(sign(rules, room_key)?);
         self.tried(result, now)
     }
@@ -157,9 +167,14 @@ impl Rooms {
     /// Writes joins into the member list and closes their invites; `None` if there are none.
     pub fn merge_joins(&self, room: &Id, signer: &Secret, now: u64) -> Result<Option<Envelope>> {
         match self.known(room)?.joined().next() {
-            Some(_) => self.next_members(room, signer, now, |_| Ok(())).map(Some),
-            None => Ok(None),
+            Some(_) => {}
+            None => return Ok(None),
         }
+        let room = self.known(room)?;
+        let list = self
+            .list(room, now, true, MAX_CLOSED_INVITES, &|_| false, &|_| Ok(()))
+            .and_then(|list| sign(list, signer))?;
+        self.tried_one(list, now).map(Some)
     }
 
     /// Whether it is time to renew the member list. Only somebody with `Right::SignMembers` can.
@@ -200,6 +215,7 @@ impl Rooms {
         let refused = |j: &Join| j.id == *device || known.invited_by(&j.id) == Some(device);
         result.push(self.build_members(known, signer, now, refused, |list| {
             list.members.retain(|m| m.id != *device);
+            list.removed.retain(|id| id != device);
             list.removed.push(*device);
             list.rules = new_rules.unwrap_or(list.rules);
             Ok(())
@@ -242,7 +258,7 @@ impl Rooms {
                 return Err(Refused::NotAMember);
             }
             let member = list.members.iter_mut().find(|m| m.id == *device);
-            member.ok_or(Refused::NotAMember)?.only = only;
+            member.ok_or(Refused::NotAMember)?.only = only.clone();
             Ok(())
         })
     }
@@ -283,40 +299,65 @@ impl Rooms {
         room: &Id,
         signer: &Secret,
         now: u64,
-        change: impl FnOnce(&mut Members) -> Result<()>,
+        change: impl Fn(&mut Members) -> Result<()>,
     ) -> Result<Envelope> {
         let envelope = self.build_members(self.known(room)?, signer, now, |_| false, change)?;
         self.tried_one(envelope, now)
     }
 
-    /// The next member list: with all joins written into it that are not `refused`, and valid for the full time again.
+    /// The next member list, signed. If it gets too large, joins wait for a later one, and then invites are forgotten
+    /// that were closed long ago: nothing that others can fill up may prevent a change.
     fn build_members(
         &self,
         room: &Room,
         signer: &Secret,
         now: u64,
         refused: impl Fn(&Join) -> bool,
-        change: impl FnOnce(&mut Members) -> Result<()>,
+        change: impl Fn(&mut Members) -> Result<()>,
     ) -> Result<Envelope> {
         self.allowed(room, signer, Right::SignMembers)?;
+        let mut result = Err(Refused::Limit);
+        for (joins, closed) in [
+            (true, MAX_CLOSED_INVITES),
+            (false, MAX_CLOSED_INVITES),
+            (false, FEW_CLOSED),
+        ] {
+            result = self
+                .list(room, now, joins, closed, &refused, &change)
+                .and_then(|list| sign(list, signer));
+            if !matches!(result, Err(Refused::Limit | Refused::TooLarge)) {
+                break;
+            }
+        }
+        result
+    }
+
+    /// The next member list, valid for the full time again, with all joins written into it that are not `refused`.
+    fn list(
+        &self,
+        room: &Room,
+        now: u64,
+        joins: bool,
+        most_closed: usize,
+        refused: &dyn Fn(&Join) -> bool,
+        change: &dyn Fn(&mut Members) -> Result<()>,
+    ) -> Result<Members> {
         let mut list = room.member_list().ok_or(Refused::MissingRules)?.clone();
         list.version = room.seen_members() + 1;
         list.rules = room.rules().ok_or(Refused::MissingRules)?.version;
         list.expires = now.saturating_add(LIST_VALIDITY);
 
-        // Nobody can join with an invite that was closed so long ago.
-        let old = |invite: &Id| {
-            room.closed_since(invite)
-                .is_some_and(|t| now >= t.saturating_add(KEEP_CLOSED))
-        };
-        list.closed_invites.retain(|i| !old(i));
+        list.closed_invites
+            .retain(|i| room.closed_until(i).is_some_and(|end| now < end));
+        let closed_before = list.closed_invites.len();
 
         let current = self.members(room);
-        let joined: Vec<Join> = room.joined().cloned().collect();
+        let joined: Vec<Join> = room.joined().filter(|_| joins).cloned().collect();
         for join in joined {
             // Somebody banned or with an address of another device is not a current member.
             let counts = current.iter().any(|m| m.id == join.id);
-            if refused(&join) || !counts || list.members.iter().any(|m| m.ip == join.ip) {
+            let unwanted = room.unwanted.contains(&join.invite);
+            if refused(&join) || unwanted || !counts || list.members.iter().any(|m| m.ip == join.ip) {
                 list.closed_invites.push(join.invite);
                 continue;
             }
@@ -324,6 +365,7 @@ impl Rooms {
                 id: join.id,
                 name: join.name,
                 ip: join.ip,
+                ip_sig: join.ip_sig,
                 only: None,
             });
         }
@@ -339,10 +381,15 @@ impl Rooms {
         let present = list.clone();
         list.members.iter_mut().for_each(|m| keep_members(m, &present));
         list.names.retain(|_, entry| present.get(&entry.id).is_some());
-        if list.closed_invites.len() > MAX_CLOSED_INVITES {
-            return Err(Refused::Limit);
+        // Those who were removed first need a new invite to come back, like anybody.
+        let too_many = list.removed.len().saturating_sub(MAX_REMOVED);
+        list.removed.drain(..too_many);
+        let too_many = list.closed_invites.len().saturating_sub(most_closed);
+        if too_many > 0 {
+            list.closed_invites[..closed_before].sort_by_key(|invite| room.closed_until(invite));
+            list.closed_invites.drain(..too_many.min(closed_before));
         }
-        sign(list, signer)
+        Ok(list)
     }
 
     fn tried(&self, envelopes: Vec<Envelope>, now: u64) -> Result<Vec<Envelope>> {

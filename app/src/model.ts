@@ -100,6 +100,11 @@ export type Request =
   | { do: 'set_only'; room: string; device: string; only: string[] | null }
   | { do: 'set_name_entry'; room: string; name: string; device: string | null }
   | { do: 'relay_host'; on: boolean; url: string }
+  | AdminChange
+
+
+/** What the Alan key signs. The service takes it only from a program with admin rights. */
+export type AdminChange =
   | { do: 'admin_creators'; device: string; allowed: boolean }
   | { do: 'admin_ban'; device: string; banned: boolean }
   | { do: 'admin_names'; name: string; device: string | null; room: string | null }

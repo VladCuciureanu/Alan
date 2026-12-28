@@ -11,13 +11,13 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
 /// A stand-in for the service, or one that was started by hand, for development. It may belong to anybody.
 #[cfg(debug_assertions)]
-fn stand_in() -> Option<String> {
+pub fn stand_in() -> Option<String> {
     std::env::var("ALAN_PIPE").ok()
 }
 
 /// A release build does not even contain the name of the variable.
 #[cfg(not(debug_assertions))]
-fn stand_in() -> Option<String> {
+pub fn stand_in() -> Option<String> {
     None
 }
 

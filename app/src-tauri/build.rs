@@ -1,5 +1,5 @@
 /// Everything the window may ask the program to do. `capabilities/main.json` allows it to our own page only.
-const COMMANDS: &[&str] = &["connect", "request", "open_name"];
+const COMMANDS: &[&str] = &["connect", "request", "admin_change", "open_name"];
 
 fn main() {
     let manifest = tauri_build::AppManifest::new().commands(COMMANDS);

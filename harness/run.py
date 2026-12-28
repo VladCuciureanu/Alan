@@ -14,6 +14,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 RUN = HERE / "run"
 PORT = 8792
 CONTROL = f"http://host.docker.internal:{PORT}"
+ADDRESS_KEY = "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd"  # public half of worker.mjs's
 BROADCAST = "10.213.255.255"
 fails, worker, alan = [], None, ""
 
@@ -76,7 +77,8 @@ def clean():
     for net in docker("network", "ls", "-q", "--filter", "name=^alan-net-").split(): docker("network", "rm", net, ok=False)
 
 
-def alan_once(n, *args): return docker("run", "--rm", "--name", f"alan-net-{n}-once", "-v", f"{folder(n)}:/state", "alan-net-node", *args)
+def alan_once(n, *args): return docker("run", "--rm", "--name", f"alan-net-{n}-once", "-v", f"{folder(n)}:/state", "-e", f"ALAN_ADDRESS_KEY={ADDRESS_KEY}",
+                                      "alan-net-node", *args)
 
 
 BOX = ["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", "--sysctl", "net.ipv4.ip_forward=0"]
@@ -84,7 +86,7 @@ BOX = ["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", "--sysctl", "net.ip
 
 def node(n, *args, entry="alan", extra=()):
     docker("rm", "-f", f"alan-net-{n}-tools", f"alan-net-{n}", ok=False)
-    docker("run", "-d", "--name", f"alan-net-{n}", "--network", "alan-net-lan", *BOX, "-v", f"{folder(n)}:/state", *extra,
+    docker("run", "-d", "--name", f"alan-net-{n}", "--network", "alan-net-lan", *BOX, "-v", f"{folder(n)}:/state", "-e", f"ALAN_ADDRESS_KEY={ADDRESS_KEY}", *extra,
            "--entrypoint", entry, "alan-net-node", *args)
     docker("run", "-d", "--name", f"alan-net-{n}-tools", "--network", f"container:alan-net-{n}", "--cap-add", "NET_RAW",
            "-v", f"{HERE / 'tools'}:/tools:ro", "-v", f"{RUN / 'caps'}:/caps", "alan-net-tools")

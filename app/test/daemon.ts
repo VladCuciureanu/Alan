@@ -13,6 +13,8 @@ import { data, freePort, look, run, stop, target, tidy, wait } from './program.t
 
 const alan = `${target}/debug/alan.exe`
 const pictures = process.argv[2]
+// The public half of the address key that startWorker uses: 32 times the byte 0x31, as in harness/worker.mjs
+process.env.ALAN_ADDRESS_KEY = '48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd'
 const running: ChildProcess[] = []
 const control = `http://127.0.0.1:${await freePort()}`
 
@@ -32,7 +34,7 @@ async function startWorker(key: string, admin: string) {
   for (const part of ['src', 'wrangler.jsonc', 'tsconfig.json']) cpSync(join(from, part), join(to, part), { recursive: true })
   const { port } = new URL(control)
   const settings = ['--ip', '127.0.0.1', '--port', port, '--persist-to', join(data, 'store'), '--show-interactive-dev-session=false']
-  const values = ['--var', `ALAN_KEY:${key}`, '--var', `ADMIN_IDS:${admin}`]
+  const values = ['--var', `ALAN_KEY:${key}`, '--var', `ADMIN_IDS:${admin}`, '--var', `ADDRESS_KEY:${'31'.repeat(32)}`]
   const child = spawn(process.execPath, [join(from, 'node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', ...settings, ...values], {
     cwd: to,
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
@@ -48,7 +50,8 @@ async function startWorker(key: string, admin: string) {
 }
 
 async function startDaemon(who: string, key: string) {
-  const child = spawn(alan, ['daemon', '--state', join(data, who), '--control', control, '--alan', key, '--socket', pipeOf(who)])
+  const keys = ['--alan', key, '--all-are-admins']
+  const child = spawn(alan, ['daemon', '--state', join(data, who), '--control', control, ...keys, '--socket', pipeOf(who)])
   running.push(child)
   child.stderr.on('data', (text) => process.stderr.write(`  ${who}: ${text}`))
   await says(child, /listening at/)

@@ -4,7 +4,7 @@
 //! allows is an `Err` with the reason.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hash::Hash,
     net::Ipv4Addr,
     time::{Duration, Instant},
@@ -35,7 +35,7 @@ const UDP_ANSWERS: Duration = Duration::from_secs(120);
 const TCP_ANSWERS: Duration = Duration::from_secs(3600);
 const TCP_CLOSING: Duration = Duration::from_secs(120);
 const FRAGMENTS: Duration = Duration::from_secs(30);
-/// For so long after a port was closed, what its program still sends opens no way back.
+/// After a port was closed, its program must have been silent for so long before what it sends opens a way again.
 const AFTER_CLOSING: Duration = Duration::from_secs(120);
 /// Longer than any deadline that matters, and short enough to add to any `Instant`.
 const FAR: Duration = Duration::from_secs(366 * 86_400);
@@ -47,6 +47,7 @@ const MAX_FRAGMENTED_PER_PEER: usize = 64;
 const MAX_HELD_PER_PEER: usize = 32;
 const HOLD: Duration = Duration::from_secs(1);
 pub const MAX_HOSTED: usize = 256;
+const MAX_CLOSED: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drop {
@@ -187,24 +188,32 @@ pub struct Filter {
 /// The hosted ports.
 #[derive(Default)]
 struct Ports {
-    /// With the time at which each closes.
-    open: HashMap<(Port, Id), Instant>,
-    closed: Table<(Port, Id), ()>,
+    /// For which rooms, and when each ends.
+    open: HashMap<Port, HashMap<Id, Instant>>,
+    /// Those of servers that may be running still.
+    closed: Table<Port, ()>,
 }
 
 impl Ports {
     fn are_open_to(&self, peer: &Peer, port: Port, now: Instant) -> bool {
-        let open = |room: &Id| self.open.get(&(port, *room)).is_some_and(|until| now < *until);
+        let Some(rooms) = self.open.get(&port) else {
+            return false;
+        };
+        let open = |room: &Id| rooms.get(room).is_some_and(|until| now < *until);
         peer.rooms.iter().any(|(room, until)| now < *until && open(room))
     }
 
-    /// Whether traffic from this port of ours is that of a server, now or a moment ago.
-    fn serve(&self, peer: &Peer, port: Port, now: Instant) -> bool {
-        peer.rooms.keys().any(|room| {
-            let key = (port, *room);
-            let open = self.open.get(&key);
-            open.is_some_and(|until| now < *until + AFTER_CLOSING) || self.closed.get(&key, now).is_some()
-        })
+    /// Whether this port of ours is a server's, for any room, now or since a moment ago. Then only `are_open_to`
+    /// decides who reaches it: the server's own packets must not open a way for somebody of another room, or for
+    /// somebody who was removed.
+    fn is_of_server(&self, port: Port, now: Instant) -> bool {
+        self.open.contains_key(&port) || self.closed.get(&port, now).is_some()
+    }
+
+    fn note_sent(&mut self, port: Port, now: Instant) {
+        if self.closed.get(&port, now).is_some() {
+            self.closed.insert(port, (), now + AFTER_CLOSING, now, MAX_CLOSED);
+        }
     }
 }
 
@@ -249,14 +258,14 @@ impl Filter {
             }
         }
         let until = |h: &Hosted| now.at(h.expires.unwrap_or(u64::MAX));
-        let new: HashMap<_, _> = hosted.iter().map(|h| ((h.port, h.room), until(h))).collect();
-        let kept: HashSet<_> = new.keys().copied().collect();
-        for (key, until) in std::mem::replace(&mut self.ports.open, new) {
-            if !kept.contains(&key) {
-                let until = until.min(now.instant) + AFTER_CLOSING;
-                self.ports
-                    .closed
-                    .insert(key, (), until, now.instant, 2 * MAX_HOSTED);
+        let mut new: HashMap<Port, HashMap<Id, Instant>> = HashMap::new();
+        for h in hosted {
+            new.entry(h.port).or_default().insert(h.room, until(h));
+        }
+        for port in std::mem::replace(&mut self.ports.open, new).into_keys() {
+            if !self.ports.open.contains_key(&port) {
+                let until = now.instant + AFTER_CLOSING;
+                self.ports.closed.insert(port, (), until, now.instant, MAX_CLOSED);
             }
         }
         Ok(())
@@ -283,6 +292,11 @@ impl Filter {
         if p.source != my_ip {
             return Err(Drop::WrongSource);
         }
+        if p.offset == 0
+            && let Some(port) = p.transport().ok().and_then(Transport::our_port)
+        {
+            self.ports.note_sent(port, now);
+        }
         if p.destination == NAME_SERVER {
             let whole = p.offset == 0 && !p.more_fragments;
             return match p.transport()? {
@@ -306,13 +320,9 @@ impl Filter {
             return Ok(Target::Peer(id));
         }
         let transport = p.transport()?;
-        // What we host needs no entry for the answers. Without this, a peer could fill our table with connection
-        // attempts that our system answers.
-        let server = match transport {
-            Transport::Tcp { from, .. } => self.ports.serve(peer, Port::Tcp(from), now),
-            Transport::Udp { from, .. } => self.ports.serve(peer, Port::Udp(from), now),
-            _ => false,
-        };
+        let server = transport
+            .our_port()
+            .is_some_and(|port| self.ports.is_of_server(port, now));
         let flows = &mut peer.flows;
         match transport {
             Transport::Udp { from, .. } if self.tunnel_ports.contains(&from) => {
@@ -380,7 +390,7 @@ impl Filter {
             return Err(Drop::NoisyBroadcast);
         } else if NEVER_OPEN.contains(&to) {
             return Err(Drop::NeverOpen);
-        } else {
+        } else if !self.ports.is_of_server(Port::Udp(from), now) {
             let until = now + BROADCAST_ANSWERS;
             self.broadcasts
                 .insert((from, to, room), (), until, now, MAX_BROADCASTS);
@@ -423,7 +433,9 @@ impl Filter {
         let transport = p.transport()?;
         let to_us = !broadcast && !multicast;
         let is_open = |port: Port| self.ports.are_open_to(peer, port, now);
-        let answers = |flow: Flow| to_us && peer.flows.get(&flow, now).is_some();
+        let answers = |port: Port, flow: Flow| {
+            to_us && !self.ports.is_of_server(port, now) && peer.flows.get(&flow, now).is_some()
+        };
         let allowed = match transport {
             Transport::Tcp { to, .. } | Transport::Udp { to, .. } if NEVER_OPEN.contains(&to) => {
                 return Err(Drop::NeverOpen);
@@ -441,7 +453,7 @@ impl Filter {
                     theirs: from,
                 };
                 // A lone SYN starts something new, so it is never an answer.
-                is_open(Port::Tcp(to)) || ((!tcp.syn || tcp.ack) && answers(flow))
+                is_open(Port::Tcp(to)) || ((!tcp.syn || tcp.ack) && answers(Port::Tcp(to), flow))
             }
             Transport::Udp { to, .. } if broadcast => {
                 let announced = finds_games && ANNOUNCEMENTS.iter().any(|(port, _)| *port == to);
@@ -453,12 +465,14 @@ impl Filter {
                     theirs: from,
                 };
                 let mut rooms = peer.rooms.iter().filter(|(_, until)| now < **until);
+                let mut answers_broadcast =
+                    || rooms.any(|(room, _)| self.broadcasts.get(&(to, from, *room), now).is_some());
                 is_open(Port::Udp(to))
-                    || answers(flow)
-                    || rooms.any(|(room, _)| self.broadcasts.get(&(to, from, *room), now).is_some())
+                    || answers(Port::Udp(to), flow)
+                    || (!self.ports.is_of_server(Port::Udp(to), now) && answers_broadcast())
             }
             Transport::PingRequest { .. } => is_open(Port::Ping),
-            Transport::PingReply { id } => answers(Flow::Ping { ours: id }),
+            Transport::PingReply { id } => peer.flows.get(&Flow::Ping { ours: id }, now).is_some(),
         };
         if !allowed {
             return Err(Drop::ClosedPort);
@@ -514,6 +528,17 @@ enum Transport {
     Udp { from: u16, to: u16 },
     PingRequest { id: u16 },
     PingReply { id: u16 },
+}
+
+impl Transport {
+    /// Of a packet that we send.
+    fn our_port(self) -> Option<Port> {
+        match self {
+            Transport::Tcp { from, .. } => Some(Port::Tcp(from)),
+            Transport::Udp { from, .. } => Some(Port::Udp(from)),
+            _ => None,
+        }
+    }
 }
 
 struct Packet<'a> {

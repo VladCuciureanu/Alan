@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    book::Hosting,
+    book::{From, Hosting},
     control::ControlError,
     daemon::{Daemon, Failure},
     node::is_label,
@@ -121,6 +121,22 @@ pub enum Request {
     Stats {},
 }
 
+/// Who asks.
+#[derive(Debug, Clone, Copy)]
+pub struct Client {
+    /// Owns the network if it switches on.
+    pub connection: Option<u64>,
+    /// Has admin rights on this system. Without them the Alan key signs nothing: any program of the owner's account can
+    /// open the pipe.
+    pub admin: bool,
+}
+
+/// This program itself.
+pub const OURSELVES: Client = Client {
+    connection: None,
+    admin: true,
+};
+
 type Answer<T = Value> = Result<T, Failure>;
 
 fn bad(message: &str) -> Failure {
@@ -131,11 +147,22 @@ impl Request {
     pub fn parse(request: Value) -> Answer<Self> {
         serde_json::from_value(request).map_err(|e| bad(&e.to_string()))
     }
+
+    /// Whether the Alan key signs something for it.
+    fn needs_admin(&self) -> bool {
+        matches!(
+            self,
+            Request::AdminCreators { .. } | Request::AdminBan { .. } | Request::AdminNames { .. }
+        )
+    }
 }
 
 impl Daemon {
-    /// Answers with the fields that belong next to `ok`. `connection` owns the network if it switches on.
-    pub async fn handle(&self, request: Request, connection: Option<u64>) -> Answer {
+    /// Answers with the fields that belong next to `ok`.
+    pub async fn handle(&self, request: Request, client: Client) -> Answer {
+        if request.needs_admin() && !client.admin {
+            return Err(Failure::new("needs_admin", "this needs admin rights"));
+        }
         match request {
             Request::Hello { protocol } => {
                 if protocol != PROTOCOL {
@@ -155,7 +182,7 @@ impl Daemon {
                 self.off();
                 return Ok(json!({}));
             }
-            Request::On {} => return self.on(connection).await.map(|()| json!({})),
+            Request::On {} => return self.on(client.connection).await.map(|()| json!({})),
             _ => {}
         }
         let keeper = self.keeper()?;
@@ -295,21 +322,23 @@ impl Daemon {
         let book = &keeper.book;
         let code = InviteCode::parse(code)?;
         // Also a device that has an address: the service forgets those that were in no room for long.
-        let ip = keeper.note(keeper.control.register(Some(&code)).await);
-        let ip = match (ip, book.ip()) {
+        let address = keeper.note(keeper.control.register(Some(&code)).await);
+        match (address, book.address()) {
             // The code may be used up by this very device, or the room be deleted: joining says it better.
-            (Err(ControlError::Refused { .. }), Some(ip)) => ip,
-            (ip, _) => ip?,
-        };
-        book.registered(ip)?;
-        let join = code.join(book.device(), &book.settings().name, book.ip().unwrap_or(ip))?;
+            (Err(ControlError::Refused { .. }), Some(_)) => {}
+            (address, _) => book.registered(address?)?,
+        }
+        let address = book
+            .address()
+            .ok_or(Failure::new("control_down", "no address yet"))?;
+        let join = code.join(book.device(), &book.settings().name, &address)?;
         let view = keeper.note(keeper.control.join(&join).await)?;
         let room = code.room;
         book.update(|rooms| {
             rooms.add_room(room)?;
             for document in view.documents() {
                 let base = matches!(document.kind.as_str(), "room" | "rules" | "members");
-                match rooms.accept(&document, unix_now()) {
+                match rooms.accept_confirmed(&document, unix_now()) {
                     // Of the invites and joins of others, some may not count any more.
                     Err(e) if base && e != Refused::Older => return Err(e),
                     _ => {}
@@ -371,7 +400,7 @@ impl Daemon {
         for _ in 0..5 {
             let stored = keeper.note(keeper.control.registry().await)?;
             if let Some(stored) = &stored {
-                keeper.book.take(stored, None, "the control service");
+                keeper.book.take(stored, None, From::ControlService);
             }
             let known = keeper.book.snapshot();
             let known = known
@@ -390,7 +419,7 @@ impl Daemon {
             result = keeper.note(keeper.control.put_registry(&signed).await);
             match &result {
                 Ok(()) => {
-                    keeper.book.accept(&signed)?;
+                    keeper.book.accept(&signed, From::ControlService)?;
                     return Ok(());
                 }
                 Err(ControlError::Conflict(_)) => tokio::time::sleep(random_ms(50, 500)).await,

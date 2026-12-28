@@ -1188,3 +1188,7 @@ dialog > div {
     border: 2px solid CanvasText;
   }
 }
+
+.help.lead {
+  margin-bottom: 1.5rem;
+}

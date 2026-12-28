@@ -5,16 +5,23 @@ export const LIMITS = {
 	failedDevicesPerAddressHour: 15,
 	/** Devices that one invite registers, whether they join in the end or not. */
 	devicesPerInvite: 3,
-	/** New devices per day, over all addresses. Refused attempts do not count. */
+	/**
+	 * New devices per day: all together, by the invites of one device or key, into one room, and into all rooms that one
+	 * device has made. Refused attempts do not count, and nothing is given back when an invite or a room is deleted.
+	 */
 	devicesPerDay: 200,
-	devices: 5_000,
+	devicesPerInviterDay: 20,
+	devicesPerRoomDay: 40,
+	devicesPerCreatorDay: 60,
+	/** Ever. An address is never given to a second device, because the first one keeps the signature for it. */
+	devices: 20_000,
 	/** Requests of one device within the time in which its nonces are remembered. */
 	perDevice: 90,
-	/** A device that never was in a room gives its address back after this. */
-	idleDeviceDays: 30,
 
 	rooms: 500,
 	roomsPerCreator: 20,
+	/** Also counts rooms that were deleted, of which the id is kept. */
+	roomsPerCreatorDay: 20,
 	roomsPerDevice: 64,
 	/** Open or used but not yet settled, per room; and those of one member who is no admin. As in crates/core. */
 	invites: 200,
@@ -23,7 +30,7 @@ export const LIMITS = {
 	sockets: 1000,
 	socketsPerDevice: 2,
 	socketMessage: 8 * 1024,
-	socketMessagesPerMinute: 30,
+	socketMessagesPerMinute: 10,
 	/** A socket that once sent "ping" and then nothing for this long is closed. */
 	silentSeconds: 180,
 	sweepSeconds: 300,

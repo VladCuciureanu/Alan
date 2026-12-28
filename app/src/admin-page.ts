@@ -1,8 +1,9 @@
-import { act, app, asFailure, ask, go, render, Task } from './app.ts'
+import { act, app, asFailure, ask, go, render, Task, toast } from './app.ts'
+import { backend } from './backend.ts'
 import { clean, h, name } from './dom.ts'
 import { confirmDialog } from './dialogs.ts'
 import { toSlug } from './games.ts'
-import type { Overview, Request } from './model.ts'
+import type { AdminChange, Overview } from './model.ts'
 import { button, field, form, pageHead, problems, select, submit, toggle } from './parts.ts'
 import { ago, explain, t } from './text/index.ts'
 
@@ -10,6 +11,8 @@ const EVERY = 10_000
 let overview: Overview | null = null
 let error: string | null = null
 let filter = ''
+/** Windows, or the program with admin rights, asks the user something. */
+let asking = false
 let watching: ReturnType<typeof setInterval> | undefined
 const short = { name: '', target: '', round: 0, task: new Task() }
 
@@ -34,8 +37,30 @@ function watch() {
   }, EVERY)
 }
 
-const change = async (request: Request) => {
-  await act(request, t('saved'))
+async function change(request: AdminChange) {
+  if (asking) {
+    render()
+    return false
+  }
+  asking = true
+  render()
+  let worked = false
+  try {
+    await backend.adminChange(request)
+    worked = true
+    toast(t('saved'))
+  } catch (reason) {
+    const { code } = asFailure(reason)
+    if (code === 'not_changed') toast(t('notChanged'))
+    else toast(explain(code), true)
+  }
+  asking = false
+  await load()
+  return worked
+}
+
+async function deleteRoom(room: string) {
+  await act({ do: 'delete_room', room }, t('saved'))
   await load()
 }
 
@@ -45,6 +70,7 @@ export function adminPage() {
     'div',
     { 'data-key': 'admin' },
     pageHead(t('administration'), () => go({ at: 'rooms' })),
+    h('p', { class: 'help lead', role: 'status' }, t(asking ? 'adminAsking' : 'adminHelp')),
     error && h('p', { class: 'error', role: 'alert' }, error),
     !overview && !error && h('p', { class: 'hint' }, t('loading')),
     overview && [roomsPart(overview), devicesPart(overview), namesPart(overview)],
@@ -83,7 +109,7 @@ function roomsPart(overview: Overview) {
                 {},
                 button(
                   t('deleteShort'),
-                  () => confirmDialog(t('deleteTitle', { room: title }), t('deleteText'), t('deleteRoom'), () => change({ do: 'delete_room', room: room.id }), title),
+                  () => confirmDialog(t('deleteTitle', { room: title }), t('deleteText'), t('deleteRoom'), () => deleteRoom(room.id), title),
                   { class: 'danger quiet', 'aria-label': t('deleteRoomName', { room: title }) },
                 ),
               ),
@@ -169,9 +195,7 @@ function namesPart(overview: Overview) {
     const [device, room] = short.target.split(' ')
     if (!entry || !device || !room) return task.fail(t('roomNameBad'))
     void task.run(async () => {
-      await ask({ do: 'admin_names', name: entry, device, room })
-      Object.assign(short, { name: '', round: short.round + 1 })
-      await load()
+      if (await change({ do: 'admin_names', name: entry, device, room })) Object.assign(short, { name: '', round: short.round + 1 })
     })
   }
   return h(

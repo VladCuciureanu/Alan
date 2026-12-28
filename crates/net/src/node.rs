@@ -30,15 +30,15 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::mpsc,
     task::JoinSet,
     time::{sleep, timeout},
 };
 use tracing::{debug, info};
 
 use crate::{
-    book::{Book, Hosting},
-    limits::{Handshakes, Slot, Source},
+    book::{Book, From, Hosting},
+    limits::{Handshakes, Places, Slot, Source},
     names::NameServer,
     util::{endpoint_id, endpoint_key, id_of, lock},
 };
@@ -59,7 +59,10 @@ const DATAGRAM_BUFFER: usize = 512 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 const VISIT: Duration = Duration::from_secs(5);
-const MAX_VISITORS: usize = 8;
+/// Enough for an honest visitor to show its join, also through a relay. After that its place may go to the next one.
+const SURE_VISIT: Duration = Duration::from_secs(2);
+const MAX_VISITORS: usize = 24;
+const VISITORS_PER_SOURCE: usize = 6;
 /// What a visitor, and in each `PERIOD` a member, may send as documents.
 const VISITORS_BUDGET: (usize, usize) = (64, 600 * 1024);
 const MEMBERS_BUDGET: (usize, usize) = (2000, 4 * 1024 * 1024);
@@ -86,6 +89,13 @@ enum Frame {
     Doc(Envelope),
     /// What the sender hosts in these rooms. Only for display.
     Hosted(Vec<Hosting>),
+}
+
+fn hello(rooms: &[Id]) -> Frame {
+    Frame::Hello {
+        protocol: PROTOCOL,
+        rooms: rooms.to_vec(),
+    }
 }
 
 struct Link {
@@ -122,7 +132,7 @@ struct Shared {
     ip: Ipv4Addr,
     endpoint: Endpoint,
     links: Mutex<HashMap<Id, Arc<Link>>>,
-    visitors: Arc<Semaphore>,
+    visitors: Arc<Places>,
     dropped: Mutex<BTreeMap<&'static str, u64>>,
     last_refusal: Mutex<Option<Instant>>,
     to_system: mpsc::Sender<Vec<u8>>,
@@ -156,7 +166,7 @@ impl Node {
             ip,
             endpoint,
             links: Mutex::default(),
-            visitors: Arc::new(Semaphore::new(MAX_VISITORS)),
+            visitors: Places::new(MAX_VISITORS, VISITORS_PER_SOURCE, SURE_VISIT),
             dropped: Mutex::default(),
             last_refusal: Mutex::default(),
             to_system,
@@ -230,7 +240,7 @@ impl Node {
             }
             let source = Source::of(&incoming.remote_addr());
             let slot = source.and_then(|s| handshakes.start(s, Instant::now()));
-            let Some(slot) = slot else {
+            let Some((slot, place)) = slot else {
                 incoming.ignore();
                 self.drop_packet(Drop::RefusedConnection);
                 continue;
@@ -238,7 +248,12 @@ impl Node {
             let node = self.clone();
             tokio::spawn(async move {
                 let handshake = async { incoming.accept().ok()?.await.ok() };
-                if let Ok(Some(connection)) = timeout(HANDSHAKE, handshake).await {
+                let connection = tokio::select! {
+                    connection = timeout(HANDSHAKE, handshake) => connection.ok().flatten(),
+                    () = place.lost() => None,
+                };
+                drop(place);
+                if let Some(connection) = connection {
                     node.attend(connection, false, Some(slot)).await;
                 }
             });
@@ -262,10 +277,14 @@ impl Node {
         });
         let mut visit = None;
         if !self.0.book.permits(&id) {
-            let Ok(place) = self.0.visitors.clone().try_acquire_owned() else {
+            let place = slot.and_then(|slot| {
+                let place = self.0.visitors.enter(slot.source, Instant::now())?;
+                Some((slot, place))
+            });
+            if place.is_none() {
                 return self.refuse(&link.connection);
-            };
-            visit = Some((place, slot));
+            }
+            visit = place;
         } else {
             // Not held while connected: many friends may share one address.
             if let Some(slot) = slot {
@@ -290,7 +309,29 @@ impl Node {
                 node.receive(&of_packets, &packet);
             }
         });
-        if let Err(e) = self.keep_up(&link, visit).await {
+        let served = async {
+            let mut stream = None;
+            if let Some((slot, place)) = visit {
+                let permitted = tokio::select! {
+                    result = timeout(VISIT, self.visit(&link)) => result.ok().and_then(Result::ok),
+                    () = place.lost() => None,
+                };
+                drop(place);
+                if permitted.is_none() {
+                    if link.connection.close_reason().is_none() {
+                        self.refuse(&link.connection);
+                    }
+                    return Ok(());
+                }
+                stream = permitted;
+                if !self.adopt(&link) {
+                    return Ok(());
+                }
+                slot.of_member();
+            }
+            self.keep_up(&link, stream).await
+        };
+        if let Err(e) = served.await {
             debug!("documents for {id:?}: {e:#}");
         }
         link.ready.store(false, Relaxed);
@@ -342,37 +383,42 @@ impl Node {
         link.ready.store(both && link.adopted.load(Relaxed), Relaxed);
     }
 
-    /// Sends our side of the stream, now and after each change. Ends when a visitor's time is over.
-    async fn keep_up(
-        &self,
-        link: &Arc<Link>,
-        mut visit: Option<(OwnedSemaphorePermit, Option<Slot>)>,
-    ) -> Result<()> {
+    /// Greets a visitor, and waits until its documents permit it. The caller sets the time for all of it, because a
+    /// visitor need not let us open a stream, or take anything from it.
+    async fn visit(&self, link: &Link) -> Result<SendStream> {
+        let mut changed = self.0.book.subscribe();
+        let mut stream = link.connection.open_uni().await?;
+        write(&mut stream, &hello(&[])).await?;
+        loop {
+            changed.borrow_and_update();
+            if self.0.book.permits(&link.id) {
+                return Ok(stream);
+            }
+            tokio::select! {
+                result = changed.changed() => result?,
+                _ = link.connection.closed() => bail!("it left"),
+            }
+        }
+    }
+
+    /// Sends our side of the stream to a member, now and after each change. `visited`: it was greeted as a visitor.
+    async fn keep_up(&self, link: &Link, visited: Option<SendStream>) -> Result<()> {
         let book = &self.0.book;
         let mut changed = book.subscribe();
-        let mut stream = link.connection.open_uni().await?;
-        let mut last_rooms = None;
+        let mut last_rooms = visited.is_some().then(Vec::new);
+        let mut stream = match visited {
+            Some(stream) => stream,
+            None => timeout(WRITE_TIMEOUT, link.connection.open_uni()).await??,
+        };
         let mut last_hosted = Vec::new();
         let mut sent = HashSet::new();
         loop {
             changed.borrow_and_update();
-            if visit.is_some() && book.permits(&link.id) {
-                if !self.adopt(link) {
-                    return Ok(());
-                }
-                if let Some((_, Some(slot))) = visit.take() {
-                    slot.of_member();
-                }
-            }
             self.update_ready(link);
 
             let rooms = book.shared_rooms(&link.id);
             if last_rooms.as_ref() != Some(&rooms) {
-                let hello = Frame::Hello {
-                    protocol: PROTOCOL,
-                    rooms: rooms.clone(),
-                };
-                write(&mut stream, &hello).await?;
+                write(&mut stream, &hello(&rooms)).await?;
                 last_rooms = Some(rooms.clone());
             }
             let documents = book.documents(&rooms);
@@ -394,19 +440,9 @@ impl Node {
                 last_hosted = hosted;
             }
 
-            let end_of_visit = async {
-                match &visit {
-                    Some(_) => sleep(VISIT.saturating_sub(link.since.elapsed())).await,
-                    None => std::future::pending().await,
-                }
-            };
             tokio::select! {
                 result = changed.changed() => result?,
                 _ = link.connection.closed() => return Ok(()),
-                () = end_of_visit => {
-                    self.refuse(&link.connection);
-                    return Ok(());
-                }
             }
         }
     }
@@ -445,7 +481,11 @@ impl Node {
                 _ if !greeted => bail!("no hello"),
                 Frame::Doc(document) => {
                     let room = room_of(&document);
-                    self.0.book.take(&document, room.as_ref(), "another device");
+                    let from = match link.adopted.load(Relaxed) {
+                        true => From::Member,
+                        false => From::Visitor,
+                    };
+                    self.0.book.take(&document, room.as_ref(), from);
                 }
                 Frame::Hosted(hosted) => {
                     let ports: usize = hosted.iter().map(|h| h.ports.len()).sum();

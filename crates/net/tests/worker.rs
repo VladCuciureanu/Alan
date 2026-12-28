@@ -7,11 +7,11 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
-use alan_core::{Id, Secret, rooms::Rooms};
+use alan_core::{Id, Secret, code::InviteCode, documents::Join, envelope::Signed, rooms::Rooms};
 use alan_net::util::{new_secret, unix_now};
-use common::{Device, World, connected, until};
+use common::{Device, World, address, connected, dial, frame, until};
 use serde_json::{Value, json};
 
 fn world() -> World {
@@ -225,5 +225,78 @@ async fn known_rooms_work_while_the_service_is_away() {
         ),
         "control_down"
     );
+    one.ask(json!({"do": "delete_room", "room": home})).await.unwrap();
+}
+
+/// Somebody with an invite shows a join only to the owner, not to the service, which refuses every list with it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_join_past_the_service_stops_no_change() {
+    let world = world();
+    let one = creator(&world, 14).await;
+    let home = room(&one, "home").await;
+    let two = friend(&world, &invite(&one, &home).await, "Two").await;
+    let bad = invite(&one, &home).await;
+    one.on().await;
+    until(15, "two is listed", || listed(&one, &home) == 2).await;
+
+    let other = new_secret();
+    let place = address(&other.id(), Ipv4Addr::new(10, 213, 9, 9));
+    let join = InviteCode::parse(&bad)
+        .unwrap()
+        .join(&other, "x", &place)
+        .unwrap();
+    let (_endpoint, connection) = dial(&world, &other, &one).await;
+    let mut stream = connection.open_uni().await.unwrap();
+    for part in [
+        json!({"hello": {"protocol": 1, "rooms": [home]}}),
+        json!({"doc": join}),
+    ] {
+        stream.write_all(&frame(&part)).await.unwrap();
+    }
+    until(5, "the owner has the join", || one.book().permits(&other.id())).await;
+
+    let remove = |id: Id| json!({"do": "remove_member", "room": home, "device": id});
+    one.ask(json!({"do": "rules", "room": home, "invite": "owner"}))
+        .await
+        .unwrap();
+    assert!(!one.book().permits(&other.id()), "the change left it out");
+    one.ask(remove(two.id)).await.unwrap();
+    assert_eq!(listed(&one, &home), 1);
+    assert!(!one.book().permits(&two.id));
+    one.ask(json!({"do": "delete_room", "room": home})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn strangers_do_not_use_up_the_requests() {
+    let world = world();
+    let one = creator(&world, 15).await;
+    let home = room(&one, "home").await;
+    let two = friend(&world, &invite(&one, &home).await, "Two").await;
+    one.on().await;
+    until(15, "two is listed", || listed(&one, &home) == 2).await;
+    let end = tokio::time::Instant::now() + Duration::from_secs(60);
+    while tokio::time::Instant::now() < end {
+        let (_endpoint, connection) = dial(&world, &new_secret(), &one).await;
+        let Ok(mut stream) = connection.open_uni().await else {
+            continue;
+        };
+        let hello = json!({"hello": {"protocol": 1, "rooms": [home]}});
+        let _ = stream.write_all(&frame(&hello)).await;
+        while connection.close_reason().is_none() {
+            let (invite, device) = (new_secret(), new_secret());
+            let place = address(&device.id(), Ipv4Addr::new(10, 213, 5, 5));
+            let join = Signed::new(Join::new(home, invite.id(), &device, "x", &place), &invite);
+            let _ = stream
+                .write_all(&frame(&json!({"doc": join.unwrap().into_envelope()})))
+                .await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        assert!(one.state()["problem"].is_null(), "{}", one.state()["problem"]);
+    }
+    one.ask(json!({"do": "remove_member", "room": home, "device": two.id}))
+        .await
+        .unwrap();
     one.ask(json!({"do": "delete_room", "room": home})).await.unwrap();
 }

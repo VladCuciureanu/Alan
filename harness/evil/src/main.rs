@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alan_core::{Id, envelope::Envelope, rooms::Rooms};
+use alan_core::{Id, RootKeys, envelope::Envelope, rooms::Rooms};
 use alan_net::{
     adapter,
     store::{KeyFiles, KeyStore},
@@ -74,9 +74,11 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let folder = PathBuf::from(&args[1]);
     let saved = std::fs::read(folder.join("rooms.json"))?;
-    let alan: Id = serde_json::from_slice::<Value>(&saved)?["alan"].as_str().context("alan")?.parse()?;
+    let keys = &serde_json::from_slice::<Value>(&saved)?["keys"];
+    let key = |name: &str| -> Result<Id> { Ok(keys[name].as_str().context("keys")?.parse()?) };
+    let keys = RootKeys { alan: key("alan")?, address: key("address")? };
     let member = KeyFiles(folder).read("device")?.context("no key")?;
-    let rooms = Rooms::restore(&saved, alan, member.id())?;
+    let rooms = Rooms::restore(&saved, keys, member.id())?;
     let (key, ip): (_, Ipv4Addr) = match args.get(3) {
         Some(folder) => (KeyFiles(folder.into()).read("device")?.context("no key")?, args[4].parse()?),
         None => (member, rooms.ip()),

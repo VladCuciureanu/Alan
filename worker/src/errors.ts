@@ -31,19 +31,25 @@ export interface Reply {
 	body: string | null;
 }
 
+interface Detail {
+	status?: number;
+	/** For `conflict`: the envelope that is stored now. */
+	current?: unknown;
+	/** For a refused member list: the entries that are the reason. */
+	ids?: string[];
+}
+
 export class ApiError extends Error {
 	constructor(
 		readonly code: Code,
-		/** For `conflict`: the envelope that is stored now. */
-		readonly current?: unknown,
-		readonly status: number = STATUS[code],
+		readonly detail: Detail = {},
 	) {
 		super(code);
 	}
 
 	reply(): Reply {
-		const body = { error: this.code, message: TEXT[this.code], current: this.current };
-		return { status: this.status, body: JSON.stringify(body) };
+		const { status = STATUS[this.code], ...rest } = this.detail;
+		return { status, body: JSON.stringify({ error: this.code, message: TEXT[this.code], ...rest }) };
 	}
 }
 
@@ -69,8 +75,11 @@ export const codeFor = (reason: string): Code => REASONS[reason] ?? "bad_request
 
 /** A document that crates/core would refuse as well, for the same reason. */
 export class Refused extends ApiError {
-	constructor(readonly reason: string) {
-		super(codeFor(reason));
+	constructor(
+		readonly reason: string,
+		detail?: Detail,
+	) {
+		super(codeFor(reason), detail);
 	}
 }
 

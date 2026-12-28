@@ -2,7 +2,7 @@
 Builds Alan's installer for Windows.
 
     C:\src\alan\installer\build.ps1 -Control https://... -AlanKey <64 hex digits> `
-        -Wintun "C:\Program Files\Tailscale\wintun.dll" -RootCertificate C:\alan-ca\root.crt
+        -AddressKey <64 hex digits> -Wintun "C:\Program Files\Tailscale\wintun.dll" -RootCertificate C:\alan-ca\root.crt
 
 Without -RootCertificate the installer brings no certificate. Needs Rust, Node, and `npm ci` done in app\.
 Tauri would download NSIS where it is missing; this stops before that, unless -AllowDownload is given.
@@ -10,6 +10,7 @@ Tauri would download NSIS where it is missing; this stops before that, unless -A
 param(
     [Parameter(Mandatory)] [string] $Control,
     [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{64}$')] [string] $AlanKey,
+    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{64}$')] [string] $AddressKey,
     [Parameter(Mandatory)] [string] $Wintun,
     [string] $RootCertificate,
     [string] $Out,
@@ -48,10 +49,11 @@ New-Item -ItemType Directory -Force $files, $Out | Out-Null
 Copy-Item "$PSScriptRoot\old-roots.txt" $files
 if ($RootCertificate) { Copy-Item -LiteralPath $RootCertificate "$files\root.crt" }
 
-$before = $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:CARGO_TARGET_DIR
+$before = $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:CARGO_TARGET_DIR
 try {
     $env:ALAN_CONTROL = $Control
     $env:ALAN_PUBLIC_KEY = $AlanKey
+    $env:ALAN_ADDRESS_KEY = $AddressKey
     $env:CARGO_TARGET_DIR = $target
     Push-Location $repo
     Invoke-Program 'cargo' { cargo build --release -p alan-service }
@@ -64,7 +66,11 @@ try {
             targets = @('nsis')
             publisher = 'Alan'
             resources = $resources
-            windows = @{ nsis = @{ installMode = 'perMachine'; installerHooks = "$PSScriptRoot\hooks.nsh".Replace('\', '/') } }
+            windows = @{
+                # Otherwise the installer downloads Microsoft's into the user's folder and runs it with admin rights.
+                webviewInstallMode = @{ type = 'skip' }
+                nsis = @{ installMode = 'perMachine'; installerHooks = "$PSScriptRoot\hooks.nsh".Replace('\', '/') }
+            }
         }
     }
     # Without a byte order mark, which Tauri does not accept.
@@ -74,7 +80,7 @@ try {
     Invoke-Program 'tauri' { npx --no-install tauri build --ci --bundles nsis --config "$target\tauri.json" }
 } finally {
     Pop-Location
-    $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:CARGO_TARGET_DIR = $before
+    $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:CARGO_TARGET_DIR = $before
 }
 $made = @(Get-ChildItem "$target\release\bundle\nsis\*.exe")
 if ($made.Count -ne 1) { throw 'expected one installer' }

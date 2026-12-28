@@ -2,7 +2,7 @@ import { exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { addressKey, Counter, LIMITS } from "../src/limits";
-import { call, control, Device, now, publishRegistry, sign, TestRoom } from "./helpers";
+import { call, control, Device, now, publishRegistry, registry, sign, TestRoom } from "./helpers";
 import { ADMIN, ALAN, testKey } from "./keys";
 
 const nonce = () => crypto.randomUUID().replaceAll("-", "");
@@ -18,7 +18,7 @@ describe("signed requests", () => {
 	it("gives a device the same address every time", async () => {
 		const device = await Device.create();
 		expect(device.ip).toMatch(/^10\.213\.\d+\.\d+$/);
-		expect((await device.send("POST", "/v1/device", { version: "1.2.3" })).json).toEqual({ ip: device.ip });
+		expect((await device.send("POST", "/v1/device", { version: "1.2.3" })).json).toEqual({ ip: device.ip, ip_sig: device.ip_sig });
 		expect((await device.send("POST", "/v1/device", { other: 1 })).json.error).toBe("bad_request");
 		expect((await Device.create()).ip).not.toBe(device.ip);
 	});
@@ -27,7 +27,7 @@ describe("signed requests", () => {
 		const device = await Device.create();
 		const headers = await device.headers("GET", "/v1/registry");
 		expect((await call("GET", "/v1/registry", { ...headers, [name]: "x" })).json.error).toBe("bad_request");
-		const other = await (await Device.create()).headers("GET", "/v1/registry", "", { time: now() - 1 });
+		const other = await (await Device.create()).headers("GET", "/v1/registry", "", { time: now() - 30 });
 		expect((await call("GET", "/v1/registry", { ...headers, [name]: other[name] })).json.error).toBe("bad_signature");
 	});
 
@@ -163,6 +163,13 @@ describe("registry", () => {
 			status: 409,
 			json: { error: "conflict", current: stored.json },
 		});
+	});
+
+	it("refuses versions from the future", async () => {
+		const creator = await Device.create();
+		const doc = await sign("registry", { ...registry, version: now() + 1000 }, ALAN);
+		expect((await creator.send("PUT", "/v1/registry", doc)).json.error).toBe("bad_request");
+		expect((await publishRegistry({}, creator)).status).toBe(204);
 	});
 
 	it("shuts a banned device out", async () => {

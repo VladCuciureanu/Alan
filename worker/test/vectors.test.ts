@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import { deviceMessage, fromHex, prefixed, requestMessage, sha256Hex, toHex, verify } from "../src/crypto";
+import { addressMessage, deviceMessage, fromHex, prefixed, requestMessage, sha256Hex, signerOf, toHex, verify } from "../src/crypto";
 import { address, label, MAX_ENVELOPE, open, openBytes, relay, type Type, visible } from "../src/docs";
 import { Refused } from "../src/errors";
 import { signText } from "./helpers";
-import { testKey } from "./keys";
+import { ADDRESS, testKey } from "./keys";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const passes = (check: () => unknown) => {
@@ -35,7 +35,7 @@ function claimed(text: string): Type {
 describe("the vectors of crates/core", () => {
 	it("knows every part of the file", () => {
 		expect(Object.keys(vectors).sort()).toEqual(
-			["about", "addresses", "codes", "display_name_refused_ranges", "display_names", "keys", "max_envelope_bytes", "names", "now", "refused", "registration_proofs", "relays", "request", "rights", "sequences", "valid"],
+			["about", "address_proofs", "addresses", "codes", "display_name_refused_ranges", "display_names", "keys", "max_envelope_bytes", "names", "now", "refused", "registration_proofs", "relays", "request", "rights", "sequences", "valid"],
 		);
 		expect(vectors.max_envelope_bytes).toBe(MAX_ENVELOPE);
 	});
@@ -76,6 +76,17 @@ describe("the vectors of crates/core", () => {
 
 	it.each(vectors.registration_proofs)("agrees on the proof of a new device: $name", async ({ device, invite, proof, ok }) => {
 		expect(await verify(invite, proof, deviceMessage(device))).toBe(ok);
+	});
+
+	it.each(vectors.address_proofs)("agrees on an address: $name", async ({ device, ip, ip_sig, ok }) => {
+		expect(await verify(await ADDRESS.id(), ip_sig, addressMessage(device, ip))).toBe(ok);
+	});
+
+	it("signs an address exactly as crates/core does", async () => {
+		const { device, ip, ip_sig } = vectors.address_proofs.find((p) => p.ok)!;
+		const signer = (await signerOf(ADDRESS.seed))!;
+		expect(signer.id).toBe(vectors.keys.find((k) => k.name === "address")!.id);
+		expect(await signer.sign(addressMessage(device, ip))).toBe(ip_sig);
 	});
 
 	it("agrees on signed requests", async () => {
@@ -142,7 +153,7 @@ describe("own cases", () => {
 
 	it("refuses half a surrogate pair", async () => {
 		const [r, c] = [await testKey(0x10).id(), await testKey(1).id()];
-		const join = `{"room":"${r}","invite":"${r}","id":"${c}","name":"a\\ud83c","ip":"10.213.1.1","device_sig":"${"0".repeat(128)}"}`;
+		const join = `{"room":"${r}","invite":"${r}","id":"${c}","name":"a\\ud83c","ip":"10.213.1.1","ip_sig":"${"0".repeat(128)}","device_sig":"${"0".repeat(128)}"}`;
 		expect(await reason(open("join", await signText("join", join, testKey(0x10))))).toBe("bad_payload");
 	});
 

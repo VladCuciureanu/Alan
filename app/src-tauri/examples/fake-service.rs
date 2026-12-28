@@ -6,7 +6,7 @@
 //! Then either `npm run dev` for a look in a browser (http://localhost:5174/?scenario=crowd&on), or a debug build of
 //! the app with ALAN_PIPE set to the pipe that this program names.
 //!
-//! Scenarios: friends, first-start, no-rooms, alone, nobody, crowd, admin, hostile, and every problem code.
+//! Scenarios: friends, first-start, no-rooms, alone, nobody, crowd, admin, hostile, declined, and every problem code.
 
 #[path = "../src/request.rs"]
 mod request;
@@ -37,6 +37,7 @@ type Answer = Result<Value, &'static str>;
 struct World {
     state: Value,
     admin: bool,
+    declines: bool,
     /// Who is there once the power is on: path and delay.
     here: BTreeMap<String, (&'static str, u64)>,
     problem: Option<&'static str>,
@@ -149,7 +150,8 @@ impl World {
             .collect();
         let mut world = World {
             state,
-            admin: matches!(scenario, "admin" | "friends"),
+            admin: matches!(scenario, "admin" | "friends" | "declined"),
+            declines: scenario == "declined",
             here,
             problem,
             next: None,
@@ -421,6 +423,10 @@ impl World {
             device[field] = value.into();
             Ok::<_, &'static str>(())
         };
+        // As if the user had said no to Windows, or to the program with admin rights.
+        if self.declines && !matches!(request, Request::AdminOverview {}) {
+            return Err("not_changed");
+        }
         match request {
             Request::AdminCreators { device, allowed } => set(&mut self.devices, device, "creator", allowed)?,
             Request::AdminBan { device, banned } => set(&mut self.devices, device, "banned", banned)?,

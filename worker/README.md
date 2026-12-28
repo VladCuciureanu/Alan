@@ -14,18 +14,23 @@ npm install
 npm run typecheck
 npm test          # all tests, in Cloudflare's own runtime; vectors.json comes from alan-core, see scripts/vectors.mjs
 npm run try       # starts a local instance and goes through the whole life of a room
-npm run dev       # a local instance to work with; settings can go into .dev.vars
+npm run dev       # a local instance to work with; settings and a test ADDRESS_KEY go into .dev.vars
 ```
 
 ## Settings
 
-In `wrangler.jsonc`, under `vars`. None of them is secret.
+In `wrangler.jsonc`, under `vars`. None of these is secret.
 
 | Name | Meaning |
 |---|---|
 | `ALAN_KEY` | Public half of the Alan key. While empty, nobody can create a room |
 | `ADMIN_IDS` | Ids of the devices that may see the admin overview and close any room, separated by commas |
 | `DOWNLOAD_URL` | https address of the installer, for the invite page |
+
+One is secret and never stands in a file of this repository: `ADDRESS_KEY`, 64 hex digits, the seed of the key that signs
+addresses. Its public half is built into the app. Without it the Worker answers 503 to everybody who wants to register or
+join. If it is lost or changed, all addresses have to be signed again and the app needs a new version, so keep a copy in
+a password manager.
 
 ## Deploy
 
@@ -39,22 +44,40 @@ first room there are none.
    ```jsonc
    "routes": [{ "pattern": "alan.example.com", "custom_domain": true }]
    ```
-3. Sign in and deploy:
+3. Sign in, make the address key, and deploy. The second command shows the public half, for the app.
 
    ```powershell
    Set-Location C:\src\alan\worker
    npx wrangler login
-   npx wrangler deploy
+   node scripts/address-key.mjs address-key.json
+   npx wrangler deploy --secrets-file address-key.json
    ```
-4. In the Cloudflare dashboard, open the domain and create a rate limiting rule. The free plan has one, counted per
-   internet address over 10 seconds:
-   - when the path starts with `/v1/`
-   - more than 50 requests in 10 seconds
-   - action: block, for 10 seconds
 
-Step 4 matters because a flood uses up the free 100,000 requests a day even when each one is refused: the Worker has to
-run to refuse it. The rule stops a flood from a few addresses, not one from very many. When the quota is gone, members
-with a valid list still connect; only invites and changes wait until midnight UTC.
+   Move `address-key.json` to a password manager and delete it here. Later deploys are `npx wrangler deploy`; the secret stays.
+   `npx wrangler secret put ADDRESS_KEY` asks for a new value.
+4. In the Cloudflare dashboard, open the domain and create a rate limiting rule:
+   - when `URI Path` starts with `/`, so that it covers everything, `/i` and `/v1/health` too
+   - more than 40 requests in 10 seconds from one address
+   - block, for 10 seconds
+
+### What the rule can do
+
+The free plan has [one rule](https://developers.cloudflare.com/waf/rate-limiting-rules/). It can look at the path only, not
+at the host, so it also applies to other sites on the same domain. It counts per address over 10 seconds and blocks for 10
+seconds; no other periods are offered. Each data center
+[counts for itself](https://developers.cloudflare.com/waf/rate-limiting-rules/request-rate/).
+
+An app in three rooms sends 6 requests when it starts, a gateway about 4. Even five of them starting at once behind one
+router stay below 40.
+
+The rule stops accidents and simple floods. **It does not protect the
+[100,000 requests a day](https://developers.cloudflare.com/workers/platform/limits/).** One address that stays just below
+40 in 10 seconds sends 345,600 a day, and empties the quota in about 7 hours; several addresses are faster. To make that
+impossible for one address the limit would have to be 11, which a family that starts its PCs together would reach.
+The Worker's own limits protect storage and the other quotas, but every request that reaches it counts, refused or not.
+
+When the quota is gone, members with a valid list still connect; invites, joins and changes wait until midnight UTC. If
+somebody does this on purpose, the ways out are blocking the address by hand in the dashboard, or the paid plan.
 
 ## What is stored
 
@@ -63,10 +86,12 @@ In one SQLite-backed Durable Object:
 - the registry, and of each room its documents, its open invites, the joins made with them, and how many devices each registered
 - of each device: key, address inside Alan, when it was first and last seen, version of the app, and the nonces of the
   last minutes
+- how many devices came in today by whose invites, until the next day
 - ids of deleted rooms, so that old documents cannot bring one back
 
 Not stored and not logged: internet addresses (counted in memory for the rate limits), traffic, what somebody plays. The
-Worker's logs are switched off. A device that was in no room for 30 days without a sign of life is forgotten.
+Worker's logs are switched off. A device is never forgotten: it keeps the signature for its address, so nobody else may get
+the same one. There are 64,516 addresses; the Worker stops at 20,000 devices, so that a free one is always found quickly.
 
 ## How it is built
 
@@ -90,6 +115,12 @@ before a change, and the change itself never waits, so two requests cannot act o
   wrong form is a `bad_request`. After 15 refusals an hour, an internet address gets `limit` for new devices.
 - `PUT` takes any higher version signed by the room key, and from an admin exactly the next. A list made under rules that
   are not here yet gets a 409 with the stored rules as `current`: send the rules first, then the list.
+- A list that is refused because of its entries gets a `bad_request` with `ids`: the devices that are unknown here, or
+  whose address or `ip_sig` is wrong. Without them, the same list is accepted.
+- New devices a day: 20 by the invites of one device or key, 40 into one room, 60 into all rooms that one device has made,
+  200 together. Whoever comes too late gets `limit`. Deleting an invite or a room gives nothing back.
+- A room counts for the device that made it, 20 at most. Its place as creator goes only to a member whom the registry
+  allows to create rooms and who has fewer than 20.
 - Subscribe first (`{"rooms": [...]}`), then `GET` the rooms: then no change can fall in between. A new `{"rooms"}`
   replaces the last one. Send it again after joining a room.
 - `closed` means deleted, removed or never a member. A removed device does not get the list that removes it.

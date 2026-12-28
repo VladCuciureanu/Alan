@@ -6,7 +6,7 @@ use alan_core::{Id, documents::ShortName, filter::Port, text};
 use alan_net::{
     adapter,
     book::Hosting,
-    commands::Request,
+    commands::{OURSELVES, Request},
     daemon::{Daemon, External, Options},
     firewall::NoFirewall,
     gateway::{Forward, forward, parse_port},
@@ -24,6 +24,8 @@ use tracing::{info, warn};
 
 /// The public Alan key that this program was built for.
 const BUILT_FOR: Option<&str> = option_env!("ALAN_PUBLIC_KEY");
+/// And the public half of the control service's address key.
+const ADDRESS_KEY: Option<&str> = option_env!("ALAN_ADDRESS_KEY");
 const AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
@@ -46,6 +48,10 @@ enum Command {
         /// Switches on at once and stays on without an app
         #[arg(long)]
         on: bool,
+        /// Everybody who can open the socket may use the Alan key, for tests
+        #[cfg(debug_assertions)]
+        #[arg(long)]
+        all_are_admins: bool,
     },
     /// Sends one request to a daemon, such as '{"do":"on"}', and prints the answer
     Ctl {
@@ -98,11 +104,17 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum AlanKey {
     /// Creates the key if there is none, and prints its public half
     Create {
         #[arg(long)]
         state: PathBuf,
+    },
+    /// Creates the control service's address key, and prints its public half. The file is for `wrangler secret put`
+    Address {
+        #[arg(long)]
+        file: PathBuf,
     },
     /// Signs the next registry and publishes it. Without changes, publishes the first one
     Publish {
@@ -135,6 +147,9 @@ struct Device {
     /// The public Alan key, where the program has none built in
     #[arg(long, env = "ALAN_KEY")]
     alan: Option<Id>,
+    /// The public address key, where the program has none built in
+    #[arg(long, env = "ALAN_ADDRESS_KEY")]
+    address_key: Option<Id>,
 }
 
 #[derive(Args)]
@@ -169,12 +184,13 @@ impl PortOptions {
 }
 
 fn options(device: Device, port: Option<PortOptions>, persistent: bool) -> Result<Options> {
-    let built_for = BUILT_FOR.map(|key| key.parse::<Id>()).transpose()?;
+    let built_in = |key: Option<&str>| key.map(str::parse::<Id>).transpose();
     Ok(Options {
         keys: Arc::new(KeyFiles(device.state.clone())),
         folder: device.state,
         control: device.control,
-        alan: device.alan.or(built_for),
+        alan: device.alan.or(built_in(BUILT_FOR)?),
+        address_key: device.address_key.or(built_in(ADDRESS_KEY)?),
         external: port.as_ref().map(PortOptions::external).transpose()?.flatten(),
         port: port.map_or(0, |p| p.port),
         endpoint: Box::new(|| Endpoint::builder(presets::N0)),
@@ -214,7 +230,11 @@ async fn main() -> Result<()> {
             port,
             socket,
             on,
+            #[cfg(debug_assertions)]
+            all_are_admins,
         } => {
+            #[cfg(not(debug_assertions))]
+            let all_are_admins = false;
             let daemon = Daemon::new(options(device, Some(port), on)?)?;
             daemon.start();
             let switching_on = async {
@@ -224,7 +244,7 @@ async fn main() -> Result<()> {
                 std::future::pending::<()>().await
             };
             tokio::select! {
-                result = pipe::listen(&daemon, &socket) => result?,
+                result = pipe::listen(&daemon, &socket, all_are_admins) => result?,
                 () = switching_on => {}
                 () = stop_signal() => {}
             }
@@ -263,6 +283,10 @@ async fn main() -> Result<()> {
         Command::AlanKey(AlanKey::Create { state }) => {
             let store = Store::open(&state, Arc::new(KeyFiles(state.clone())))?.store;
             println!("{}", store.create_alan_key()?.id());
+            Ok(())
+        }
+        Command::AlanKey(AlanKey::Address { file }) => {
+            println!("{}", alan_net::store::create_key_file(&file)?.id());
             Ok(())
         }
         Command::AlanKey(AlanKey::Publish {
@@ -345,7 +369,7 @@ async fn gateway(
     daemon.keeper()?;
     daemon.start();
     if let Some(name) = name {
-        daemon.handle(Request::SetName { name }, None).await?;
+        daemon.handle(Request::SetName { name }, OURSELVES).await?;
     }
     let work = async {
         join_all(daemon, codes).await?;

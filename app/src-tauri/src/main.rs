@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod admin;
 mod link;
 mod pipe;
 mod request;
@@ -66,10 +67,14 @@ async fn connect(
 
 #[tauri::command]
 async fn request(request: Request, alan: State<'_, Alan>) -> Result<Value, Failure> {
+    ask(&request, &alan).await
+}
+
+async fn ask(request: &Request, alan: &Alan) -> Result<Value, Failure> {
     let service = alan.service.lock().await.clone();
     service
         .ok_or_else(|| Failure::new("service_gone", "not connected"))?
-        .ask(&request)
+        .ask(request)
         .await
 }
 
@@ -99,7 +104,12 @@ fn main() {
             take_invite(app, &args);
         }))
         .manage(Alan::default())
-        .invoke_handler(tauri::generate_handler![connect, request, open_name])
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            request,
+            admin::admin_change,
+            open_name
+        ])
         .setup(|app| {
             take_invite(app.handle(), &std::env::args().collect::<Vec<_>>());
             let (width, height) = fitting_size(app.handle());

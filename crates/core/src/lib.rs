@@ -2,7 +2,7 @@
 //!
 //! Wall-clock times are Unix seconds. `DESIGN.md` is the contract.
 
-mod addresses;
+pub mod addresses;
 mod builders;
 pub mod code;
 pub mod dns;
@@ -17,4 +17,4 @@ pub mod text;
 
 pub use builders::{NewRoom, RulesChange};
 pub use error::{Refused, Result};
-pub use keys::{Id, Secret};
+pub use keys::{Id, RootKeys, Secret};

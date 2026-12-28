@@ -13,7 +13,7 @@ use serde::{
     de::{Error, MapAccess, Visitor},
 };
 
-use crate::{Id, Refused, Result, Secret, envelope::Payload, keys::hex, text};
+use crate::{Id, Refused, Result, Secret, addresses::Address, envelope::Payload, keys::hex, text};
 
 /// The largest integer that JavaScript represents exactly.
 pub const MAX_NUMBER: u64 = (1 << 53) - 1;
@@ -97,6 +97,7 @@ pub struct Member {
     pub id: Id,
     pub name: String,
     pub ip: Ipv4Addr,
+    pub ip_sig: String,
     /// The only members that this one talks to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<Id>>,
@@ -127,6 +128,7 @@ pub struct Join {
     pub id: Id,
     pub name: String,
     pub ip: Ipv4Addr,
+    pub ip_sig: String,
     /// By the device, over `joining_text`, so that nobody can enter another device.
     pub device_sig: String,
 }
@@ -183,6 +185,7 @@ impl Payload for Members {
         for m in &self.members {
             text::check_display_name(&m.name)?;
             check_address(m.ip)?;
+            check_form(&m.ip_sig)?;
         }
         let ids = unique(self.members.iter().map(|m| &m.id))?;
         unique(self.members.iter().map(|m| m.ip))?;
@@ -233,6 +236,7 @@ impl Payload for Join {
         signed_by(&self.invite, by)?;
         text::check_display_name(&self.name)?;
         check_address(self.ip)?;
+        check_form(&self.ip_sig)?;
         let signature = hex(&self.device_sig).ok_or(Refused::BadPayload)?;
         self.id.verify(
             &joining_text(&self.room, &self.invite, &self.id, self.ip),
@@ -243,18 +247,24 @@ impl Payload for Join {
 
 impl Join {
     /// Signs for the device. The document itself is to be signed by the invite's key.
-    pub fn new(room: Id, invite: Id, device: &Secret, name: &str, ip: Ipv4Addr) -> Self {
+    pub fn new(room: Id, invite: Id, device: &Secret, name: &str, address: &Address) -> Self {
         let id = device.id();
-        let signature = device.sign(&joining_text(&room, &invite, &id, ip));
+        let signature = device.sign(&joining_text(&room, &invite, &id, address.ip));
         Join {
             room,
             invite,
             id,
             name: name.into(),
-            ip,
+            ip: address.ip,
+            ip_sig: address.ip_sig.clone(),
             device_sig: HEXLOWER.encode(&signature),
         }
     }
+}
+
+/// Of a signature. `Rooms` checks it against the address key.
+fn check_form(ip_sig: &str) -> Result<()> {
+    hex::<64>(ip_sig).map(drop).ok_or(Refused::BadPayload)
 }
 
 fn joining_text(room: &Id, invite: &Id, device: &Id, ip: Ipv4Addr) -> Vec<u8> {

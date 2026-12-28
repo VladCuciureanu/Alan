@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Id, Refused, Result,
-    addresses::Addresses,
+    Id, Refused, Result, RootKeys,
+    addresses::{Address, Addresses, check_proof},
     documents::{Invite, Join, MAX_MEMBERS, Member, Members, NameEntry, Registry, RoomDoc, Rules, Who},
     envelope::{Document, Envelope, Signed},
     text,
@@ -23,11 +23,10 @@ const DAY: u64 = 86_400;
 pub const MAX_VALIDITY_OF_MEMBERS_INVITE: u64 = 3 * DAY;
 /// How far ahead a member list or an invite may expire.
 pub const MAX_VALIDITY: u64 = 31 * DAY;
-/// A join that no admin has written into the member list stops counting this long after its invite expired. Until
-/// then the invite must stay in `closed_invites`, once it is there.
+/// A join that no admin has written into the member list stops counting this long after its invite expired.
 const JOIN_AFTER_EXPIRY: u64 = 31 * DAY;
-/// From the moment an invite is seen closed, it can be valid for `MAX_VALIDITY`; add the time above and a day.
-pub(crate) const KEEP_CLOSED: u64 = MAX_VALIDITY + JOIN_AFTER_EXPIRY + DAY;
+/// How long an invite stays closed that this device knows only as closed: it cannot be valid for longer.
+const KEEP_CLOSED: u64 = MAX_VALIDITY + DAY;
 
 pub const MAX_ROOMS: usize = 64;
 const MAX_LEFT: usize = 1000;
@@ -39,9 +38,9 @@ const MAX_CLOSED_KEPT: usize = 4000;
 /// All rooms of this device. Serialise it to store it; reading it back checks every signature again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Rooms {
-    alan: Id,
+    keys: RootKeys,
     me: Id,
-    ip: Ipv4Addr,
+    address: Address,
     registry: Option<Signed<Registry>>,
     /// In the order in which they were joined.
     rooms: Vec<Room>,
@@ -60,8 +59,14 @@ pub struct Room {
     rules: Option<Signed<Rules>>,
     members: Option<Signed<Members>>,
     invites: BTreeMap<Id, OpenInvite>,
-    /// Invites that were closed, and when this device first saw that.
+    /// Invites that were closed, and until when that has to be remembered.
     closed: BTreeMap<Id, u64>,
+    /// A newer list by an admin, waiting for the versions before it.
+    #[serde(skip)]
+    held: Option<Signed<Members>>,
+    /// Invites whose joins are not to be written into a list. Only in the copies that `without_joins` makes.
+    #[serde(skip)]
+    pub(crate) unwanted: BTreeSet<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +120,8 @@ impl Mark {
 pub struct Change {
     /// False if the document was known already.
     pub changed: bool,
+    /// A member list that skips versions was put aside: ask the control service for the newest one.
+    pub held: bool,
     pub warnings: Vec<Warning>,
 }
 
@@ -125,8 +132,6 @@ pub enum Warning {
     AddressTaken { id: Id, ip: Ipv4Addr },
     /// An admin who may not invite added a device, and this one has not seen a join for it.
     AddedWithoutInvite { id: Id },
-    /// Versions in between were not seen, so it is not known whether their signer kept to all rules.
-    SkippedVersions { count: u64 },
 }
 
 /// Something that the rules of a room give to its owner, its admins, or all members.
@@ -177,17 +182,18 @@ impl Access {
 }
 
 impl Rooms {
-    /// `alan` is the public Alan key, `ip` this device's address.
-    pub fn new(alan: Id, me: Id, ip: Ipv4Addr) -> Self {
-        Rooms {
-            alan,
+    /// `address` is this device's own.
+    pub fn new(keys: RootKeys, me: Id, address: Address) -> Result<Self> {
+        address.check(&keys.address, &me)?;
+        Ok(Rooms {
+            keys,
             me,
-            ip,
             registry: None,
             rooms: Vec::new(),
             left: Vec::new(),
-            addresses: Addresses::new(me, ip),
-        }
+            addresses: Addresses::new(me, address.ip),
+            address,
+        })
     }
 
     pub fn save(&self) -> Vec<u8> {
@@ -196,31 +202,32 @@ impl Rooms {
 
     /// Reads what `save` wrote. If this fails, do not start with an empty state without asking: the newest seen
     /// versions would be forgotten, and removed members could come back.
-    pub fn restore(saved: &[u8], alan: Id, me: Id) -> Result<Self> {
+    pub fn restore(saved: &[u8], keys: RootKeys, me: Id) -> Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Stored {
-            alan: Id,
+            keys: RootKeys,
             me: Id,
-            ip: Ipv4Addr,
+            address: Address,
             registry: Option<Signed<Registry>>,
             rooms: Vec<Room>,
             left: Vec<(Id, Seen)>,
             addresses: Addresses,
         }
         let s: Stored = serde_json::from_slice(saved).map_err(|_| Refused::Damaged)?;
-        let consistent = s.alan == alan
+        let consistent = s.keys == keys
             && s.me == me
-            && s.registry.as_ref().is_none_or(|r| *r.by() == alan)
+            && s.registry.as_ref().is_none_or(|r| *r.by() == keys.alan)
             && s.rooms.iter().all(Room::is_consistent)
-            && s.addresses.holds(&me, s.ip);
+            && s.address.check(&keys.address, &me).is_ok()
+            && s.addresses.holds(&me, s.address.ip);
         if !consistent {
             return Err(Refused::Damaged);
         }
         Ok(Rooms {
-            alan: s.alan,
+            keys: s.keys,
             me: s.me,
-            ip: s.ip,
+            address: s.address,
             registry: s.registry,
             rooms: s.rooms,
             left: s.left,
@@ -233,7 +240,11 @@ impl Rooms {
     }
 
     pub fn ip(&self) -> Ipv4Addr {
-        self.ip
+        self.address.ip
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.address
     }
 
     pub fn registry(&self) -> Option<&Signed<Registry>> {
@@ -281,6 +292,8 @@ impl Rooms {
             members: None,
             invites: BTreeMap::new(),
             closed: BTreeMap::new(),
+            held: None,
+            unwanted: BTreeSet::new(),
         });
         Ok(())
     }
@@ -292,18 +305,29 @@ impl Rooms {
             self.left.remove(0);
         }
         self.left.push((room.id, room.seen));
-        let others = &self.rooms;
-        self.addresses.leave(id, |device, ip| {
-            let same = |r: &&Room| r.entries().any(|(id, other)| id == device && other == ip);
-            others.iter().find(same).map(|r| r.id)
-        });
-        // An entry that was ignored because of the forgotten room may count now.
-        for room in &self.rooms {
-            for (device, ip) in room.entries() {
-                self.addresses.claim(*device, ip, room.id);
-            }
-        }
+        self.settle_addresses();
         Ok(())
+    }
+
+    /// Frees the addresses of devices that are in no room any more. An entry that was ignored because of one of them
+    /// counts from now on.
+    fn settle_addresses(&mut self) {
+        let entries = || self.rooms.iter().flat_map(Room::entries);
+        let present: BTreeSet<(Id, Ipv4Addr)> = entries().map(|(id, ip)| (*id, ip)).collect();
+        self.addresses
+            .keep(|id, ip| *id == self.me || present.contains(&(*id, ip)));
+        for (id, ip) in entries() {
+            self.addresses.claim(*id, ip);
+        }
+    }
+
+    /// A copy in which the builders leave out those joins, and close their invites.
+    pub fn without_joins(&self, room: &Id, invites: BTreeSet<Id>) -> Self {
+        let mut copy = self.clone();
+        if let Some(room) = copy.rooms.iter_mut().find(|r| r.id == *room) {
+            room.unwanted = invites;
+        }
+        copy
     }
 
     /// Stops an invite on this device only. A member who is no admin can do no more, besides asking the control
@@ -311,8 +335,11 @@ impl Rooms {
     pub fn forget_invite(&mut self, room: &Id, invite: &Id, now: u64) -> Result<()> {
         let at = self.position(room)?;
         let room = &mut self.rooms[at];
-        room.invites.remove(invite).ok_or(Refused::MissingInvite)?;
-        room.closed.entry(*invite).or_insert(now);
+        let open = room.invites.get(invite).ok_or(Refused::MissingInvite)?;
+        let end = open.end(room.member_list());
+        room.closed.insert(*invite, end);
+        self.tidy(at, now);
+        self.settle_addresses();
         Ok(())
     }
 
@@ -324,6 +351,32 @@ impl Rooms {
 
     /// Checks a document and applies it. On an error nothing has changed.
     pub fn accept(&mut self, envelope: &Envelope, now: u64) -> Result<Change> {
+        self.accept_from(envelope, now, false)
+    }
+
+    /// The same for a document from the control service. It has seen every version of a member list, and compared
+    /// each with the one before.
+    pub fn accept_confirmed(&mut self, envelope: &Envelope, now: u64) -> Result<Change> {
+        self.accept_from(envelope, now, true)
+    }
+
+    fn accept_from(&mut self, envelope: &Envelope, now: u64, confirmed: bool) -> Result<Change> {
+        let mut change = self.apply(envelope, now, confirmed)?;
+        if change.changed {
+            self.settle_addresses();
+            if let Document::Members(doc) = envelope.open()? {
+                change.warnings.extend(self.ignored_entries(doc.content()));
+            }
+        }
+        Ok(change)
+    }
+
+    fn ignored_entries(&self, list: &Members) -> impl Iterator<Item = Warning> {
+        let ignored = list.members.iter().filter(|m| !self.addresses.holds(&m.id, m.ip));
+        ignored.map(|m| Warning::AddressTaken { id: m.id, ip: m.ip })
+    }
+
+    fn apply(&mut self, envelope: &Envelope, now: u64, confirmed: bool) -> Result<Change> {
         match envelope.open()? {
             Document::Registry(doc) => self.accept_registry(doc, now),
             Document::Room(doc) => {
@@ -345,14 +398,14 @@ impl Rooms {
                 self.tidy(at, now);
                 Ok(Change::only(changed || missing))
             }
-            Document::Members(doc) => self.accept_members(doc, now),
+            Document::Members(doc) => self.accept_members(doc, now, confirmed),
             Document::Invite(doc) => self.accept_invite(doc, now),
             Document::Join(doc) => self.accept_join(doc, now),
         }
     }
 
     fn accept_registry(&mut self, doc: Signed<Registry>, now: u64) -> Result<Change> {
-        if *doc.by() != self.alan {
+        if *doc.by() != self.keys.alan {
             return Err(Refused::WrongSigner);
         }
         let known = self.registry.as_ref().map(|r| Mark::of(r.content().version, r));
@@ -364,7 +417,7 @@ impl Rooms {
         Ok(Change::only(changed))
     }
 
-    fn accept_members(&mut self, doc: Signed<Members>, now: u64) -> Result<Change> {
+    fn accept_members(&mut self, doc: Signed<Members>, now: u64, confirmed: bool) -> Result<Change> {
         let new = doc.content();
         let at = self.position(&new.room)?;
         let room = &self.rooms[at];
@@ -385,28 +438,54 @@ impl Rooms {
             return Err(Refused::TooFarAhead);
         }
         let mut warnings = Vec::new();
+        let mut hold = false;
         if *doc.by() != room.id {
             if self.is_banned(doc.by()) {
                 return Err(Refused::Banned);
             }
-            room.check_admins_list(&doc, &mut warnings)?;
+            room.check_admins_list(&doc)?;
+            match room.member_list() {
+                Some(old) if new.version == old.version + 1 => {
+                    room.check_changes(old, &doc, &mut warnings)?
+                }
+                _ => hold = !confirmed,
+            }
         }
-
         for m in &new.members {
-            if !self.addresses.claim(m.id, m.ip, new.room) {
-                warnings.push(Warning::AddressTaken { id: m.id, ip: m.ip });
+            let old = room.member_list().and_then(|l| l.get(&m.id));
+            if !old.is_some_and(|o| o.ip == m.ip && o.ip_sig == m.ip_sig) {
+                check_proof(&self.keys.address, &m.id, m.ip, &m.ip_sig)?;
             }
         }
         let room = &mut self.rooms[at];
+        if hold {
+            // Of several, the one that is the first to be confirmed by those in between.
+            let sooner = |held: &Signed<Members>| held.content().version < new.version;
+            if !room.held.as_ref().is_some_and(sooner) {
+                room.held = Some(doc);
+            }
+            return Ok(Change {
+                held: true,
+                ..Change::only(false)
+            });
+        }
+
         for invite in &new.closed_invites {
-            room.closed.entry(*invite).or_insert(now);
+            let end = room.invites.get(invite).map(|open| open.end(Some(new)));
+            let end = end.unwrap_or(now.saturating_add(KEEP_CLOSED));
+            room.closed.entry(*invite).or_insert(end);
         }
         room.seen.members = Some(mark);
         room.members = Some(doc);
         self.tidy(at, now);
+        if let Some(held) = self.rooms[at].held.take()
+            && let Ok(change) = self.accept_members(held, now, false)
+        {
+            warnings.extend(change.warnings);
+        }
         Ok(Change {
-            changed: true,
             warnings,
+            ..Change::only(true)
         })
     }
 
@@ -477,12 +556,16 @@ impl Rooms {
         if list.removed.contains(&new.id) {
             return Err(Refused::Removed);
         }
-        let already = room.entries().any(|(id, _)| *id == new.id);
-        if !already && room.entries().count() >= MAX_MEMBERS {
+        check_proof(&self.keys.address, &new.id, new.ip, &new.ip_sig)?;
+        // Otherwise a member could use up invite after invite.
+        if room.entries().any(|(id, _)| *id == new.id) {
+            return Err(Refused::AlreadyIn);
+        }
+        if room.entries().count() >= MAX_MEMBERS {
             return Err(Refused::Full);
         }
         let mut change = Change::only(true);
-        if !self.addresses.claim(new.id, new.ip, new.room) {
+        if !self.addresses.claim(new.id, new.ip) {
             let (id, ip) = (new.id, new.ip);
             change.warnings.push(Warning::AddressTaken { id, ip });
         }
@@ -497,14 +580,9 @@ impl Rooms {
         let room = &self.rooms[at];
         let counts = |(key, open): (&Id, &OpenInvite)| {
             let list = room.members.as_ref().map(Signed::content);
-            let invite = open.invite.content();
-            let end = match &open.join {
-                Some(_) => invite.expires + JOIN_AFTER_EXPIRY,
-                None => invite.expires,
-            };
             let joined = open.join.as_ref().map(|(j, _)| j.content().id);
             let gone = |id: Id| list.is_some_and(|l| l.removed.contains(&id));
-            now < end
+            now < open.end(None)
                 && !room.closed.contains_key(key)
                 && self.may(room, open.invite.by(), Right::Invite)
                 && !joined.is_some_and(gone)
@@ -518,15 +596,10 @@ impl Rooms {
         let room = &mut self.rooms[at];
         room.invites.retain(|k, _| keep.contains(k));
 
-        room.closed
-            .retain(|_, since| now < since.saturating_add(KEEP_CLOSED));
+        room.closed.retain(|_, end| now < *end);
         while room.closed.len() > MAX_CLOSED_KEPT {
-            let oldest = room
-                .closed
-                .iter()
-                .min_by_key(|(_, since)| **since)
-                .map(|(k, _)| *k);
-            oldest.map(|k| room.closed.remove(&k));
+            let first = room.closed.iter().min_by_key(|(_, end)| **end).map(|(k, _)| *k);
+            first.map(|k| room.closed.remove(&k));
         }
     }
 
@@ -611,7 +684,7 @@ impl Rooms {
         }
         Access {
             me: self.me,
-            ip: self.ip,
+            ip: self.address.ip,
             peers,
         }
     }
@@ -640,7 +713,20 @@ impl Change {
     fn only(changed: bool) -> Self {
         Change {
             changed,
-            warnings: Vec::new(),
+            ..Change::default()
+        }
+    }
+}
+
+impl OpenInvite {
+    /// When this stops counting. A join that is not in `list` counts for longer than its invite.
+    fn end(&self, list: Option<&Members>) -> u64 {
+        let expires = self.invite.content().expires;
+        let pending =
+            |(join, _): &(Signed<Join>, u64)| list.is_none_or(|l| l.get(&join.content().id).is_none());
+        match self.join.as_ref().is_some_and(pending) {
+            true => expires + JOIN_AFTER_EXPIRY,
+            false => expires,
         }
     }
 }
@@ -718,12 +804,13 @@ impl Room {
         self.seen.room.map_or(0, |m| m.version)
     }
 
-    pub(crate) fn closed_since(&self, invite: &Id) -> Option<u64> {
+    /// `None` if it is open, or closed so long ago that nobody can join with it.
+    pub(crate) fn closed_until(&self, invite: &Id) -> Option<u64> {
         self.closed.get(invite).copied()
     }
 
     /// The joins that count and are not written into the list, in the order in which they were seen.
-    pub(crate) fn joined(&self) -> impl Iterator<Item = &Join> {
+    pub fn joined(&self) -> impl Iterator<Item = &Join> {
         let list = self.member_list();
         let mut joins: Vec<_> = self.invites.values().filter_map(|i| i.join.as_ref()).collect();
         joins.sort_by_key(|(j, seen)| (*seen, j.content().id));
@@ -751,8 +838,9 @@ impl Room {
         listed.chain(self.joined().map(|j| (&j.id, j.ip)))
     }
 
-    /// Checks a member list that the room key did not sign. Its signature and version are checked already.
-    fn check_admins_list(&self, doc: &Signed<Members>, warnings: &mut Vec<Warning>) -> Result<()> {
+    /// Checks a member list that the room key did not sign, without knowing the versions in between. Its signature
+    /// and version are checked already.
+    fn check_admins_list(&self, doc: &Signed<Members>) -> Result<()> {
         let (new, signer) = (doc.content(), doc.by());
         let rules = self.rules().ok_or(Refused::MissingRules)?;
         let old = self.member_list();
@@ -777,14 +865,15 @@ impl Room {
                 _ => {}
             }
         }
+        Ok(())
+    }
 
-        // The rest compares with the version just before. If versions were missed, somebody else may have made the
-        // change, and refusing the list would keep this device on an old one, with members who were removed since.
-        let skipped = new.version - old.version - 1;
-        if skipped > 0 {
-            warnings.push(Warning::SkippedVersions { count: skipped });
-            return Ok(());
-        }
+    /// The rest compares with the version just before.
+    fn check_changes(&self, old: &Members, doc: &Signed<Members>, warnings: &mut Vec<Warning>) -> Result<()> {
+        let (new, signer) = (doc.content(), doc.by());
+        let rules = self.rules().ok_or(Refused::MissingRules)?;
+        let protected = |id: &Id| Some(*id) == self.created_by() || rules.admins.contains(id);
+        let was_removed = |id: &Id| old.removed.contains(id);
         let may_remove = rules.remove != Who::Owner;
         for before in &old.members {
             let Some(after) = new.get(&before.id) else {

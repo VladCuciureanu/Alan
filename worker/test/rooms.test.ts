@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Members, Rules } from "../src/docs";
 import { LIMITS } from "../src/limits";
 import { checkMembers } from "../src/rooms";
-import { joiningMessage } from "../src/crypto";
-import { DAY, Device, now, publishRegistry, registry, sign, TestRoom } from "./helpers";
+import { addressMessage, joiningMessage } from "../src/crypto";
+import { change, DAY, Device, now, publishRegistry, registry, sign, TestRoom } from "./helpers";
 import { randomKey } from "./keys";
 
 const control = () => env.CONTROL.get(env.CONTROL.idFromName("control"));
@@ -54,15 +54,27 @@ describe("creating a room", () => {
 		room.members.members.push({ ...member.member(), ip: admin.ip });
 		expect((await room.post()).json.error).toBe("bad_request");
 		const unknown = await Device.create(undefined, false);
-		room.members.members = [creator.member(), { id: unknown.id, name: "x", ip: "10.213.9.9" }];
+		room.members.members = [creator.member(), { ...member.member(), id: unknown.id, ip: "10.213.9.9" }];
 		expect((await room.post()).json.error).toBe("bad_request");
+	});
+
+	it("needs addresses that the address key signed", async () => {
+		await newRoom();
+		const room = await TestRoom.draft(creator, {}, [admin]);
+		const stolen = await member.key.sign(addressMessage(member.id, member.ip));
+		room.members.members.push({ ...member.member(), ip_sig: stolen });
+		expect(await room.post()).toMatchObject({ status: 400, json: { error: "bad_request", ids: [member.id] } });
+		room.members.members[2].ip_sig = admin.ip_sig;
+		expect((await room.post()).json.ids).toEqual([member.id]);
+		room.members.members[2] = member.member();
+		expect((await room.post()).status).toBe(201);
 	});
 
 	it("limits rooms per creator", async () => {
 		const many = await Device.create();
 		const room = await TestRoom.create(many);
 		for (let i = 1; i < LIMITS.roomsPerCreator; i++) {
-			await sql("INSERT INTO rooms SELECT ?, created_by, room, rules, members FROM rooms WHERE id = ?", `x${i}`, room.id);
+			await sql("INSERT INTO rooms SELECT ?, made_by, created_by, room, rules, members FROM rooms WHERE id = ?", `x${i}`, room.id);
 		}
 		expect((await (await TestRoom.draft(many)).post()).json.error).toBe("limit");
 		await sql("DELETE FROM rooms WHERE id LIKE 'x%'");
@@ -191,10 +203,32 @@ describe("changing a room", () => {
 	it("moves the creator's place to another device with the room key only", async () => {
 		const room = await newRoom();
 		const doc = (key: typeof room.key) => sign("room", { room: room.id, version: 2, created_by: member.id }, key);
+		await publishRegistry({ creators: [...registry.creators, member.id] }, creator);
 		expect((await admin.send("PUT", room.path("/room"), await doc(admin.key))).json.error).toBe("not_allowed");
 		expect((await creator.send("PUT", room.path("/room"), await doc(room.key))).status).toBe(204);
 		expect((await creator.send("DELETE", room.path())).json.error).toBe("not_allowed");
 		expect((await member.send("DELETE", room.path())).status).toBe(204);
+	});
+
+	it("lets nobody pass the limit of rooms by naming another creator", async () => {
+		const [maker, other] = [await Device.create(), await Device.create()];
+		await publishRegistry({ creators: [...registry.creators, maker.id, other.id] }, maker);
+		const first = await TestRoom.create(maker, {}, [other, member]);
+		const hand = async (room: TestRoom, version: number, to: Device) =>
+			maker.send("PUT", room.path("/room"), await sign("room", { room: room.id, version, created_by: to.id }, room.key));
+		// Somebody who could not have made the room, or is not in it.
+		expect((await hand(first, 2, member)).json.error).toBe("not_allowed");
+		expect((await hand(first, 2, creator)).json.error).toBe("not_allowed");
+		expect((await hand(first, 2, other)).status).toBe(204);
+		for (let i = 1; i < LIMITS.roomsPerCreator; i++) {
+			await sql("INSERT INTO rooms SELECT ?, made_by, created_by, room, rules, members FROM rooms WHERE id = ?", `x${i}`, first.id);
+		}
+		// All of them count for their maker, and none stops the one who was named.
+		expect((await (await TestRoom.draft(maker)).post()).json.error).toBe("limit");
+		const own = await TestRoom.create(other, {}, [maker]);
+		const back = await sign("room", { room: own.id, version: 2, created_by: maker.id }, own.key);
+		expect((await other.send("PUT", own.path("/room"), back)).json.error).toBe("limit");
+		await sql("DELETE FROM rooms WHERE id LIKE 'x%'");
 	});
 
 	it("deletes for the creator only, and never lets the room come back", async () => {
@@ -218,9 +252,76 @@ describe("changing a room", () => {
 	});
 });
 
+describe("a list that is refused because of its entries", () => {
+	it("names them, so that an admin's app can go on without them", async () => {
+		const room = await newRoom();
+		const ghost = await Device.create(undefined, false);
+		const guest = await Device.create();
+		const unknown = { ...guest.member(), id: ghost.id, ip: "10.213.9.9" };
+		const forged = { ...guest.member(), ip_sig: await ghost.key.sign(addressMessage(guest.id, guest.ip)) };
+		const add = (...more: object[]) => ({ members: [...room.members.members, ...(more as Members["members"])] });
+		expect(await room.setMembers(add(unknown), admin.key)).toMatchObject({ status: 400, json: { error: "bad_request", ids: [ghost.id] } });
+		expect((await room.setMembers(add({ ...guest.member(), ip: "10.213.9.8" }), room.key)).json.ids).toEqual([guest.id]);
+		expect((await room.setMembers(add(forged), admin.key)).json.ids).toEqual([guest.id]);
+		expect((await room.setMembers(add(guest.member()), admin.key)).status).toBe(204);
+		// Also when only the signature of an old entry is exchanged.
+		const members = room.members.members.map((m) => (m.id === guest.id ? forged : m));
+		expect((await room.setMembers({ members }, room.key)).json.ids).toEqual([guest.id]);
+	});
+
+	it("does not name anybody to those who may not sign", async () => {
+		const room = await newRoom();
+		const members = [...room.members.members, { ...member.member(), id: "ab".repeat(32), ip: "10.213.9.9" }];
+		expect((await room.setMembers({ members }, member.key)).json).toEqual({ error: "not_allowed", message: expect.any(String) });
+	});
+});
+
+describe("what outsiders can make the storage read", () => {
+	it("is a few rows, however large the room is", async () => {
+		const room = await newRoom({ invite: "members" });
+		const { doc } = await room.invite();
+		for (let i = 0; i < 180; i++) {
+			await sql("INSERT INTO invites (room, key, expires, doc, posted_by) VALUES (?, ?, ?, ?, ?)", room.id, `x${i}`, now() + DAY, JSON.stringify(doc), creator.id);
+		}
+		const stranger = await Device.create();
+		const reads = async (act: () => Promise<unknown>) => {
+			const start = await change((object) => {
+				const sql = (object.realSql ??= object.sql);
+				const cursors: any[] = [];
+				object.sql = { exec: (...a: [string]) => (cursors.push(sql.exec(...a)), cursors.at(-1)) };
+				return cursors;
+			});
+			await act();
+			await change((object) => {
+				object.sql = object.realSql;
+			});
+			return start.reduce((sum, c) => sum + c.rowsRead, 0);
+		};
+		const fake = { key: randomKey(), id: "" };
+		fake.id = await fake.key.id();
+		expect(await reads(() => room.view())).toBeGreaterThan(180);
+		for (const act of [
+			() => room.view(stranger),
+			() => stranger.send("DELETE", room.path()),
+			() => room.setMembers({}, room.key, stranger),
+			() => room.invite({}, room.key, stranger),
+			() => room.join(stranger, fake),
+		]) {
+			expect(await reads(act)).toBeLessThan(10);
+		}
+		await publishRegistry({ creators: [...registry.creators, stranger.id] }, creator);
+		const live = await stranger.live();
+		const many = await reads(async () => {
+			live.watch(room.id);
+			await live.next((m) => m.kind === "closed");
+		});
+		expect(many).toBeLessThan(10);
+	});
+});
+
 describe("what an admin's list may change", () => {
 	const ids = { room: "00".repeat(32), creator: "01".repeat(32), a: "0a".repeat(32), b: "0b".repeat(32), m: "0c".repeat(32), n: "0d".repeat(32) };
-	const who = (id: string, n: number) => ({ id, name: `m${n}`, ip: `10.213.7.${n}` });
+	const who = (id: string, n: number) => ({ id, name: `m${n}`, ip: `10.213.7.${n}`, ip_sig: "00".repeat(64) });
 	const old: Members = {
 		room: ids.room, version: 1, rules: 1, expires: now() + DAY,
 		members: [who(ids.creator, 1), who(ids.a, 2), who(ids.b, 3), who(ids.m, 4)],
@@ -441,7 +542,7 @@ describe("joining", () => {
 	it("is refused when the room is full", async () => {
 		const room = await newRoom();
 		const invite = await room.invite();
-		const crowd = Array.from({ length: 247 }, (_, i) => ({ id: i.toString(16).padStart(64, "f"), name: "x", ip: `10.213.99.${i + 1}` }));
+		const crowd = Array.from({ length: 247 }, (_, i) => ({ id: i.toString(16).padStart(64, "f"), name: "x", ip: `10.213.99.${i + 1}`, ip_sig: "00".repeat(64) }));
 		const full = await sign("members", { ...room.members, members: [...room.members.members, ...crowd] }, room.key);
 		await sql("UPDATE rooms SET members = ? WHERE id = ?", JSON.stringify(full), room.id);
 		expect((await room.join(await Device.create(), invite)).json.error).toBe("limit");

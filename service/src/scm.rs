@@ -19,15 +19,17 @@ use windows::{
         System::EventLog::{DeregisterEventSource, EVENTLOG_ERROR_TYPE, RegisterEventSourceW, ReportEventW},
         System::Services::{
             ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW,
-            DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW,
-            SC_ACTION, SC_ACTION_NONE, SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_CONNECT,
-            SC_MANAGER_CREATE_SERVICE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS,
-            SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE,
-            SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DESCRIPTIONW,
-            SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
-            SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP,
-            SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
-            SetServiceObjectSecurity, SetServiceStatus, StartServiceCtrlDispatcherW,
+            DeleteService, ENUM_SERVICE_TYPE, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+            RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_NONE, SC_ACTION_RESTART, SC_HANDLE,
+            SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
+            SERVICE_ALL_ACCESS, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DESCRIPTION,
+            SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN,
+            SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DESCRIPTIONW, SERVICE_DISABLED,
+            SERVICE_ERROR, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_NO_CHANGE,
+            SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_TYPE, SERVICE_STATUS,
+            SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP, SERVICE_STOP_PENDING,
+            SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceObjectSecurity,
+            SetServiceStatus, StartServiceCtrlDispatcherW,
         },
     },
     core::{HSTRING, PCWSTR, PWSTR, w},
@@ -262,20 +264,50 @@ fn command(program: &Path) -> Result<String> {
     Ok(format!("\"{program}\" service"))
 }
 
-/// Waits until it has stopped. Nothing to do if it is not installed.
+/// Stops it, and keeps everybody from starting it again until `install` allows that. If it does not stop, it stays
+/// usable. Nothing to do if it is not installed.
 pub fn stop() -> Result<()> {
-    let Some(service) = find(SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
+    let Some(service) = find(SERVICE_STOP | SERVICE_QUERY_STATUS | SERVICE_CHANGE_CONFIG)? else {
         return Ok(());
     };
-    let mut status = SERVICE_STATUS::default();
-    // SAFETY: an open handle, and room for the answer.
-    match unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } {
-        Err(e) if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult() => return Ok(()),
-        // It may be stopping already.
-        _ => {}
+    set_start(&service, SERVICE_DISABLED)?;
+    let stopped = wait_for_stop(&service);
+    if stopped.is_err() {
+        set_start(&service, SERVICE_DEMAND_START)?;
     }
+    stopped
+}
+
+fn set_start(service: &Opened, start: SERVICE_START_TYPE) -> Result<()> {
+    // SAFETY: an open handle, and no strings.
+    unsafe {
+        ChangeServiceConfigW(
+            service.0,
+            ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+            start,
+            SERVICE_ERROR(SERVICE_NO_CHANGE),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .context("cannot change who may start the service")
+}
+
+fn wait_for_stop(service: &Opened) -> Result<()> {
+    let mut status = SERVICE_STATUS::default();
     let start = Instant::now();
     while start.elapsed() < PATIENCE {
+        // Again and again: one that is just starting does not listen yet.
+        // SAFETY: an open handle, and room for the answer.
+        match unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } {
+            Err(e) if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult() => return Ok(()),
+            _ => {}
+        }
         // SAFETY: as above.
         unsafe { QueryServiceStatus(service.0, &mut status)? };
         if status.dwCurrentState == SERVICE_STOPPED {

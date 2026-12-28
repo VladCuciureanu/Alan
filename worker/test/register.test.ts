@@ -1,8 +1,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { addressMessage, verify } from "../src/crypto";
 import { LIMITS } from "../src/limits";
-import { type Answer, call, control, DAY, Device, introduce, now, publishRegistry, sign, TestRoom } from "./helpers";
-import { ADMIN, type Key, randomKey } from "./keys";
+import { type Answer, call, change, control, Device, introduce, now, publishRegistry, sign, TestRoom } from "./helpers";
+import { ADDRESS, ADMIN, type Key, randomKey } from "./keys";
 
 const newDevice = (key?: Key) => Device.create(key, false);
 const register = async (device: Device, room: string, invite: { key: Key; id: string }): Promise<Answer> =>
@@ -10,7 +11,7 @@ const register = async (device: Device, room: string, invite: { key: Key; id: st
 const sql = (query: string, ...values: unknown[]) =>
 	runInDurableObject(control(), (_, state) => state.storage.sql.exec(query, ...values).toArray());
 const everything = async () =>
-	Promise.all(["meta", "devices", "rooms", "access", "invites", "closed"].map((t) => sql(`SELECT * FROM ${t}`)));
+	Promise.all(["meta", "devices", "rooms", "access", "invites", "closed", "shares"].map((t) => sql(`SELECT * FROM ${t}`)));
 
 let creator: Device;
 let host: Device;
@@ -26,7 +27,8 @@ describe("registering a new device", () => {
 		const device = await newDevice();
 		const answer = await register(device, room.id, invite);
 		expect(answer).toMatchObject({ status: 200, json: { ip: expect.stringMatching(/^10\.213\.\d+\.\d+$/) } });
-		device.ip = answer.json.ip;
+		Object.assign(device, answer.json);
+		expect(await verify(await ADDRESS.id(), device.ip_sig, addressMessage(device.id, device.ip))).toBe(true);
 		// Known from now on, with or without the invite.
 		expect((await device.send("POST", "/v1/device", { version: "1.0" })).json).toEqual(answer.json);
 		expect((await register(device, room.id, invite)).json).toEqual(answer.json);
@@ -96,9 +98,6 @@ describe("registering a new device", () => {
 		const answers = await Promise.all(devices.map((d) => register(d, room.id, invite)));
 		expect(answers.filter((a) => a.status === 200)).toHaveLength(LIMITS.devicesPerInvite);
 		expect((await register(await newDevice(), room.id, invite)).json.error).toBe("not_allowed");
-		// Forgetting the devices does not give the places back.
-		await sql("DELETE FROM devices WHERE used = 0");
-		expect((await register(await newDevice(), room.id, invite)).json.error).toBe("not_allowed");
 	});
 
 	it("registers one device once when its requests arrive together", async () => {
@@ -130,8 +129,8 @@ describe("strangers without an invite", () => {
 		expect(new Set(theirs.map((a) => a.json.error))).toEqual(new Set(["not_allowed"]));
 		const after = await everything();
 		expect(after[1].length).toBe(before[1].length + 1);
-		const count = (rows: any[]) => Number((rows.find((r) => r.key === "new_devices")?.value ?? "0:0").split(":")[1]);
-		expect(count(after[0]) - count(before[0])).toBe(1);
+		const count = (rows: any[]) => rows.find((r) => r.key === "devices")?.count ?? 0;
+		expect(count(after[6]) - count(before[6])).toBe(1);
 	});
 
 	it("are stopped after some attempts from one address; successes do not count", async () => {
@@ -149,21 +148,108 @@ describe("strangers without an invite", () => {
 
 		for (let i = 0; i <= LIMITS.failedDevicesPerAddressHour; i++) {
 			const device = await newDevice();
-			const invite = await room.invite();
+			const invite = await room.invite({}, host.key, i % 2 ? host : creator);
 			expect((await from("203.0.113.9", device, await introduce(device, room.id, invite))).status).toBe(200);
 		}
 	});
 });
 
-it("limits new devices per day and forgets idle ones that never were in a room", async () => {
-	const invite = await room.invite({ expires: now() + DAY });
-	const [idle, next] = [await Device.create(), await newDevice()];
+describe("daily shares", () => {
+	const fill = (key: string, count: number) =>
+		sql("INSERT INTO shares VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET count = excluded.count", key, count);
+	const next = async (r = room, signer = r.key, by = r.creator) => {
+		const answer = await register(await newDevice(), r.id, await r.invite({}, signer, by));
+		return answer.json.error ?? "ok";
+	};
+
+	it("keep one inviter from using up everything by posting and deleting invites", async () => {
+		const codes = [];
+		for (let i = 0; i <= LIMITS.devicesPerInviterDay / LIMITS.devicesPerInvite; i++) {
+			const invite = await room.invite({}, host.key, host);
+			for (let n = 0; n < LIMITS.devicesPerInvite; n++) codes.push((await register(await newDevice(), room.id, invite)).json.error);
+			expect((await host.send("DELETE", room.path(`/invites/${invite.id}`))).status).toBe(204);
+		}
+		expect(codes.filter((c) => !c)).toHaveLength(LIMITS.devicesPerInviterDay);
+		expect(codes.at(-1)).toBe("limit");
+		// Others in the room and elsewhere are not affected.
+		expect(await next()).toBe("ok");
+		const other = await Device.create();
+		expect(await next(await TestRoom.create(other))).toBe("ok");
+	});
+
+	it("count for the signer and for the device that posts, so that neither can be swapped", async () => {
+		await fill(`by ${host.id}`, LIMITS.devicesPerInviterDay);
+		expect(await next(room, host.key, creator)).toBe("limit");
+		expect(await next(room, room.key, host)).toBe("limit");
+		expect(await next(room, room.key, creator)).toBe("ok");
+	});
+
+	it("limit a room, and all rooms that one device has made", async () => {
+		await fill(`into ${room.id}`, LIMITS.devicesPerRoomDay);
+		expect(await next()).toBe("limit");
+		const second = await TestRoom.create(creator, { invite: "members" }, [host]);
+		expect(await next(second, host.key, host)).toBe("ok");
+		await fill(`made by ${creator.id}`, LIMITS.devicesPerCreatorDay);
+		expect(await next(second, host.key, host)).toBe("limit");
+	});
+
+	it("write nothing when refused, and start again the next day", async () => {
+		await next();
+		await fill("devices", LIMITS.devicesPerDay);
+		const invite = await room.invite();
+		const before = await everything();
+		const late = await newDevice();
+		expect((await register(late, room.id, invite)).json.error).toBe("limit");
+		expect(await everything()).toEqual(before);
+		expect((await host.send("POST", "/v1/device", {})).status).toBe(200);
+		await sql("UPDATE meta SET value = '1' WHERE key = 'day'");
+		expect((await register(late, room.id, invite)).status).toBe(200);
+		expect(await sql("SELECT count FROM shares WHERE key = 'devices'")).toEqual([{ count: 1 }]);
+	});
+
+	it("stop somebody who makes and deletes rooms", async () => {
+		await fill(`rooms of ${creator.id}`, LIMITS.roomsPerCreatorDay);
+		expect((await (await TestRoom.draft(creator)).post()).json.error).toBe("limit");
+	});
+});
+
+it("never gives an address to a second device, whose signature would still count", async () => {
+	const invite = await room.invite();
+	const device = await newDevice();
+	const { ip } = (await register(device, room.id, invite)).json;
+	await sql("UPDATE devices SET seen = 5 WHERE id = ?", device.id);
+	await sql("UPDATE meta SET value = '1' WHERE key = 'day'");
 	await register(await newDevice(), room.id, invite);
-	await sql("UPDATE meta SET value = ? WHERE key = 'new_devices'", `${Math.floor(now() / DAY)}:${LIMITS.devicesPerDay}`);
-	expect((await register(next, room.id, invite)).json.error).toBe("limit");
-	expect((await idle.send("POST", "/v1/device", {})).status).toBe(200);
-	await sql("UPDATE meta SET value = '1:5' WHERE key = 'new_devices'");
-	await sql("UPDATE devices SET seen = 5 WHERE id = ?", idle.id);
-	expect((await register(next, room.id, invite)).status).toBe(200);
-	expect((await idle.send("GET", "/v1/registry")).json.error).toBe("not_allowed");
+	expect((await device.send("POST", "/v1/device", {})).json.ip).toBe(ip);
+	await sql("UPDATE meta SET value = ? WHERE key = 'devices'", String(LIMITS.devices));
+	expect((await register(await newDevice(), room.id, invite)).json.error).toBe("limit");
+	await sql("UPDATE meta SET value = '100' WHERE key = 'devices'");
+});
+
+it.each([undefined, "", "abc", "Z".repeat(64)])("refuses to work unsigned with the address key %s", async (value) => {
+	const invite = await room.invite();
+	const guest = await Device.create();
+	const set = (seed: string | undefined) =>
+		change((object) => {
+			object.env = { ...object.env, ADDRESS_KEY: seed };
+			object.signer = undefined;
+		});
+	await set(value);
+	try {
+		const before = await everything();
+		const newcomer = await newDevice();
+		for (const answer of [
+			await register(newcomer, room.id, invite),
+			await register(guest, room.id, invite),
+			await room.join(guest, invite),
+		]) {
+			expect(answer).toMatchObject({ status: 503, json: { error: "limit" } });
+			expect(answer.json.ip).toBeUndefined();
+		}
+		expect((await everything())[4]).toEqual(before[4]);
+		expect(await sql("SELECT * FROM devices WHERE id = ?", newcomer.id)).toEqual([]);
+	} finally {
+		await set(ADDRESS.seed);
+	}
+	expect((await register(guest, room.id, invite)).status).toBe(200);
 });

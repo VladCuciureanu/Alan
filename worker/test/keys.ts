@@ -1,12 +1,12 @@
 const PKCS8 = "302e020100300506032b657004220420";
-const hex = (bytes: ArrayBuffer | Uint8Array) =>
+export const hex = (bytes: ArrayBuffer | Uint8Array) =>
 	Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 const unhex = (text: string) => Uint8Array.from(text.match(/../g)!, (b) => parseInt(b, 16));
 
 /** A key made from a seed of repeated bytes, as in the tests of crates/core. For tests only. */
 export class Key {
 	private pair?: Promise<{ key: CryptoKey; id: string }>;
-	constructor(private readonly seed: string) {}
+	constructor(readonly seed: string) {}
 
 	private load() {
 		return (this.pair ??= (async () => {
@@ -25,4 +25,5 @@ export const testKey = (n: number) => new Key(n.toString(16).padStart(2, "0").re
 export const randomKey = () => new Key(hex(crypto.getRandomValues(new Uint8Array(32))));
 
 export const ALAN = testKey(0x30);
-export const ADMIN = testKey(0x31);
+export const ADMIN = testKey(0x32);
+export const ADDRESS = testKey(0x31);
