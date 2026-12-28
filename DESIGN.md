@@ -113,13 +113,16 @@ Every request except `GET /v1/health` is signed by the device key, in headers: `
 | `POST /v1/rooms/<id>/invites` | Stores an `invite` envelope | 201 |
 | `DELETE /v1/rooms/<id>/invites/<invite>` | By whoever may invite | 204 |
 | `POST /v1/join` `{join}` | Accepts the first join for an invite. The caller is the joining device; `ip` must be its own | as `GET /v1/rooms/<id>` |
-| `PUT /v1/rooms/<id>/room` | Stores a newer `room` document (another creator device) | 204, 409 |
+| `PUT /v1/rooms/<id>/room` | Stores a newer `room` document (another creator device, who is a member, allowed to create rooms and below the limit of rooms) | 204, 409 |
 | `DELETE /v1/rooms/<id>` | Room creator's device or Alan key holder | 204 |
 | `GET /v1/admin/rooms`, `/v1/admin/devices` | Alan admin: a device listed in the Worker's setting `ADMIN_IDS` | overview, last seen, app version |
 | `GET /v1/live` (WebSocket, signed in the same way) | Sends `{"rooms": [id]}`; receives changes | see below |
 
 `proof` is the invite key's signature over `"alan/v1/device\0"` followed by the device id's 32 bytes. An invite is used up by
 `POST /v1/join`, not by registering; one invite registers at most 3 devices.
+
+A `members` that is refused with `bad_request` may carry `ids: [device id]`: the entries that are unknown here or have a wrong
+address. Joining again with another invite returns the room and does not use up that invite.
 
 Bodies of `PUT` and of `POST .../invites` are the bare envelope. A 409 carries the stored one as `current`. A `members` made under
 rules that the Worker does not have yet gets the stored rules as `current` (see its `type`): send the rules first, then the
