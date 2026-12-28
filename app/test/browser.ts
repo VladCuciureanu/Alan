@@ -1,0 +1,84 @@
+/** Starts the stand-in service and the development server, and opens pages of the window in a headless browser. */
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import axe from 'axe-core'
+import { chromium, type Page } from 'playwright-core'
+import { createServer } from 'vite'
+
+const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\alan-test-${process.pid}` : `/tmp/alan-test-${process.pid}.sock`
+
+export interface Look {
+  scenario?: string
+  on?: boolean
+  invite?: string
+  width?: number
+  height?: number
+  scale?: number
+  dark?: boolean
+  language?: string
+  reduced?: boolean
+}
+
+export async function open() {
+  const cargo = (command: string) => [command, '-q', '-p', 'alan-app', '--example', 'fake-service']
+  const built = spawnSync('cargo', cargo('build'), { stdio: 'inherit' })
+  if (built.status !== 0) throw new Error('the stand-in service was not built')
+  process.env.ALAN_PIPE = pipe
+  const service: ChildProcess = spawn('cargo', cargo('run'), { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] })
+  await new Promise((ready) => service.stdout!.once('data', ready))
+  const server = await createServer({ server: { port: 5199 }, logLevel: 'error' })
+  await server.listen()
+  const browser = await chromium.launch(process.env.CHANNEL ? { channel: process.env.CHANNEL } : {})
+
+  const stopService = async () => {
+    if (service.exitCode !== null || service.killed) return
+    const ended = new Promise((done) => service.once('exit', done))
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(service.pid), '/t', '/f'])
+    else service.kill()
+    await ended
+  }
+
+  return {
+    stopService,
+    async page(look: Look = {}): Promise<Page> {
+      const context = await browser.newContext({
+        viewport: { width: look.width ?? 980, height: look.height ?? 700 },
+        deviceScaleFactor: look.scale ?? 1,
+        colorScheme: look.dark ? 'dark' : 'light',
+        reducedMotion: look.reduced ? 'reduce' : 'no-preference',
+        locale: look.language ?? 'en',
+        permissions: ['clipboard-read', 'clipboard-write'],
+      })
+      context.setDefaultTimeout(8000)
+      const page = await context.newPage()
+      page.on('pageerror', (error) => problems.push(`${look.scenario}: ${error.message}`))
+      page.on('console', (message) => message.type() === 'error' && problems.push(`${look.scenario}: ${message.text()}`))
+      const query = new URLSearchParams({ scenario: look.scenario ?? 'friends' })
+      if (look.on) query.set('on', '')
+      if (look.invite) query.set('invite', look.invite)
+      await page.goto(`http://localhost:5199/?${query}`)
+      await page.waitForSelector('#page')
+      return page
+    },
+    async close() {
+      await browser.close()
+      await server.close()
+      await stopService()
+    },
+  }
+}
+
+/** Errors that any page has reported. */
+export const problems: string[] = []
+
+/** Contrast, names for screen readers and the like. */
+export async function checkAccess(page: Page, name: string) {
+  await page.evaluate(axe.source)
+  const found = await page.evaluate(async () => {
+    const { violations } = await (window as unknown as { axe: typeof axe }).axe.run()
+    return violations.flatMap((one) => one.nodes.map((node) => `${one.id}: ${node.target} ${node.any[0]?.message ?? ''}`))
+  })
+  problems.push(...found.map((text) => `${name}: ${text}`))
+}
+
+/** A complete invite; the stand-in refuses codes that end in 1, 2 and 3. */
+export const invite = (end = '0') => `04${'0'.repeat(105)}${end}`

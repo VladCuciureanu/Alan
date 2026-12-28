@@ -1,0 +1,9 @@
+target/
+run/
+*.key
+*.dll
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+*.pem

@@ -1,0 +1,20 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "alan",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-01",
+	"workers_dev": true,
+	"preview_urls": false,
+	"send_metrics": false,
+	"observability": { "enabled": false },
+	"durable_objects": { "bindings": [{ "name": "CONTROL", "class_name": "Control" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Control"] }],
+	"vars": {
+		// Public half of the Alan key, 64 hex digits. While empty, no registry is accepted and so no room is created.
+		"ALAN_KEY": "",
+		// Ids of the devices that see the admin overview, separated by commas.
+		"ADMIN_IDS": "",
+		// https address of the installer. While empty, the invite page has no download button.
+		"DOWNLOAD_URL": ""
+	}
+}
