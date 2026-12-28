@@ -1,0 +1,83 @@
+<#
+Builds Alan's installer for Windows.
+
+    C:\src\alan\installer\build.ps1 -Control https://... -AlanKey <64 hex digits> `
+        -Wintun "C:\Program Files\Tailscale\wintun.dll" -RootCertificate C:\alan-ca\root.crt
+
+Without -RootCertificate the installer brings no certificate. Needs Rust, Node, and `npm ci` done in app\.
+Tauri would download NSIS where it is missing; this stops before that, unless -AllowDownload is given.
+#>
+param(
+    [Parameter(Mandatory)] [string] $Control,
+    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{64}$')] [string] $AlanKey,
+    [Parameter(Mandatory)] [string] $Wintun,
+    [string] $RootCertificate,
+    [string] $Out,
+    [switch] $AllowDownload
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot
+$target = Join-Path $repo 'target\installer'
+$files = Join-Path $target 'files'
+if (-not $Out) { $Out = $target }
+
+function Invoke-Program([string] $what, [scriptblock] $run) {
+    # Programs report progress as errors, which must not end the script.
+    $ErrorActionPreference = 'Continue'
+    & $run
+    if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" }
+}
+
+# The driver's DLL: signed by its maker, unchanged, and for 64 bits.
+$signature = Get-AuthenticodeSignature -LiteralPath $Wintun
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=WireGuard LLC(,|$)') {
+    throw "$Wintun is not signed by WireGuard LLC ($($signature.Status))"
+}
+$bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Wintun))
+if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 4) -ne 0x8664) { throw "$Wintun is not for x64" }
+
+$tauri = Join-Path $env:LOCALAPPDATA 'tauri'
+if (-not $AllowDownload -and -not ((Test-Path "$tauri\NSIS-3.13\makensis.exe") -and (Test-Path "$tauri\NSIS-plugins\nsis_tauri_utils-0.6.1"))) {
+    throw "NSIS is not in $tauri. Tauri would download it from GitHub: allow that with -AllowDownload"
+}
+
+Remove-Item -Recurse -Force $files -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $files, $Out | Out-Null
+# The bytes that were checked, not whatever the file holds by now.
+[IO.File]::WriteAllBytes("$files\wintun.dll", $bytes)
+Copy-Item "$PSScriptRoot\old-roots.txt" $files
+if ($RootCertificate) { Copy-Item -LiteralPath $RootCertificate "$files\root.crt" }
+
+$before = $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:CARGO_TARGET_DIR
+try {
+    $env:ALAN_CONTROL = $Control
+    $env:ALAN_PUBLIC_KEY = $AlanKey
+    $env:CARGO_TARGET_DIR = $target
+    Push-Location $repo
+    Invoke-Program 'cargo' { cargo build --release -p alan-service }
+    Copy-Item "$target\release\alan-service.exe" $files
+
+    $resources = @{}
+    Get-ChildItem $files | ForEach-Object { $resources[$_.FullName.Replace('\', '/')] = $_.Name }
+    $config = @{
+        bundle = @{
+            targets = @('nsis')
+            publisher = 'Alan'
+            resources = $resources
+            windows = @{ nsis = @{ installMode = 'perMachine'; installerHooks = "$PSScriptRoot\hooks.nsh".Replace('\', '/') } }
+        }
+    }
+    # Without a byte order mark, which Tauri does not accept.
+    [IO.File]::WriteAllText("$target\tauri.json", ($config | ConvertTo-Json -Depth 9))
+    Set-Location "$repo\app"
+    Remove-Item "$target\release\bundle\nsis\*.exe" -ErrorAction SilentlyContinue
+    Invoke-Program 'tauri' { npx --no-install tauri build --ci --bundles nsis --config "$target\tauri.json" }
+} finally {
+    Pop-Location
+    $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:CARGO_TARGET_DIR = $before
+}
+$made = @(Get-ChildItem "$target\release\bundle\nsis\*.exe")
+if ($made.Count -ne 1) { throw 'expected one installer' }
+Copy-Item $made[0].FullName $Out -Force
+$file = Get-Item (Join-Path $Out $made[0].Name)
+"$($file.FullName)  $([math]::Round($file.Length / 1MB, 1)) MB  SHA-256 $((Get-FileHash $file.FullName).Hash)"

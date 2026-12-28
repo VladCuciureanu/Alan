@@ -104,7 +104,7 @@ pub enum Target {
     NameServer,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "proto", content = "port", rename_all = "lowercase")]
 pub enum Port {
     Tcp(u16),

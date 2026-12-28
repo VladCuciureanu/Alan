@@ -13,10 +13,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::util::{id_of, lock};
 
-/// At once from one source, and then one more each `REFILL`.
-const BURST: u32 = 10;
-const REFILL: Duration = Duration::from_secs(3);
-const RUNNING_PER_SOURCE: u32 = 4;
+/// At once from one source, and then one more each `REFILL`. Friends in one house share an address, so members get
+/// theirs back: see `Slot::of_member`.
+const BURST: u32 = 30;
+const REFILL: Duration = Duration::from_secs(1);
+const RUNNING_PER_SOURCE: u32 = 12;
 const RUNNING_DIRECT: usize = 32;
 const RUNNING_RELAYED: usize = 16;
 const MAX_SOURCES: usize = 4096;
@@ -119,6 +120,15 @@ impl Handshakes {
     }
 }
 
+impl Slot {
+    /// The handshake was a member's, and does not count.
+    pub fn of_member(self) {
+        if let Some(usage) = lock(&self.all.sources).get_mut(&self.source) {
+            usage.left = (usage.left + 1).min(BURST);
+        }
+    }
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(usage) = lock(&self.all.sources).get_mut(&self.source) {
@@ -140,14 +150,23 @@ mod tests {
         let all = Handshakes::new();
         let now = Instant::now();
         let held: Vec<_> = (0..100).filter_map(|_| all.start(v4(1), now)).collect();
-        assert_eq!(held.len(), 4);
+        assert_eq!(held.len(), 12);
         assert!(all.start(v4(2), now).is_some());
         drop(held);
         let started = (0..100).filter(|_| all.start(v4(1), now).is_some()).count();
-        assert_eq!(started, 6);
-        let later = now + Duration::from_secs(7);
+        assert_eq!(started, 18);
+        let later = now + Duration::from_secs(2);
         let started = (0..100).filter(|_| all.start(v4(1), later).is_some()).count();
         assert_eq!(started, 2);
+    }
+
+    #[test]
+    fn members_behind_one_address_do_not_lock_each_other_out() {
+        let all = Handshakes::new();
+        let now = Instant::now();
+        for _ in 0..200 {
+            all.start(v4(1), now).unwrap().of_member();
+        }
     }
 
     #[test]

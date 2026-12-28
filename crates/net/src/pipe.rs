@@ -17,6 +17,11 @@ use tokio::{
     time::Instant,
 };
 use tracing::{info, warn};
+#[cfg(windows)]
+use {
+    tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions},
+    tokio::sync::watch,
+};
 
 use crate::{
     commands::Request,
@@ -156,26 +161,45 @@ pub async fn listen(daemon: &Daemon, path: &str) -> Result<()> {
     }
 }
 
-/// A pipe for this user, for tests. The Windows service makes its own, with access for the right users.
+/// A pipe for this user, for tests. The Windows service gives `listen_with` the access for the right users.
 #[cfg(windows)]
 pub async fn listen(daemon: &Daemon, path: &str) -> Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
+    listen_with(
+        daemon,
+        path,
+        |options| options.create(path),
+        &watch::Sender::new(0),
+    )
+    .await
+}
 
+/// `create` makes one more end of the pipe with the options that it gets. `clients` follows how many are connected.
+#[cfg(windows)]
+pub async fn listen_with(
+    daemon: &Daemon,
+    path: &str,
+    create: impl Fn(&ServerOptions) -> std::io::Result<NamedPipeServer>,
+    clients: &watch::Sender<usize>,
+) -> Result<()> {
     let mut options = ServerOptions::new();
     options.reject_remote_clients(true);
-    let mut next = options.clone().first_pipe_instance(true).create(path)?;
+    let mut next = create(options.clone().first_pipe_instance(true))?;
     info!("listening at {path}");
     let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let place = places.clone().acquire_owned().await?;
-        if let Err(e) = next.connect().await {
+        let connected = next.connect().await;
+        let stream = std::mem::replace(&mut next, create(&options)?);
+        if let Err(e) = connected {
+            // It came and went.
             warn!("{path}: {e}");
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
         }
-        let stream = std::mem::replace(&mut next, options.create(path)?);
-        let daemon = daemon.clone();
+        clients.send_modify(|n| *n += 1);
+        let (daemon, clients) = (daemon.clone(), clients.clone());
         tokio::spawn(async move {
             serve_connection(daemon, stream).await;
+            clients.send_modify(|n| *n -= 1);
             drop(place);
         });
     }

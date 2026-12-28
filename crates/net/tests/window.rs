@@ -50,6 +50,10 @@ fn every_request_of_the_window_is_understood() {
             label: "".into(),
             hours: 24,
         },
+        Asked::CancelInvite {
+            room: id(),
+            invite: id(),
+        },
         Asked::RemoveMember {
             room: id(),
             device: id(),
@@ -88,8 +92,6 @@ fn every_request_of_the_window_is_understood() {
         let json = serde_json::to_value(&asked).unwrap();
         assert!(Request::parse(json.clone()).is_ok(), "{json}");
     }
-    let cancel = json!({"do": "cancel_invite", "room": id(), "invite": id()});
-    assert!(Request::parse(cancel).is_ok());
 }
 
 fn keys(value: &Value) -> Vec<&str> {
@@ -142,8 +144,11 @@ async fn the_state_has_every_field() {
         room["rules"],
         json!({"invite": "admins", "remove": "admins", "names_by": "admins"})
     );
-    let member = ["admin", "id", "ip", "name", "online", "only", "path", "rtt_ms"];
+    let member = [
+        "admin", "id", "ip", "name", "online", "only", "owner", "path", "rtt_ms",
+    ];
     assert_eq!(keys(&room["members"][0]), member);
+    assert_eq!(room["members"][0]["owner"], true);
     let ports = json!([{"proto": "udp", "port": 3979}]);
     assert_eq!(
         room["hosted"],

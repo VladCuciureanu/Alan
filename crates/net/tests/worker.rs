@@ -101,12 +101,13 @@ async fn the_life_of_a_room() {
     one.ask(json!({"do": "rules", "room": home, "invite": "members"}))
         .await
         .unwrap();
-    two.ask(asked).await.unwrap();
+    let end = two.ask(asked).await.unwrap()["expires"].as_u64().unwrap();
     let shown = || two.state()["rooms"][0]["invites"][0].clone();
     until(5, "the invite is shown", || !shown().is_null()).await;
     let open = shown();
     assert_eq!(open["mine"], true);
-    assert!(open["expires"].as_u64().unwrap() <= unix_now() + 72 * 3600);
+    assert_eq!(open["expires"], end);
+    assert!(end <= unix_now() + 72 * 3600 && end > unix_now() + 71 * 3600);
     let cancel = json!({"do": "cancel_invite", "room": home, "invite": open["invite"]});
     two.ask(cancel).await.unwrap();
     until(2, "the invite is gone", || shown().is_null()).await;

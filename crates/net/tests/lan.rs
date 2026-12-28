@@ -203,7 +203,7 @@ async fn a_crowd_from_one_address_is_refused_at_the_door() {
     one.on().await;
     let (world, one) = (std::sync::Arc::new(world), std::sync::Arc::new(one));
     let mut attempts = tokio::task::JoinSet::new();
-    for _ in 0..20 {
+    for _ in 0..80 {
         let (world, one) = (world.clone(), one.clone());
         attempts.spawn(async move {
             tokio::time::timeout(Duration::from_secs(2), dial(&world, &new_secret(), &one))
@@ -212,7 +212,7 @@ async fn a_crowd_from_one_address_is_refused_at_the_door() {
         });
     }
     let let_in: Vec<_> = attempts.join_all().await.into_iter().flatten().collect();
-    assert!((1..=4).contains(&let_in.len()), "{} of 20", let_in.len());
+    assert!((1..=33).contains(&let_in.len()), "{} of 80", let_in.len());
     for (_, connection) in &let_in {
         closed(connection, 8, "403").await;
     }
@@ -316,6 +316,32 @@ async fn the_network_ends_with_the_window() {
     let _ = write.write_all(&[b' '; 70_000]).await;
     served.await.unwrap();
     assert_eq!(read.read(&mut [0; 10]).await.unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_firewall_follows_what_is_hosted() {
+    let world = World::new(NOWHERE);
+    let one = world.known(1);
+    let owner = Owner::new(&one, &world.alan, "room", &[]);
+    owner.give(&[&one]);
+    let rules = || one.firewall.0.lock().unwrap().clone();
+    let ports = |ports: &[Port]| Some(ports.iter().copied().collect());
+    assert_eq!(rules(), None);
+    one.on().await;
+    assert_eq!(rules(), ports(&[]));
+    one.host(&owner.room, "game", &[Port::Udp(GAME), Port::Tcp(GAME)]);
+    until(2, "opened", || {
+        rules() == ports(&[Port::Udp(GAME), Port::Tcp(GAME)])
+    })
+    .await;
+    one.ask(json!({"do": "unhost", "label": "game"})).await.unwrap();
+    until(2, "closed", || rules() == ports(&[])).await;
+    one.host(&owner.room, "game", &[Port::Udp(GAME)]);
+    one.ask(json!({"do": "off"})).await.unwrap();
+    until(5, "taken out", || {
+        rules().is_none() && one.state()["power"] == "off"
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

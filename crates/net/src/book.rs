@@ -284,6 +284,14 @@ impl Book {
         inner.rooms.as_ref()?.lan_room(inner.settings.lan_room)
     }
 
+    pub fn hosted_ports(&self) -> BTreeSet<Port> {
+        lock(&self.inner)
+            .hosting
+            .iter()
+            .flat_map(|h| h.ports.clone())
+            .collect()
+    }
+
     pub fn hosting(&self) -> Vec<Hosting> {
         lock(&self.inner).hosting.clone()
     }

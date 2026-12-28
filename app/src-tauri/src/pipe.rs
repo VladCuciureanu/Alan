@@ -66,10 +66,13 @@ pub async fn open() -> Result<Box<dyn Stream>, Failure> {
 #[cfg(windows)]
 mod windows {
     use std::io;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, IntoRawHandle},
+    };
     use std::ptr::{null, null_mut};
 
-    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+    use tokio::net::windows::named_pipe::NamedPipeClient;
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
         LocalFree,
@@ -83,9 +86,21 @@ mod windows {
         CloseServiceHandle, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT, SERVICE_START, StartServiceW,
     };
 
+    /// Reading and writing, without the right to add an end to the pipe (4), which is part of GENERIC_WRITE. The service
+    /// gives that to nobody: whoever has it can answer in the service's place.
+    const RIGHTS: u32 = 0x12_019b;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    /// The server may identify us but not act in our name.
+    const SECURITY_IDENTIFICATION: u32 = 0x1_0000;
+
     pub fn open(path: &str, check_owner: bool) -> io::Result<NamedPipeClient> {
-        // Tokio lets the server identify us but not act in our name.
-        let pipe = ClientOptions::new().open(path)?;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(RIGHTS)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(path)?;
+        // SAFETY: a pipe that was opened for overlapped use, and that nobody else holds.
+        let pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle())? };
         if check_owner && !is_owned_by_system(&pipe)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
