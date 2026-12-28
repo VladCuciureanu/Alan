@@ -22,29 +22,31 @@ use alan_core::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{
-    Endpoint, EndpointAddr,
+    Endpoint, EndpointAddr, RelayUrl, TransportAddr,
     endpoint::{
-        Builder, Connection, IncomingAddr, QuicTransportConfig, RecvStream, SendDatagramError, SendStream,
-        VarInt,
+        ApplicationClose, Builder, Connection, ConnectionError, IncomingAddr, QuicTransportConfig,
+        RecvStream, SendDatagramError, SendStream, VarInt,
     },
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
-use tracing::{debug, info};
+use tracing::{debug, info, subscriber::NoSubscriber};
 
 use crate::{
     book::{Book, From, Hosting},
     limits::{Handshakes, Places, Slot, Source},
     names::NameServer,
+    relay::Home,
     util::{endpoint_id, endpoint_key, id_of, lock},
 };
 
 pub const ALPN: &[u8] = b"alan/2";
-pub const PROTOCOL: u32 = 1;
+/// 2: `relay`.
+pub const PROTOCOL: u32 = 2;
 
 const TICK: Duration = Duration::from_millis(500);
 const HANDSHAKE: Duration = Duration::from_secs(20);
@@ -72,7 +74,21 @@ const MAX_LISTED: usize = 64;
 /// In one frame about hosted games; `Filter` allows as many ports in all.
 const MAX_HOSTED_PORTS: usize = alan_core::filter::MAX_HOSTED;
 
+/// A relayed connection is moved to a better relay after this time, in which it may still become direct.
+const SETTLE: Duration = Duration::from_secs(5);
+/// Between two moves of the same connection; doubles each time.
+const MOVE_AGAIN: Duration = Duration::from_secs(60);
+const MAX_MOVE_AGAIN: Duration = Duration::from_secs(15 * 60);
+/// iroh forgets the old relay only when the old connection has ended.
+const FORGET: Duration = Duration::from_millis(100);
+/// For the way through the new relay. After that, any will do.
+const MOVE: Duration = Duration::from_secs(4);
+const MAX_URL: usize = 300;
+
+const OFF: VarInt = VarInt::from_u32(0);
 const REPLACED: VarInt = VarInt::from_u32(1);
+/// The sender dials again at once, through the relay that the receiver has named.
+const MOVED: VarInt = VarInt::from_u32(2);
 const BAD_FRAME: VarInt = VarInt::from_u32(400);
 const NOT_PERMITTED: VarInt = VarInt::from_u32(403);
 const OTHER_PROTOCOL: VarInt = VarInt::from_u32(426);
@@ -89,6 +105,8 @@ enum Frame {
     Doc(Envelope),
     /// What the sender hosts in these rooms. Only for display.
     Hosted(Vec<Hosting>),
+    /// The relay at which the sender can be reached, if it is one that an owner of a shared room runs.
+    Relay(Option<RelayUrl>),
 }
 
 fn hello(rooms: &[Id]) -> Frame {
@@ -109,6 +127,7 @@ struct Link {
     /// From the other side's last hello.
     their_rooms: Mutex<Vec<Id>>,
     hosted: Mutex<Vec<Hosting>>,
+    their_relay: Mutex<Option<RelayUrl>>,
     sent: AtomicU64,
     received: AtomicU64,
 }
@@ -132,6 +151,10 @@ struct Shared {
     ip: Ipv4Addr,
     endpoint: Endpoint,
     links: Mutex<HashMap<Id, Arc<Link>>>,
+    /// The relay in use.
+    home: watch::Receiver<Option<Home>>,
+    /// Who dials again through our own relay, and since when.
+    moving: Mutex<HashMap<Id, Instant>>,
     visitors: Arc<Places>,
     dropped: Mutex<BTreeMap<&'static str, u64>>,
     last_refusal: Mutex<Option<Instant>>,
@@ -142,7 +165,12 @@ struct Shared {
 
 impl Node {
     /// The endpoint gets this device's key and our transport settings; everything else is in `builder`.
-    pub async fn bind(book: Arc<Book>, builder: Builder, to_system: mpsc::Sender<Vec<u8>>) -> Result<Self> {
+    pub async fn bind(
+        book: Arc<Book>,
+        builder: Builder,
+        to_system: mpsc::Sender<Vec<u8>>,
+        home: watch::Receiver<Option<Home>>,
+    ) -> Result<Self> {
         let ip = book.ip().context("this device has no address yet")?;
         let transport = QuicTransportConfig::builder()
             .max_concurrent_bidi_streams(VarInt::from_u32(0))
@@ -166,6 +194,8 @@ impl Node {
             ip,
             endpoint,
             links: Mutex::default(),
+            home,
+            moving: Mutex::default(),
             visitors: Places::new(MAX_VISITORS, VISITORS_PER_SOURCE, SURE_VISIT),
             dropped: Mutex::default(),
             last_refusal: Mutex::default(),
@@ -179,13 +209,37 @@ impl Node {
         &self.0.endpoint
     }
 
-    /// Runs until the adapter or the endpoint fails. Dropping this leaves the connections open: close the endpoint.
+    /// Runs until the adapter or the endpoint fails. Dropping this leaves the connections open: see `close`.
     pub async fn run(&self, from_system: mpsc::Receiver<Vec<u8>>) -> Result<()> {
         tokio::select! {
             () = self.accept() => bail!("the connection to the network was closed"),
             () = self.send(from_system) => bail!("the network adapter was closed"),
             () = self.manage() => Ok(()),
         }
+    }
+
+    /// Tells the others, so that they need not wait for a timeout, and frees the socket. `run` must have been dropped,
+    /// and this must be the last handle.
+    ///
+    /// Not with iroh's `close`: through a slow relay that waits for minutes, and once begun it cannot be cut short.
+    pub async fn close(self, most: Duration) {
+        let links = std::mem::take(&mut *lock(&self.0.links));
+        let ends: Vec<_> = links
+            .values()
+            .map(|link| {
+                link.connection.close(OFF, b"off");
+                link.connection.weak_handle()
+            })
+            .collect();
+        drop(links);
+        let told = async {
+            while ends.iter().any(|end| end.upgrade().is_some()) {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let _ = timeout(most, told).await;
+        // iroh calls this an error in the log.
+        tracing::subscriber::with_default(NoSubscriber::new(), || drop(self));
     }
 
     /// The devices with which packets can be exchanged now.
@@ -232,10 +286,17 @@ impl Node {
 
     async fn accept(&self) {
         let handshakes = Handshakes::new();
+        // Ends with this.
+        let mut running = JoinSet::new();
         while let Some(incoming) = self.0.endpoint.accept().await {
+            while running.try_join_next().is_some() {}
             // A stranger with a forged address gets a small stateless answer, and takes no slot.
             if matches!(incoming.remote_addr(), IncomingAddr::Ip(_)) && !incoming.remote_addr_validated() {
                 let _ = incoming.retry();
+                continue;
+            }
+            if self.on_the_old_way(&incoming.remote_addr()) {
+                incoming.ignore();
                 continue;
             }
             let source = Source::of(&incoming.remote_addr());
@@ -246,7 +307,7 @@ impl Node {
                 continue;
             };
             let node = self.clone();
-            tokio::spawn(async move {
+            running.spawn(async move {
                 let handshake = async { incoming.accept().ok()?.await.ok() };
                 let connection = tokio::select! {
                     connection = timeout(HANDSHAKE, handshake) => connection.ok().flatten(),
@@ -272,6 +333,7 @@ impl Node {
             ready: AtomicBool::new(false),
             their_rooms: Mutex::default(),
             hosted: Mutex::default(),
+            their_relay: Mutex::default(),
             sent: AtomicU64::new(0),
             received: AtomicU64::new(0),
         });
@@ -335,6 +397,11 @@ impl Node {
             debug!("documents for {id:?}: {e:#}");
         }
         link.ready.store(false, Relaxed);
+        let moved = |c: &ApplicationClose| c.error_code == MOVED;
+        if matches!(link.connection.close_reason(), Some(ConnectionError::ApplicationClosed(c)) if moved(&c))
+        {
+            lock(&self.0.moving).insert(id, Instant::now());
+        }
         link.connection.close(REPLACED, b"");
         running.abort_all();
 
@@ -377,6 +444,46 @@ impl Node {
         true
     }
 
+    /// Whether that device moves to our own relay just now, and this came through another one. Its first packets
+    /// take all ways that it knows, and the connection stays on the one that we answer.
+    fn on_the_old_way(&self, from: &IncomingAddr) -> bool {
+        let IncomingAddr::Relay { url, endpoint_id } = from else {
+            return false;
+        };
+        let home = self.0.home.borrow().as_ref().map(|home| home.url.clone());
+        self.is_moving(&id_of(endpoint_id)) && home.is_some_and(|home| home != *url)
+    }
+
+    fn is_moving(&self, id: &Id) -> bool {
+        let mut moving = lock(&self.0.moving);
+        moving.retain(|_, since| since.elapsed() < MOVE);
+        moving.contains_key(id)
+    }
+
+    /// The relay at which this device can be reached, if it is one that an owner of a room shared with `id` runs.
+    fn own_relay(&self, id: &Id) -> Option<RelayUrl> {
+        let home = self.0.home.borrow().clone()?;
+        let shared = home.own && self.0.book.own_relays(Some(id)).contains(&home.url);
+        shared.then_some(home.url)
+    }
+
+    /// Where this relayed connection should go, if it is on us to move it. iroh cannot give it another relay, so it is
+    /// made anew: only for an owner's relay, only by one side, and never while it is direct.
+    fn better_relay(&self, link: &Link) -> Option<RelayUrl> {
+        let used = relay_of(&link.connection)?;
+        let theirs = lock(&link.their_relay).clone()?;
+        // Without one of our own, we probably cannot reach theirs either.
+        if !self.0.home.borrow().as_ref().is_some_and(|home| home.own)
+            || !self.0.book.own_relays(Some(&link.id)).contains(&theirs)
+        {
+            return None;
+        }
+        let mine = self.own_relay(&link.id);
+        let good = used == theirs || Some(&used) == mine.as_ref();
+        let on_us = mine.is_none() || self.0.book.me < link.id;
+        (!good && on_us).then_some(theirs)
+    }
+
     fn update_ready(&self, link: &Link) {
         let mine = self.0.book.shared_rooms(&link.id);
         let both = lock(&link.their_rooms).iter().any(|r| mine.contains(r));
@@ -411,9 +518,12 @@ impl Node {
             None => timeout(WRITE_TIMEOUT, link.connection.open_uni()).await??,
         };
         let mut last_hosted = Vec::new();
+        let mut home = self.0.home.clone();
+        let mut last_relay = None;
         let mut sent = HashSet::new();
         loop {
             changed.borrow_and_update();
+            home.borrow_and_update();
             self.update_ready(link);
 
             let rooms = book.shared_rooms(&link.id);
@@ -439,9 +549,15 @@ impl Node {
                 write(&mut stream, &Frame::Hosted(hosted.clone())).await?;
                 last_hosted = hosted;
             }
+            let relay = self.own_relay(&link.id);
+            if relay != last_relay {
+                write(&mut stream, &Frame::Relay(relay.clone())).await?;
+                last_relay = relay;
+            }
 
             tokio::select! {
                 result = changed.changed() => result?,
+                result = home.changed() => result?,
                 _ = link.connection.closed() => return Ok(()),
             }
         }
@@ -498,6 +614,11 @@ impl Node {
                         "a label is not readable"
                     );
                     *lock(&link.hosted) = hosted;
+                }
+                Frame::Relay(relay) => {
+                    let length = relay.as_ref().map_or(0, |url| url.as_str().len());
+                    ensure!(length <= MAX_URL, "a relay's address is too long");
+                    *lock(&link.their_relay) = relay;
                 }
             }
         }
@@ -577,10 +698,17 @@ impl Node {
             next: Instant,
             backoff: Duration,
             running: bool,
+            /// Since when the connection should be on another relay.
+            misplaced: Option<Instant>,
+            next_move: Instant,
+            move_again: Duration,
         }
         let book = &self.0.book;
         let mut dials: HashMap<Id, Dial> = HashMap::new();
         let mut running: JoinSet<(Id, Option<Connection>)> = JoinSet::new();
+        let mut dialled = None;
+        // Ends with this.
+        let mut attending = JoinSet::new();
         let mut changed = book.subscribe();
         loop {
             changed.borrow_and_update();
@@ -594,7 +722,7 @@ impl Node {
                 self.refuse(&link.connection);
             }
 
-            while let Some(done) = running.try_join_next() {
+            while let Some(done) = dialled.take().or_else(|| running.try_join_next()) {
                 let Ok((id, connection)) = done else { continue };
                 if let Some(dial) = dials.get_mut(&id) {
                     let offline = book.is_online(&id) == Some(false);
@@ -605,9 +733,10 @@ impl Node {
                 }
                 if let Some(connection) = connection {
                     let node = self.clone();
-                    tokio::spawn(async move { node.attend(connection, true, None).await });
+                    attending.spawn(async move { node.attend(connection, true, None).await });
                 }
             }
+            while attending.try_join_next().is_some() {}
             let peers: HashSet<Id> = book.peers().into_iter().collect();
             dials.retain(|id, dial| dial.running || peers.contains(id));
             for id in peers {
@@ -616,18 +745,51 @@ impl Node {
                     next: Instant::now() + first,
                     backoff: TICK,
                     running: false,
+                    misplaced: None,
+                    next_move: Instant::now(),
+                    move_again: MOVE_AGAIN,
                 });
-                let since = lock(&self.0.links).get(&id).map(|l| l.since);
-                if let Some(since) = since {
+                let Some(address) = endpoint_id(&id) else { continue };
+                let link = lock(&self.0.links).get(&id).cloned();
+                if let Some(link) = link {
                     // When it ends, the lower id has the first turn again.
                     dial.next = dial.next.max(Instant::now() + first);
-                    if since.elapsed() > MAX_BACKOFF {
+                    if link.since.elapsed() > MAX_BACKOFF {
                         dial.backoff = TICK; // it has lasted, so it was not refused
                     }
+                    let Some(relay) = self.better_relay(&link) else {
+                        dial.misplaced = None;
+                        if dial.next_move.elapsed() > dial.move_again {
+                            dial.move_again = MOVE_AGAIN;
+                        }
+                        continue;
+                    };
+                    let misplaced = dial.misplaced.get_or_insert_with(Instant::now).elapsed();
+                    if dial.running || misplaced < SETTLE || dial.next_move > Instant::now() {
+                        continue;
+                    }
+                    info!(
+                        "moving to the relay {} with {id:?}",
+                        relay.host_str().unwrap_or_default()
+                    );
+                    dial.misplaced = None;
+                    dial.next_move = Instant::now() + dial.move_again;
+                    dial.move_again = (dial.move_again * 2).min(MAX_MOVE_AGAIN);
+                    dial.running = true;
+                    link.ready.store(false, Relaxed);
+                    link.connection.close(MOVED, b"moved");
+                    lock(&self.0.links).retain(|_, l| !Arc::ptr_eq(l, &link));
+                    drop(link);
+                    let endpoint = self.0.endpoint.clone();
+                    running.spawn(async move {
+                        sleep(FORGET).await;
+                        let address = EndpointAddr::new(address).with_relay_url(relay);
+                        let attempt = timeout(MOVE, endpoint.connect(address, ALPN));
+                        (id, attempt.await.ok().and_then(Result::ok))
+                    });
                     continue;
                 }
-                let Some(address) = endpoint_id(&id) else { continue };
-                if dial.running || dial.next > Instant::now() {
+                if dial.running || dial.next > Instant::now() || self.is_moving(&id) {
                     continue;
                 }
                 dial.running = true;
@@ -637,7 +799,10 @@ impl Node {
                     (id, timeout(HANDSHAKE, attempt).await.ok().and_then(Result::ok))
                 });
             }
-            let _ = timeout(TICK, changed.changed()).await;
+            tokio::select! {
+                _ = timeout(TICK, changed.changed()) => {}
+                Some(done) = running.join_next() => dialled = Some(done),
+            }
         }
     }
 }
@@ -651,6 +816,16 @@ fn path_of(connection: &Connection) -> (&'static str, Option<Duration>) {
     };
     let kind = if path.is_relay() { "relayed" } else { "direct" };
     (kind, Some(path.rtt()))
+}
+
+/// The relay that carries this connection now; `None` for a direct one.
+fn relay_of(connection: &Connection) -> Option<RelayUrl> {
+    let paths = connection.paths();
+    let path = paths.iter().find(|p| p.is_selected())?;
+    match path.remote_addr() {
+        TransportAddr::Relay(url) => Some(url.clone()),
+        _ => None,
+    }
 }
 
 pub fn is_label(label: &str) -> bool {

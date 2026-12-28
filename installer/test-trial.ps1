@@ -256,17 +256,26 @@ $steps = {
     Say '== own relay on this PC'
     if ($Rehearse -eq 'container') { $relay = 'http://alan-trial-pc:3340' } else { $relay = "http://${hostName}:3340" }
     [void](Ask-Pc relay_host @{ on = $true; url = $relay })
-    Check 'this PC uses it' { (Get-PcState).relay.own -eq $true } 40
+    Check 'this PC uses it at once' { (Get-PcState).relay.own -eq $true } 15
     Check 'so does the container' { (Get-NodeState two).relay.own -eq $true } 40
-    # A connection keeps the relay it was made with, so the container connects anew. No UDP comes in there any more,
-    # and iroh knows no other direct way: only a relay is left.
-    [void](Ask-Node two off)
-    Check 'the container is off' { (Get-NodeState two).power -eq 'off' -and (Get-Member two).path -ne 'direct' } 20
+    if (-not $Rehearse) {
+        Check 'Windows Firewall lets in its port, for Alan only' {
+            $rule = @(Get-OurFirewallRules | Where-Object { $_ -like '*|Name=Alan: relay TCP 3340|*' })
+            $rule.Count -eq 1 -and $rule[0] -like "*|Action=Allow|*|Dir=In|Protocol=6|*LPort=3340|*App=$program\alan-service.exe|*"
+        } 5
+    }
+    Check 'the direct connection stays direct' { (Get-Member two).path -eq 'direct' }
+    # From now on no UDP comes in there, so the open connection has to go on through a relay, and then through ours.
     [void](Invoke-Docker exec alan-trial-two-tools nft 'table inet trial { counter relayed {}; counter blocked {}; chain in { type filter hook input priority 0; iifname "eth0" meta l4proto udp counter name blocked drop; iifname "eth0" tcp sport 3340 counter name relayed; }; chain out { type filter hook output priority 0; oifname "eth0" tcp dport 3340 counter name relayed; }; }')
-    Switch-NodeOn two
-    Check 'it is on again, and hosts again' { (Ask-Node two host $hostedByTwo).ok } 20
-    Check 'without UDP the connection goes through a relay' { (Get-Member two).path -eq 'relayed' } 60
+    Check 'without UDP the open connection goes through a relay' { (Get-Member two).path -eq 'relayed' } 60
     Check 'both still name ours' { (Get-PcState).relay.own -and (Get-NodeState two).relay.own }
+    if ($data) {
+        Check 'and it moves to ours' {
+            $before = Get-RelayBytes
+            $script:moved = Use-Pc speed $ip.two 3980 down 3
+            $moved -like '*Mbit/s' -and (Get-RelayBytes) - $before -gt 3e6
+        } 45
+    }
     if ($data) {
         Check 'data arrives' { (Use-Pc open tcp $ip.two 3980) -eq 'open two' } 20
         $bytes = Get-RelayBytes
@@ -277,7 +286,9 @@ $steps = {
         Show-Speed (Get-Member two).path
     }
     [void](Ask-Pc relay_host @{ on = $false; url = $relay })
+    if (-not $Rehearse) { Check 'without the relay, its firewall rule is gone' { -not (@(Get-OurFirewallRules) -like '*relay TCP*') } 10 }
     [void](Ask-Pc off)
+    if (-not $Rehearse) { Check-Clean 'switched off' 15 }
 }
 
 $alsoRemove = {

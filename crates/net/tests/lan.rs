@@ -14,9 +14,12 @@ use alan_core::{
 use alan_net::{
     book::From,
     pipe::serve_connection,
+    store::RelayHost,
     util::{new_secret, unix_now},
 };
-use common::{Device, NOWHERE, Owner, World, address, connected, dial, dial_from, frame, udp, until};
+use common::{
+    Device, NOWHERE, Owner, World, address, connected, dial, dial_from, frame, free_port, udp, until,
+};
 use iroh::endpoint::Connection;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -158,7 +161,7 @@ async fn a_stranger_learns_and_reaches_nothing() {
     let (_endpoint, stranger) = dial(&world, &new_secret(), &one).await;
     let mut write = stranger.open_uni().await.unwrap();
     write
-        .write_all(&frame(&json!({"hello": {"protocol": 1, "rooms": [owner.room]}})))
+        .write_all(&frame(&json!({"hello": {"protocol": 2, "rooms": [owner.room]}})))
         .await
         .unwrap();
     // Also the room's own documents do not help.
@@ -173,7 +176,7 @@ async fn a_stranger_learns_and_reaches_nothing() {
     while let Ok(Some(n)) = read.read(&mut part).await {
         heard.extend_from_slice(&part[..n]);
     }
-    assert_eq!(heard, frame(&json!({"hello": {"protocol": 1, "rooms": []}})));
+    assert_eq!(heard, frame(&json!({"hello": {"protocol": 2, "rooms": []}})));
     closed(&stranger, 1, "403").await;
     one.gets_nothing().await;
 }
@@ -213,7 +216,7 @@ async fn a_member_who_breaks_the_rules_is_disconnected() {
     one.host(&owner.room, "game", &[Port::Udp(GAME)]);
     one.on().await;
 
-    let hello = frame(&json!({"hello": {"protocol": 1, "rooms": [owner.room]}}));
+    let hello = frame(&json!({"hello": {"protocol": 2, "rooms": [owner.room]}}));
     let too_long = [hello.clone(), 10_000_000u32.to_be_bytes().to_vec()].concat();
     let bad_label = json!({"hosted": [{"room": owner.room, "label": "a\u{202e}b", "ports": []}]});
     for bytes in [
@@ -309,7 +312,7 @@ async fn the_firewall_follows_what_is_hosted() {
     let owner = Owner::new(&one, &world.alan, "room", &[]);
     owner.give(&[&one]);
     let rules = || one.firewall.0.lock().unwrap().clone();
-    let ports = |ports: &[Port]| Some(ports.iter().copied().collect());
+    let ports = |ports: &[Port]| Some((ports.iter().copied().collect(), None));
     assert_eq!(rules(), None);
     one.on().await;
     assert_eq!(rules(), ports(&[]));
@@ -326,6 +329,79 @@ async fn the_firewall_follows_what_is_hosted() {
         rules().is_none() && one.state()["power"] == "off"
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_firewall_is_open_for_a_relay_only_while_it_runs() {
+    let world = World::new(NOWHERE);
+    let one = world.known(1);
+    let port = free_port();
+    let host = |on| {
+        let url = format!("http://127.0.0.1:{port}");
+        let wish = RelayHost { on, url };
+        one.book().change_settings(|s| s.relay_host = Some(wish)).unwrap();
+    };
+    let open = || one.firewall.0.lock().unwrap().clone().map(|(_, relay)| relay);
+    host(true);
+    one.on().await;
+    until(3, "opened", || open() == Some(Some(port))).await;
+    host(false);
+    until(3, "closed", || open() == Some(None)).await;
+
+    // Not for a relay that cannot start.
+    let other = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
+    host(true);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(open(), Some(None));
+    drop(other);
+    until(8, "opened later", || open() == Some(Some(port))).await;
+
+    one.ask(json!({"do": "off"})).await.unwrap();
+    until(5, "taken out", || open().is_none()).await;
+    let port_is_free = || std::net::TcpListener::bind(("0.0.0.0", port)).is_ok();
+    until(2, "and its port is free", port_is_free).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fixed_port_is_free_after_off_and_missing_it_is_said() {
+    let world = World::new(NOWHERE);
+    let port = free_port();
+    let one = world.device_with(tempfile::tempdir().unwrap(), new_secret(), port);
+    one.book()
+        .registered(address(&one.id, Ipv4Addr::new(10, 213, 1, 1)))
+        .unwrap();
+    let two = world.known(2);
+    let owner = Owner::new(&one, &world.alan, "room", &[&two]);
+    owner.give(&[&one, &two]);
+    two.on().await;
+    let bind = || std::net::UdpSocket::bind(("0.0.0.0", port));
+    for _ in 0..3 {
+        one.on().await;
+        connected(&[&one, &two]).await;
+        assert!(bind().is_err());
+        one.ask(json!({"do": "off"})).await.unwrap();
+        until(5, "off", || one.state()["power"] == "off").await;
+        // iroh lets go of it a moment later.
+        until(2, "its port is free", || bind().is_ok()).await;
+        until(2, "two knows it", || !two.sees(&one)).await;
+    }
+
+    let other = bind().unwrap();
+    one.ask(json!({"do": "on"})).await.unwrap();
+    until(15, "given up", || {
+        one.state()["problem"]["code"] == "port_in_use" && one.state()["power"] == "off"
+    })
+    .await;
+    // The button works: it waits for the port, and can be switched off meanwhile.
+    one.ask(json!({"do": "on"})).await.unwrap();
+    until(2, "waits", || one.state()["power"] == "starting").await;
+    one.ask(json!({"do": "off"})).await.unwrap();
+    until(2, "off at once", || one.state()["power"] == "off").await;
+    one.ask(json!({"do": "on"})).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(other);
+    until(5, "on", || one.state()["power"] == "on").await;
+    assert_eq!(one.state()["problem"], Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

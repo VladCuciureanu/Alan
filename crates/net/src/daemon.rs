@@ -1,19 +1,19 @@
 //! Everything together: power, the network while it is on, and what goes wrong.
 
 use std::{
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
     path::PathBuf,
     pin::pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use alan_core::{Id, RootKeys};
-use anyhow::Result;
-use iroh::{Endpoint, RelayMode, RelayUrl, Watcher, endpoint::Builder};
+use anyhow::{Context, Result};
+use iroh::{Endpoint, RelayMode, Watcher, endpoint::Builder};
 use serde_json::{Value, json};
 use tokio::{sync::watch, time::timeout};
 use tracing::{error, info, warn};
@@ -37,6 +37,8 @@ const TICK: Duration = Duration::from_millis(500);
 const MEASURE: Duration = Duration::from_secs(6);
 const CLOSE: Duration = Duration::from_secs(3);
 const AGAIN: Duration = Duration::from_secs(5);
+/// How long switching on waits for its port.
+const PORT_WAIT: Duration = Duration::from_secs(10);
 
 /// The address under which others reach this device through a forwarded port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +192,7 @@ impl Daemon {
     pub async fn stop(&self) {
         self.off();
         let mut power = self.power();
-        let _ = timeout(CLOSE + TICK, power.wait_for(|p| *p == "off")).await;
+        let _ = timeout(CLOSE + TICK * 2, power.wait_for(|p| *p == "off")).await;
     }
 
     /// Needs an address, so it can fail at once; later problems are in the state.
@@ -294,6 +296,10 @@ impl Daemon {
         }
         let mut builder = (options.endpoint)();
         if options.port != 0 {
+            tokio::select! {
+                free = wait_for_port(options.port) => free.map_err(|e| Failed("port_in_use", e))?,
+                () = &mut off => return Ok(()),
+            }
             let any = (Ipv4Addr::UNSPECIFIED, options.port);
             builder = builder.bind_addr(any).map_err(|e| no_internet(e.into()))?;
         }
@@ -302,7 +308,7 @@ impl Daemon {
         }
         let mut relays = None;
         if options.relays {
-            let own = own_relays(book);
+            let own = book.own_relays(None);
             let measuring = Relays::measure(&own, self.0.relay.clone());
             relays = tokio::select! {
                 relays = timeout(MEASURE, measuring) => relays.ok(),
@@ -317,11 +323,12 @@ impl Daemon {
         let adapter = (options.adapter)(&book.me, ip).map_err(adapter_failed)?;
         // From here on, whatever ends this takes our rules out of the system.
         let _rules = SystemRules(options);
-        let mut open = book.hosted_ports();
-        if let Err(e) = options.firewall.set(&open) {
+        let mut open = (book.hosted_ports(), None);
+        if let Err(e) = options.firewall.set(&open.0, open.1) {
             warn!("the system's firewall: {e:#}");
         }
-        let node = Node::bind(book.clone(), builder.relay_mode(mode), adapter.to_system).await;
+        let (to_system, home) = (adapter.to_system, self.0.relay.subscribe());
+        let node = Node::bind(book.clone(), builder.relay_mode(mode), to_system, home).await;
         let node = node.map_err(no_internet)?;
         let endpoint = node.endpoint().clone();
         if let Err(e) = options.names.set() {
@@ -333,11 +340,17 @@ impl Daemon {
         self.set_power("on");
 
         let of_book = book.clone();
+        // The port of the relay that runs here.
+        let hosted = watch::Sender::new(None);
         let relaying = async {
             match relays {
                 Some(relays) => {
                     relays
-                        .follow(endpoint.clone(), move || own_relays(&of_book))
+                        .follow(
+                            endpoint.clone(),
+                            move || of_book.own_relays(None),
+                            hosted.subscribe(),
+                        )
                         .await
                 }
                 None => std::future::pending().await,
@@ -351,11 +364,15 @@ impl Daemon {
         };
         // Without waiting inside, so that it cannot be overtaken by switching off.
         let firewall = async {
-            let mut changed = book.subscribe();
-            while changed.changed().await.is_ok() {
-                let new = book.hosted_ports();
+            let (mut changed, mut relay) = (book.subscribe(), hosted.subscribe());
+            loop {
+                tokio::select! {
+                    _ = changed.changed() => {}
+                    _ = relay.changed() => {}
+                }
+                let new = (book.hosted_ports(), *relay.borrow_and_update());
                 if new != open {
-                    if let Err(e) = options.firewall.set(&new) {
+                    if let Err(e) = options.firewall.set(&new.0, new.1) {
                         warn!("the system's firewall: {e:#}");
                     }
                     open = new;
@@ -365,13 +382,21 @@ impl Daemon {
         let result = tokio::select! {
             result = node.run(adapter.from_system) => result.map_err(adapter_failed),
             _ = async {
-                tokio::join!(relaying, external, firewall, keeper.follow(), keeper.do_duties(), host_relay(book))
+                tokio::join!(
+                    relaying,
+                    external,
+                    firewall,
+                    keeper.follow(),
+                    keeper.do_duties(),
+                    host_relay(book, &hosted)
+                )
             } => Ok(()),
             () = &mut off => Ok(()),
         };
         self.set_power("stopping");
-        // Tells the others, so that they need not wait for a timeout.
-        let _ = timeout(CLOSE, endpoint.close()).await;
+        drop(endpoint);
+        *lock(&self.0.node) = None;
+        node.close(CLOSE).await;
         self.0.names_failed.store(false, Relaxed);
         info!("off");
         result
@@ -471,26 +496,22 @@ fn open(options: &Options) -> Result<Keeper> {
     ))
 }
 
-/// The relays that the rooms' owners run, of the rooms that are on.
-fn own_relays(book: &Book) -> Vec<RelayUrl> {
-    let Some(rooms) = book.snapshot() else {
-        return Vec::new();
-    };
-    let on = rooms.rooms().filter(|r| r.is_on()).filter_map(|r| r.rules());
-    let mut relays: Vec<RelayUrl> = Vec::new();
-    for relay in on
-        .flat_map(|rules| &rules.relays)
-        .filter_map(|url| url.parse().ok())
-    {
-        if !relays.contains(&relay) {
-            relays.push(relay);
+/// Another program may have the port, or for a moment an earlier run of ours.
+async fn wait_for_port(port: u16) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+            Ok(_) => return Ok(()),
+            Err(e) if start.elapsed() > PORT_WAIT => {
+                return Err(e).with_context(|| format!("UDP port {port} is in use"));
+            }
+            Err(_) => tokio::time::sleep(TICK).await,
         }
     }
-    relays
 }
 
 /// Runs a relay here while the user wants one.
-async fn host_relay(book: &Arc<Book>) {
+async fn host_relay(book: &Arc<Book>, running: &watch::Sender<Option<u16>>) {
     let mut changed = book.subscribe();
     let wanted = || {
         book.settings()
@@ -508,7 +529,7 @@ async fn host_relay(book: &Arc<Book>) {
         };
         tokio::select! {
             () = other => {}
-            result = serve::serve(book.clone(), For::OwnRooms, port) => {
+            result = serve::serve(book.clone(), For::OwnRooms, port, running) => {
                 if let Err(e) = result {
                     warn!("relay: {e:#}");
                 }

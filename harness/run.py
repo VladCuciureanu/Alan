@@ -1,6 +1,8 @@
 """Alan in containers, with the control service running on this PC. Needs Docker, Node and Python 3.
 
     python run.py                runs every step and removes everything again
+    python run.py --as-built     with the images of the last run, whatever the sources say now
+    python run.py --relays       only what concerns relays
     python run.py --keep         leaves the containers running
     python run.py clean          only removes what an earlier run left
 
@@ -8,7 +10,7 @@ Containers: one (created the rooms), two (hosts OpenTTD), three (another room), 
 network of its own), attacker (a member without a filter), outsider (a stranger without a filter). Every name starts
 with alan-net-.
 """
-import base64, json, os, pathlib, re, shutil, subprocess, sys, time
+import base64, datetime, json, os, pathlib, re, shutil, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 RUN = HERE / "run"
@@ -93,7 +95,8 @@ def node(n, *args, entry="alan", extra=()):
 
 
 def daemon(n, on=True):
-    node(n, "daemon", "--state", "/state", "--control", CONTROL, "--alan", alan)
+    fixed = ["--port", "4243"] if n == "one" else []
+    node(n, "daemon", "--state", "/state", "--control", CONTROL, "--alan", alan, *fixed)
     if not until(15, lambda: "at /run" in logs(n)): raise SystemExit(logs(n))
     if on: switch_on(n)
 
@@ -156,6 +159,39 @@ def finds(n, game): return tool_ok(n, "python3", "/tools/discover.py", ip[n], "-
 def page(n, address): return "Alan test page" in tool(n, "curl", "-s", "-m", "6", f"http://{address}/")
 
 
+def as_root(n, *args):
+    """In the network of a container, with the rights to change it."""
+    return docker("run", "--rm", "--cap-add", "NET_ADMIN", "--network", f"container:alan-net-{n}", "alan-net-tools", *args)
+
+
+def block_udp(n):
+    """All but questions for names, on every way except Alan's own adapter."""
+    as_root(n, "sh", "-c", "for r in 'INPUT -i lo' 'OUTPUT -o lo' 'INPUT -i alan' 'OUTPUT -o alan' 'INPUT -p udp --sport 53' 'OUTPUT -p udp --dport 53';"
+            " do iptables -A $r -j ACCEPT; done; iptables -A INPUT -p udp -j DROP; iptables -A OUTPUT -p udp -j DROP")
+
+
+def through(n, port=3340):
+    """Bytes at this TCP port, there and back."""
+    out = as_root(n, "iptables", "-nvxL")
+    return sum(int(l.split()[1]) for l in out.splitlines() if re.search(rf"tcp (dpt|spt):{port}\b", l))
+
+
+def moves(n):
+    """With whom this device moved a connection to another relay, and how long each time took."""
+    found, start = [], {}
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", logs(n)).splitlines():
+        at = datetime.datetime.fromisoformat(line[:26]) if re.match(r"\d{4}-", line) else None
+        if m := re.search(r"moving to the relay \S+ with (\w+)", line): start[m[1]] = at
+        elif (m := re.search(r" connected to (\w+)", line)) and m[1] in start: found.append((m[1], (at - start.pop(m[1])).total_seconds()))
+    return found + [(other, None) for other in start]
+
+
+def load(n, address, seconds=60):
+    """Loads 3 MB through Alan. Returns the bytes that arrived."""
+    out = tool(n, "curl", "-s", "-m", str(seconds), "-o", "/dev/null", "-w", "%{size_download}", f"http://{address}:12346/load")
+    return int(out or 0)
+
+
 def capture(nodes, on=True):
     for n in nodes:
         tool(n, "pkill", "-f", "capture.py")
@@ -171,7 +207,7 @@ clean()
 if args == ["clean"]: sys.exit()
 shutil.rmtree(RUN / "nodes", ignore_errors=True); shutil.rmtree(RUN / "caps", ignore_errors=True)
 (RUN / "caps").mkdir(parents=True); (RUN / "worker.log").write_text("")
-for image in ("node", "tools", "openttd"):
+for image in () if "--as-built" in args else ("node", "tools", "openttd"):
     print("building", image, flush=True)
     docker("build", "-q", "-t", f"alan-net-{image}", "-f", HERE / f"images/{image}.Dockerfile", HERE.parent, timeout=1800)
 ip = {}
@@ -247,15 +283,74 @@ try:
     check("a restarted gateway comes back without its invite", until(40, lambda: page("two", m["ip"])))
 
     report("own relays")
+    LOAD = 3_000_000
+    background("two", "sh", "-c", f"mkdir -p /srv/load && head -c {LOAD} /dev/urandom > /srv/load/load && cd /srv/load && exec python3 -m http.server 12346")
+    want("two", "host", room=home, label="Load", ports=[{"proto": "tcp", "port": 12346}])
+    as_root("one", "sh", "-c", "iptables -A INPUT -p tcp --dport 3340; iptables -A OUTPUT -p tcp --sport 3340")
+    broken = lambda: sum(logs(n).count("disconnected from") for n in ("one", "two", "attacker"))
+    # The gateway has just been restarted.
+    until(30, lambda: "web-server" in online("one", home))
+    time.sleep(12)
+    lost = broken()
     want("one", "relay_host", on=True, url="http://alan-net-one:3340")
     own = lambda n: (state(n)["relay"] or {})
     check("two moves to the relay that one hosts", until(40, lambda: own("two") == {"host": "alan-net-one", "own": True}))
     check("so does three, through its own room", until(20, lambda: own("three").get("own")))
+    check("the hosting device uses its own at once", until(20, lambda: own("one").get("own")))
+    path = lambda n, name: online(n, home).get(name)
+    time.sleep(15)
+    check("no direct connection was made anew for it", broken() == lost and not any(map(moves, ("one", "two", "attacker"))))
+    check("a direct path stays in use", path("one", "Two") == "direct" and load("one", ip["two"]) == LOAD and path("one", "Two") == "direct")
+    block_udp("two")
+    check("without UDP they stay in touch", until(60, lambda: path("one", "Two") == path("two", "One") == "relayed"))
+    time.sleep(15)
+    before = through("one")
+    got = load("one", ip["two"])
+    moved = through("one") - before
+    check(f"the open connection uses the own relay: {got} bytes arrived, {moved} at its port", got == LOAD and moved > LOAD)
+    time.sleep(70)
+    moved = {n: moves(n) for n in ("one", "two", "attacker", "gateway")}
+    every = [(n, *move) for n in moved for move in moved[n]]
+    # Two's three connections. Others may have lost their direct path for a while, and then move too.
+    check(f"no connection moved twice, seconds without it: {moved}", len(every) >= 3 and len({m[:2] for m in every}) == len(every)
+          and all(took is not None and took < 1 for *_, took in every))
+    want("one", "off")
+    until(20, lambda: state("one")["power"] == "off")
+    switch_on("one")
+    took = until(100, lambda: own("one").get("own"))
+    check(f"after switching on, the hosting device uses its own again within {took} s", took and took < 15)
+    until(60, lambda: path("one", "Two"))
+    check("two and the later attacker are on the own relay", until(60, lambda: own("two").get("own") and own("attacker").get("own") and path("two", "Attacker") == "relayed"))
+    # The relay vanishes without a word.
+    docker("kill", "alan-net-one")
+    took = until(90, lambda: own("two").get("own") is False and own("attacker").get("own") is False and path("two", "Attacker") == "relayed"
+                 and load("attacker", ip["two"], 10) > 100_000)
+    check(f"they find each other through a public one within {took} s", took and took < 45)
+    docker("start", "alan-net-one"); docker("restart", "-t", "0", "alan-net-one-tools")
+    until(15, lambda: ask("one", "hello", protocol=1)["ok"])
+    switch_on("one")
+    took = until(120, lambda: own("two").get("own") and path("one", "Two"))
+    check(f"and use the own one again {took} s after it is back", took and took < 45)
+    as_root("one", "tc", "qdisc", "add", "dev", "eth0", "root", "netem", "delay", "2500ms")
+    time.sleep(25)
+    want("one", "off")
+    until(20, lambda: state("one")["power"] == "off")
+    as_root("one", "tc", "qdisc", "del", "dev", "eth0", "root")
+    docker("exec", "-d", "alan-net-one", "alan", "ctl", "--hold", '{"do":"on"}')
+    check("off and on again works with a fixed port, also after a choked network", until(20, lambda: state("one")["power"] == "on"))
+    until(60, lambda: path("one", "Two"))
     want("one", "relay_host", on=False, url="http://alan-net-one:3340")
     check("and back to a public one", until(60, lambda: own("two").get("own") is False))
+    check("the open connection too", until(60, lambda: load("one", ip["two"], 10) > 100_000))
+    as_root("two", "iptables", "-F")
+    check("and it becomes direct again", until(90, lambda: path("one", "Two") == "direct"))
     node("relay", "relay", "--state", "/state", "--control", CONTROL, "--alan", alan, "--join", invite("one", home))
     check("a relay on its own joins and answers", until(30, lambda: tool("relay", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:3340/") == "200"))
     docker("rm", "-f", "alan-net-relay-tools", "alan-net-relay")
+
+    want("two", "unhost", label="Load")
+
+    if "--relays" in args: raise SystemExit()
 
     report("a member without a filter")
     evil = lambda: node("attacker", "/state", "/state/connected.json", entry="evil")
@@ -357,6 +452,8 @@ try:
     docker("exec", "alan-net-two", "sh", "-c", holder)
     check("closing the connection that switched on switches off", until(10, lambda: state("two")["power"] == "off"))
     check("and resolv.conf is as before", "alan" not in docker("exec", "alan-net-two", "cat", "/etc/resolv.conf"))
+except SystemExit as e:
+    if e.code: raise
 finally:
     if "--keep" not in args:
         for n in ("one", "two", "three", "gateway", "attacker"):

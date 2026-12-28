@@ -16,6 +16,7 @@ use alan_core::{
     filter::{Filter, Hosted, Port},
     rooms::{Access, Change, Right, Room, Rooms},
 };
+use iroh::RelayUrl;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use tracing::{error, info, warn};
@@ -315,6 +316,23 @@ impl Book {
         let peer = inner.access.as_ref().and_then(|a| a.peers.get(id));
         peer.map(|p| p.rooms.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// The relays that owners run: of the rooms shared with this device, or of all rooms that are on.
+    pub fn own_relays(&self, with: Option<&Id>) -> Vec<RelayUrl> {
+        let shared = with.map(|id| self.shared_rooms(id));
+        let wanted = |r: &&Room| shared.as_ref().is_none_or(|rooms| rooms.contains(&r.id()));
+        let inner = lock(&self.inner);
+        let on = inner.rooms.iter().flat_map(Rooms::rooms).filter(|r| r.is_on());
+        let mut relays: Vec<RelayUrl> = Vec::new();
+        for url in on.filter(wanted).filter_map(Room::rules).flat_map(|r| &r.relays) {
+            if let Ok(url) = url.parse()
+                && !relays.contains(&url)
+            {
+                relays.push(url);
+            }
+        }
+        relays
     }
 
     pub fn documents(&self, rooms: &[Id]) -> Vec<Envelope> {

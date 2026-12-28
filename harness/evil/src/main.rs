@@ -45,7 +45,7 @@ impl Evil {
         let (evil, c) = (self.clone(), connection.clone());
         tokio::spawn(async move {
             let mut stream = c.open_uni().await?;
-            stream.write_all(&frame(&json!({"hello": {"protocol": 1, "rooms": evil.rooms}}))).await?;
+            stream.write_all(&frame(&json!({"hello": {"protocol": 2, "rooms": evil.rooms}}))).await?;
             for document in &evil.documents {
                 stream.write_all(&frame(&json!({"doc": document}))).await?;
             }

@@ -96,6 +96,16 @@ that it believes both share. Then documents of these rooms (never of others) in 
 change. Limits on size, count and rate. Packets travel as QUIC datagrams once both sides permit each other.
 A device that is not permitted is disconnected with code 403, except while it presents a valid `join`.
 
+The protocol version is 2 since the frame `{"relay": url|null}`: the relay at which the sender can be reached, told only if it
+is in the rules of a room that both share. iroh cannot move an open connection to another relay, and dials a device only through
+the relay in use while it is connected to it. So a connection that has been relayed for 5 s elsewhere than at an owner's relay
+that both can use is closed with code 2 and dialled again at once through that relay: by the lower id, or by the only one that
+is not at home there. Never while it is direct, and not again for 1 minute, then 2, up to 15. Without an owner's relay, each
+returns to the nearest public one, and connections follow after their timeout (15 s).
+
+A relay that a device runs serves only the members of rooms whose key is on that device; `alan relay` serves those of all its
+rooms. Who is removed is put out at once. Strangers get a place at the door for seconds only (512, of these 128 per source).
+
 ## Control service (Worker)
 
 Base address from configuration (`control` in the app's config). JSON over HTTPS.
@@ -199,7 +209,7 @@ and `owner` (true for the device in `created_by`). App and service must have
 the same version, else the window does not connect. The pipe's owner may be SYSTEM or the Administrators group.
 
 Problem codes: `no_internet`, `control_down`, `range_in_use`, `adapter_failed`, `clock_wrong`, `update_needed`,
-`identity_damaged`, `name_lookup_bypassed`.
+`identity_damaged`, `name_lookup_bypassed`, `port_in_use` (a fixed UDP port is still taken after 10 s; Alan is off then).
 
 ## Windows service
 
@@ -210,7 +220,8 @@ owner's `alan.key` is put into that folder as a plain file by an administrator a
 
 While on, and never otherwise: one name rule (NRPT, own id, gone after a restart of Windows) and firewall rules in the group
 `Alan` on our adapter only: a block for the never-open ports, and one permission per hosted port from `10.213.0.0/16`. A crash
-makes Windows start the service once more, which cleans up.
+makes Windows start the service once more, which cleans up. One more rule of the group is not tied to the adapter, and exists
+only while a relay listens here: `Alan: relay TCP <port>`, incoming, from anywhere, for `alan-service.exe` and this port only.
 
 The adapter belongs to the whole PC: while Alan is on, programs of every Windows user on it can use the network. An elevated
 client counts as one only if it opened the pipe with SECURITY_IDENTIFICATION and static tracking.

@@ -249,7 +249,7 @@ async fn a_join_past_the_service_stops_no_change() {
     let (_endpoint, connection) = dial(&world, &other, &one).await;
     let mut stream = connection.open_uni().await.unwrap();
     for part in [
-        json!({"hello": {"protocol": 1, "rooms": [home]}}),
+        json!({"hello": {"protocol": 2, "rooms": [home]}}),
         json!({"doc": join}),
     ] {
         stream.write_all(&frame(&part)).await.unwrap();
@@ -282,7 +282,7 @@ async fn strangers_do_not_use_up_the_requests() {
         let Ok(mut stream) = connection.open_uni().await else {
             continue;
         };
-        let hello = json!({"hello": {"protocol": 1, "rooms": [home]}});
+        let hello = json!({"hello": {"protocol": 2, "rooms": [home]}});
         let _ = stream.write_all(&frame(&hello)).await;
         while connection.close_reason().is_none() {
             let (invite, device) = (new_secret(), new_secret());

@@ -6,9 +6,9 @@ use alan_core::filter::Port;
 use anyhow::Result;
 
 pub trait Firewall: Send + Sync {
-    /// Called when the adapter is up and when the hosted ports change. Replaces everything that was set before, also
-    /// what a crash left behind.
-    fn set(&self, hosted: &BTreeSet<Port>) -> Result<()>;
+    /// Called when the adapter is up and when something changes. Replaces everything that was set before, also what a
+    /// crash left behind. `relay`: the TCP port of the relay that runs here.
+    fn set(&self, hosted: &BTreeSet<Port>, relay: Option<u16>) -> Result<()>;
     fn clear(&self);
 }
 
@@ -16,7 +16,7 @@ pub trait Firewall: Send + Sync {
 pub struct NoFirewall;
 
 impl Firewall for NoFirewall {
-    fn set(&self, _: &BTreeSet<Port>) -> Result<()> {
+    fn set(&self, _: &BTreeSet<Port>, _: Option<u16>) -> Result<()> {
         Ok(())
     }
 

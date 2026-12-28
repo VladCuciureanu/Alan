@@ -1,4 +1,4 @@
-//! Rules of Windows Firewall for our adapter, in a group of their own.
+//! Rules of Windows Firewall in a group of their own: for our adapter, and for the relay while one runs here.
 
 use std::{collections::BTreeSet, mem::ManuallyDrop, time::Duration};
 
@@ -35,10 +35,18 @@ struct Rule {
     protocol: i32,
     ports: Option<String>,
     from: &'static str,
+    /// What a rule is tied to. The relay is reached from outside, so its rule is for this program instead.
+    only_for: OnlyFor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnlyFor {
+    OurAdapter,
+    ThisProgram,
 }
 
 /// A block wins over every permission, also over those that games got from the user.
-fn rules(hosted: &BTreeSet<Port>) -> Vec<Rule> {
+fn rules(hosted: &BTreeSet<Port>, relay: Option<u16>) -> Vec<Rule> {
     let never: Vec<String> = NEVER_OPEN.iter().map(u16::to_string).collect();
     let block = |(protocol, name)| Rule {
         name: format!("Alan: never open ({name})"),
@@ -46,6 +54,7 @@ fn rules(hosted: &BTreeSet<Port>) -> Vec<Rule> {
         protocol,
         ports: Some(never.join(",")),
         from: "*",
+        only_for: OnlyFor::OurAdapter,
     };
     let allow = |port: &Port| {
         let (protocol, name, port) = match port {
@@ -59,17 +68,30 @@ fn rules(hosted: &BTreeSet<Port>) -> Vec<Rule> {
             protocol,
             ports: port,
             from: MEMBERS,
+            only_for: OnlyFor::OurAdapter,
         }
     };
+    let relay = relay.map(|port| Rule {
+        name: format!("Alan: relay TCP {port}"),
+        allow: true,
+        protocol: 6,
+        ports: Some(port.to_string()),
+        from: "*",
+        only_for: OnlyFor::ThisProgram,
+    });
     let blocks = [(6, "TCP"), (17, "UDP")].map(block);
-    blocks.into_iter().chain(hosted.iter().map(allow)).collect()
+    blocks
+        .into_iter()
+        .chain(hosted.iter().map(allow))
+        .chain(relay)
+        .collect()
 }
 
 pub struct WindowsFirewall;
 
 impl Firewall for WindowsFirewall {
-    fn set(&self, hosted: &BTreeSet<Port>) -> Result<()> {
-        let wanted = rules(hosted);
+    fn set(&self, hosted: &BTreeSet<Port>, relay: Option<u16>) -> Result<()> {
+        let wanted = rules(hosted, relay);
         with_com(move || {
             let all = policy()?;
             let adapter = only(adapter::NAME)?;
@@ -195,7 +217,13 @@ fn build(rule: &Rule, adapter: &VARIANT) -> Result<INetFwRule> {
         new.SetRemoteAddresses(&BSTR::from(rule.from))?;
         new.SetDirection(NET_FW_RULE_DIR_IN)?;
         new.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
-        new.SetInterfaces(adapter).context("our adapter")?;
+        match rule.only_for {
+            OnlyFor::OurAdapter => new.SetInterfaces(adapter).context("our adapter")?,
+            OnlyFor::ThisProgram => {
+                let program = std::env::current_exe()?;
+                new.SetApplicationName(&BSTR::from(program.to_str().context("this program's path")?))?;
+            }
+        }
         new.SetAction(if rule.allow {
             NET_FW_ACTION_ALLOW
         } else {
@@ -212,14 +240,14 @@ mod tests {
 
     #[test]
     fn what_is_never_open_is_blocked_and_what_is_hosted_is_allowed() {
-        let none = rules(&BTreeSet::new());
+        let none = rules(&BTreeSet::new(), None);
         assert_eq!(none.len(), 2);
         for rule in &none {
             assert!(!rule.allow && rule.from == "*");
             assert_eq!(rule.ports.as_deref(), Some("135,137,138,139,445,3389,5985,5986"));
         }
         let hosted = [Port::Tcp(3979), Port::Udp(3979), Port::Ping];
-        let new = rules(&hosted.into_iter().collect());
+        let new = rules(&hosted.into_iter().collect(), None);
         assert_eq!(new[..2], none);
         let seen: Vec<_> = new[2..]
             .iter()
@@ -232,6 +260,45 @@ mod tests {
         ];
         assert_eq!(seen, expected);
         assert!(new.iter().all(|r| r.name.starts_with("Alan: ")));
+        assert!(new.iter().all(|r| r.only_for == OnlyFor::OurAdapter));
+    }
+
+    #[test]
+    fn only_a_relay_is_open_to_others_and_only_at_its_port() {
+        let with = rules(&BTreeSet::new(), Some(3340));
+        assert_eq!(with[..2], rules(&BTreeSet::new(), None));
+        let relay = Rule {
+            name: "Alan: relay TCP 3340".into(),
+            allow: true,
+            protocol: 6,
+            ports: Some("3340".into()),
+            from: "*",
+            only_for: OnlyFor::ThisProgram,
+        };
+        assert_eq!(with[2..], [relay]);
+    }
+
+    #[test]
+    fn windows_ties_the_relay_to_this_program_and_port() {
+        with_com(|| {
+            let rule = &rules(&BTreeSet::new(), Some(3340))[2];
+            // Must not need our adapter: Windows knows none by this name.
+            let made = build(rule, &only("alan-no-such-adapter")?)?;
+            unsafe {
+                let program = std::env::current_exe()?;
+                assert_eq!(made.ApplicationName()?.to_string(), program.to_str().unwrap());
+                assert_eq!(made.Grouping()?, GROUP);
+                assert_eq!(
+                    (made.Protocol()?, made.LocalPorts()?.to_string()),
+                    (6, "3340".into())
+                );
+                assert_eq!(made.Direction()?, NET_FW_RULE_DIR_IN);
+                assert_eq!(made.Action()?, NET_FW_ACTION_ALLOW);
+                assert!(!made.EdgeTraversal()?.as_bool());
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// Makes the rules without adding them, which needs no rights, and reads this PC's list.
@@ -252,6 +319,7 @@ mod tests {
                 &[Port::Tcp(25565), Port::Udp(3979), Port::Ping]
                     .into_iter()
                     .collect(),
+                None,
             ) {
                 let made = build(&rule, &adapter)?;
                 unsafe {
@@ -283,7 +351,7 @@ mod tests {
             }
             // An adapter that is not there is an error, and not a rule for all adapters.
             let nowhere = only("alan-no-such-adapter")?;
-            assert!(build(&rules(&BTreeSet::new())[0], &nowhere).is_err());
+            assert!(build(&rules(&BTreeSet::new(), None)[0], &nowhere).is_err());
             let found = ours(&policy()?)?;
             assert!(found.is_empty(), "{found:?}");
             Ok(())

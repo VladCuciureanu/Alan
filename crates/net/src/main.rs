@@ -19,7 +19,10 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use iroh::{Endpoint, endpoint::presets};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    sync::watch,
+};
 use tracing::{info, warn};
 
 /// The public Alan key that this program was built for.
@@ -426,7 +429,8 @@ async fn relay(options: Options, codes: &[String], port: u16) -> Result<()> {
     let keeper = daemon.keeper()?;
     let work = async {
         join_all(&daemon, codes).await?;
-        let serving = serve::serve(keeper.book.clone(), For::AllRooms, port);
+        let running = watch::Sender::new(None);
+        let serving = serve::serve(keeper.book.clone(), For::AllRooms, port, &running);
         tokio::select! {
             result = serving => result,
             () = keeper.follow() => Ok(()),

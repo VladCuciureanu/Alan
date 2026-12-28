@@ -17,6 +17,8 @@ data-encoding = "2"
 etherparse = "0.21.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4"
+http-body-util = "0.1"
+hyper = "1"
 iroh = { version = "1.7.0", features = ["unstable-net-report"] }
 iroh-relay = { version = "1.7.0", features = ["server"] }
 netdev = "0.48"

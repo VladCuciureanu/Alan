@@ -24,11 +24,15 @@ const TRY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often the connection to the home relay is looked at, and how often all relays are measured.
 const LOOK: Duration = Duration::from_secs(5);
 const RECHECK: Duration = Duration::from_secs(120);
+/// The same for the rooms' own relays while none of them is in use.
+const RECHECK_OWN: Duration = Duration::from_secs(20);
 const HOME_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The relay in use, for display.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Home {
+    #[serde(skip)]
+    pub url: RelayUrl,
     pub host: String,
     /// Whether it is one of the rooms' own.
     pub own: bool,
@@ -65,31 +69,55 @@ impl Relays {
     }
 
     /// Adds the address helpers, then follows changes: in the rooms' own relays, and in what can be reached.
-    pub async fn follow(mut self, endpoint: Endpoint, own: impl Fn() -> Vec<RelayUrl>) {
+    /// `hosted`: the port of the relay that runs here, if any.
+    pub async fn follow(
+        mut self,
+        endpoint: Endpoint,
+        own: impl Fn() -> Vec<RelayUrl>,
+        mut hosted: watch::Receiver<Option<u16>>,
+    ) {
         if self.home.is_some() {
             self.add_helpers(&endpoint).await;
         }
         let mut last_check = Instant::now();
+        let mut last_own_check = Instant::now();
+        let mut here = false;
         let mut lost_since: Option<Instant> = None;
         while !endpoint.is_closed() {
-            tokio::time::sleep(LOOK).await;
+            // Everybody measures too early for a relay that starts together with this device.
+            let started = tokio::select! {
+                () = tokio::time::sleep(LOOK) => false,
+                Ok(_) = hosted.wait_for(Option::is_some), if !here => true,
+            };
+            here = hosted.borrow_and_update().is_some();
             let status = endpoint.home_relay_status().get();
             if status.iter().any(|s| s.is_connected()) {
                 lost_since = None;
-                self.shown.send_replace(self.home());
+                self.show(self.home());
             } else {
                 lost_since.get_or_insert_with(Instant::now);
-                self.shown.send_replace(None);
+                self.show(None);
             }
             let lost = lost_since.is_some_and(|since| since.elapsed() > HOME_TIMEOUT);
             let own = configs(&own());
             let changed = own != self.own;
-            if !lost && !changed && last_check.elapsed() < RECHECK {
+            if !lost && !changed && !started && last_check.elapsed() < RECHECK {
+                if !self.uses_own() && last_own_check.elapsed() > RECHECK_OWN {
+                    last_own_check = Instant::now();
+                    let best = self.first_own().await;
+                    if best.is_some() {
+                        self.switch(&endpoint, best).await;
+                    }
+                }
                 continue;
             }
             self.own = own;
+            if changed || started {
+                self.broken = None;
+            }
             self.broken = match self.home.clone() {
-                Some(home) if lost => Some((home, Instant::now())),
+                // One that is only gone may be back at any time.
+                Some(home) if lost => connect_time(&home).await.map(|_| (home, Instant::now())),
                 _ => self.broken.take().filter(|(_, at)| at.elapsed() < RECHECK),
             };
             let best = self.choose().await;
@@ -103,20 +131,32 @@ impl Relays {
 
     /// The first of the rooms' own relays that can be reached, else the nearest public one.
     async fn choose(&self) -> Option<RelayUrl> {
-        let usable = |relays: &[Arc<RelayConfig>]| -> Vec<_> {
-            let broken = self.broken.as_ref().map(|(url, _)| url);
-            relays
-                .iter()
-                .filter(|r| Some(&r.url) != broken)
-                .cloned()
-                .collect()
-        };
-        let own = measure(&usable(&self.own)).await;
-        let first = self.own.iter().find(|r| own.iter().any(|(url, _)| *url == r.url));
-        match first {
-            Some(relay) => Some(relay.url.clone()),
-            None => nearest(&measure(&usable(&self.public)).await, self.home.as_ref()),
+        match self.first_own().await {
+            Some(own) => Some(own),
+            None => nearest(&measure(&self.usable(&self.public)).await, self.home.as_ref()),
         }
+    }
+
+    async fn first_own(&self) -> Option<RelayUrl> {
+        let reached = measure(&self.usable(&self.own)).await;
+        let mut own = self.own.iter().map(|r| &r.url);
+        own.find(|url| reached.iter().any(|(reached, _)| reached == *url))
+            .cloned()
+    }
+
+    fn usable(&self, relays: &[Arc<RelayConfig>]) -> Vec<Arc<RelayConfig>> {
+        let broken = self.broken.as_ref().map(|(url, _)| url);
+        relays
+            .iter()
+            .filter(|r| Some(&r.url) != broken)
+            .cloned()
+            .collect()
+    }
+
+    fn uses_own(&self) -> bool {
+        self.home
+            .as_ref()
+            .is_some_and(|home| self.own.iter().any(|r| r.url == *home))
     }
 
     async fn switch(&mut self, endpoint: &Endpoint, new: Option<RelayUrl>) {
@@ -145,10 +185,10 @@ impl Relays {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let home = self.home();
-        if let Some(Home { host, own }) = &home {
+        if let Some(Home { host, own, .. }) = &home {
             info!("relay: {host} ({})", if *own { "own" } else { "public" });
         }
-        self.shown.send_replace(home);
+        self.show(home);
         for relay in self.public.iter().filter(|r| Some(&r.url) != self.home.as_ref()) {
             endpoint
                 .insert_relay(helper_name(&relay.url), relay.clone())
@@ -156,10 +196,19 @@ impl Relays {
         }
     }
 
+    fn show(&self, new: Option<Home>) {
+        self.shown.send_if_modified(|old| {
+            let changed = *old != new;
+            *old = new;
+            changed
+        });
+    }
+
     fn home(&self) -> Option<Home> {
         self.home.as_ref().map(|home| Home {
+            url: home.clone(),
             host: host(home).into(),
-            own: self.own.iter().any(|r| r.url == *home),
+            own: self.uses_own(),
         })
     }
 
