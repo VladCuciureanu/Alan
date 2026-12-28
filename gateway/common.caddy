@@ -1,5 +1,5 @@
 {
-	admin unix//run/alan/caddy.sock
+	admin unix//run/caddy/caddy.sock
 	auto_https off
 	persist_config off
 	servers {
@@ -15,7 +15,13 @@
 
 (site) {
 	bind 127.0.0.1
-	tls /tls/server.pem /tls/server.pem
+	# Upgrades other than WebSockets, and CONNECT, could open a tunnel past the rules here.
+	@tunnel `method("CONNECT", "TRACE") || (header({"Upgrade": "*"}) && !header_regexp("Upgrade", "(?i)^websocket$"))`
+	respond @tunnel 400
+	@websocket header_regexp Upgrade (?i)^websocket$
+	request_header @websocket Upgrade websocket
+	request_header -HTTP2-Settings
+	tls /proxy/tls/server.pem /proxy/tls/server.pem
 }
 
 (backend) {

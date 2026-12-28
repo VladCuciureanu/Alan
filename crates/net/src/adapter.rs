@@ -1,12 +1,12 @@
 //! The TUN adapter, joined to the node by two channels of IPv4 packets. Tests put their own ends in its place.
 
-use std::{io, net::Ipv4Addr, sync::Arc};
+use std::{fs, io, net::Ipv4Addr, path::Path, sync::Arc, thread, time::Duration};
 
 use alan_core::Id;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use tokio::sync::mpsc;
 use tracing::{error, warn};
-use tun_rs::DeviceBuilder;
+use tun_rs::{AsyncDevice, DeviceBuilder};
 
 pub const NAME: &str = "alan";
 /// Fits the smallest datagram that a connection carries (about 1160 bytes) before it has measured its path.
@@ -35,7 +35,34 @@ pub fn open(id: &Id, ip: Ipv4Addr) -> Result<Adapter> {
     let device = platform(builder, id)?
         .build_async()
         .context("cannot create the network adapter (it needs admin rights or NET_ADMIN)")?;
+    Ok(connect(device))
+}
 
+/// Opens an adapter that somebody else has created for this user, and configures nothing, so it needs no rights.
+/// Writes our address into `address_file`, and waits until the adapter has it.
+pub fn open_existing(address_file: &Path, ip: Ipv4Addr) -> Result<Adapter> {
+    fs::write(address_file, ip.to_string()).context("cannot ask for the address")?;
+    let has_address = || {
+        let interfaces = netdev::get_interfaces().into_iter();
+        let mut ours = interfaces.filter(|i| i.name == NAME).flat_map(|i| i.ipv4);
+        ours.any(|net| net.addr() == ip)
+    };
+    let mut waits = 0..100;
+    while !has_address() {
+        ensure!(
+            waits.next().is_some(),
+            "the prepared network adapter did not get the address {ip}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    let builder = DeviceBuilder::new().name(NAME).inherit_enable_state();
+    let device = builder
+        .build_async()
+        .context("cannot open the prepared network adapter")?;
+    Ok(connect(device))
+}
+
+fn connect(device: AsyncDevice) -> Adapter {
     let device = Arc::new(device);
     let (to_system, mut outgoing) = mpsc::channel::<Vec<u8>>(QUEUE);
     let (incoming, from_system) = mpsc::channel(QUEUE);
@@ -62,10 +89,10 @@ pub fn open(id: &Id, ip: Ipv4Addr) -> Result<Adapter> {
         }
         reading.abort();
     });
-    Ok(Adapter {
+    Adapter {
         to_system,
         from_system,
-    })
+    }
 }
 
 #[cfg(windows)]

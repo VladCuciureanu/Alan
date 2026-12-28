@@ -5,6 +5,7 @@ client.py http IP SNI|- REQUEST           one TLS request, sent as it is; SNI "p
 client.py cert IP SNI                     serial number of the certificate
 client.py hold IP PORT COUNT [SECONDS]    opens connections and tells how many are served
 client.py ws IP HOST PATH ORIGIN SECONDS  a WebSocket that asks once a second, and how many answers came
+client.py h2 IP HOST PROTOCOL              CONNECT with a protocol over HTTP/2 (RFC 8441): is it offered, and the answer
 """
 import base64, os, socket, ssl, struct, sys, time
 what, ip, *rest = sys.argv[1:]
@@ -74,3 +75,24 @@ elif what == "ws":
             answers += 1; last = frame[2:].decode(errors="replace")
             time.sleep(1)
     print(status, answers, last)
+elif what == "h2":
+    c = ssl._create_unverified_context(); c.set_alpn_protocols(["h2"])
+    s = c.wrap_socket(socket.create_connection((ip, 443), 8), server_hostname=rest[0]); s.settimeout(3)
+    def frame(kind, flags, stream, data): s.sendall(struct.pack("!I", len(data))[1:] + bytes([kind, flags]) + struct.pack("!I", stream) + data)
+    s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"); frame(4, 0, 0, b"")
+    fields = ((":method", "CONNECT"), (":protocol", rest[1]), (":scheme", "https"), (":path", "/browser/socket/6112"), (":authority", rest[0]))
+    frame(1, 4, 1, b"".join(b"\0" + bytes([len(a)]) + a.encode() + bytes([len(b)]) + b.encode() for a, b in fields))
+    offered, answer, data = False, "none", b""
+    try:
+        while answer == "none":
+            while len(data) < 9 or len(data) < 9 + int.from_bytes(data[:3], "big"):
+                part = s.recv(65536)
+                if not part: raise OSError
+                data += part
+            size = int.from_bytes(data[:3], "big"); kind, flags, body = data[3], data[4], data[9:9 + size]; data = data[9 + size:]
+            if kind == 4 and not flags & 1:
+                offered = any(body[i:i + 6] == b"\0\x08\0\0\0\x01" for i in range(0, size, 6))
+            if kind == 1: answer = {0x88: "200", 0x8c: "400"}.get(body[0], body[:12].hex())
+            if kind in (3, 7): answer = f"refused, code {body[-1]}"
+    except OSError: pass
+    print("offered" if offered else "not offered", answer)

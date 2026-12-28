@@ -82,6 +82,9 @@ enum Command {
         forward: Vec<Forward>,
         #[arg(long, default_value = "game server")]
         label: String,
+        /// The adapter exists already: writes the address it needs into this file, and configures nothing
+        #[arg(long)]
+        address_file: Option<PathBuf>,
     },
     /// Relays for all members of the rooms that this device is in
     Relay {
@@ -266,8 +269,13 @@ async fn main() -> Result<()> {
             host,
             forward,
             label,
+            address_file,
         } => {
-            let daemon = Daemon::new(options(device, Some(port), true)?)?;
+            let mut options = options(device, Some(port), true)?;
+            if let Some(file) = address_file {
+                options.adapter = Box::new(move |_, ip| adapter::open_existing(&file, ip));
+            }
+            let daemon = Daemon::new(options)?;
             gateway(&daemon, &join, name, host, forward, label).await
         }
         Command::Relay { device, join, port } => relay(options(device, None, true)?, &join, port).await,
