@@ -1,0 +1,26 @@
+name: alan-gateway-${LABEL:?see .env.example}
+
+services:
+  gateway:
+    extends: {file: ../gateway.yml, service: gateway}
+    command: [--name, "${LABEL}", --label, "${LABEL:?see .env.example}", --port, "${ALAN_PORT}", --external, "${ALAN_EXTERNAL:-auto}"]
+    environment:
+      SITE: ${SITE:?see .env.example}
+      UPSTREAM: ${UPSTREAM:?see .env.example}
+    volumes:
+      # The device's key, and so its address. Do not delete this volume.
+      - state:/state
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${TLS_FOLDER:-./tls}:/tls:ro
+    networks: [internet, game]
+
+networks:
+  # Of this gateway alone, so that gateways do not see each other.
+  internet:
+  # Only what this gateway passes on may be here. Never a database.
+  game:
+    name: ${GAME_NETWORK:?see .env.example}
+    external: true
+
+volumes:
+  state:

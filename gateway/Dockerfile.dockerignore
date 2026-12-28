@@ -1,0 +1,7 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates/core
+!crates/net
+!gateway/start.sh
+!gateway/common.caddy

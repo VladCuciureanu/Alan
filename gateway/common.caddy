@@ -1,0 +1,35 @@
+{
+	admin unix//run/alan/caddy.sock
+	auto_https off
+	persist_config off
+	servers {
+		protocols h1 h2
+		# The name in the TLS handshake and the one in the request must be the same.
+		strict_sni_host on
+		timeouts {
+			read_header 10s
+			idle 5m
+		}
+	}
+}
+
+(site) {
+	bind 127.0.0.1
+	tls /tls/server.pem /tls/server.pem
+}
+
+(backend) {
+	# Without this, a renewed certificate would cut off everybody who is playing in a browser.
+	stream_close_delay 24h
+}
+
+# Any other name, or none: the connection is closed without an answer.
+http://:8080 {
+	bind 127.0.0.1
+	abort
+}
+
+https://:8443 {
+	import site
+	abort
+}
