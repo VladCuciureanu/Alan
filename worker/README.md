@@ -34,6 +34,9 @@ a password manager.
 
 ## Deploy
 
+Live since 2026-12-29 at `https://desk.example.com`. What follows is how that was done; later changes are step 1 and
+`npx wrangler deploy`.
+
 By the owner. The id of the owner's device must be in `ADMIN_IDS`: every other new device needs an invite, and without a
 first room there are none.
 
@@ -56,14 +59,17 @@ first room there are none.
    Move `address-key.json` to a password manager and delete it here. Later deploys are `npx wrangler deploy`; the secret stays.
    `npx wrangler secret put ADDRESS_KEY` asks for a new value.
 4. In the Cloudflare dashboard, open the domain and create a rate limiting rule:
-   - when `URI Path` starts with `/`, so that it covers everything, `/i` and `/v1/health` too
+   - expression `(starts_with(http.request.uri.path, "/v1/")) or (http.request.uri.path eq "/i")`: all of Alan's own paths,
+     and none of the other sites on the domain. On example.com the MyGame launcher downloads its files, far more than
+     40 in 10 seconds.
    - more than 40 requests in 10 seconds from one address
    - block, for 10 seconds
 
 ### What the rule can do
 
 The free plan has [one rule](https://developers.cloudflare.com/waf/rate-limiting-rules/). It can look at the path only, not
-at the host, so it also applies to other sites on the same domain. It counts per address over 10 seconds and blocks for 10
+at the host, so it also applies to other sites on the same domain. Other paths of ours only answer 404, but
+they count towards the daily quota and are not limited. It counts per address over 10 seconds and blocks for 10
 seconds; no other periods are offered. Each data center
 [counts for itself](https://developers.cloudflare.com/waf/rate-limiting-rules/request-rate/).
 
