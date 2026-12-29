@@ -2,21 +2,21 @@ import { iconColors } from './look.ts'
 import { backend } from './backend.ts'
 import { app, connect, go, openDialog, people, wish, wished, closeDialog } from './app.ts'
 import { createDialog, hostDialog, hostRooms, joinDialog } from './dialogs.ts'
-import { clean, h, icon } from './dom.ts'
+import { type Child, clean, h, icon } from './dom.ts'
 import { menuButton, openMenu } from './menu.ts'
 import type { Power } from './model.ts'
 import { actions, button, copy, icons, logo } from './parts.ts'
 import { explain, list, t } from './text/index.ts'
 
-/** Alan's name, which moves the window, and the menus. The first steps have no menus yet. */
-export function casing(menus = true) {
+/** Alan's name, which moves the window, and the menus. `instead`: what the first start has in their place. */
+export function casing(instead?: Child) {
   const move = (event: PointerEvent) => event.button === 0 && !(event.target as Element).closest('button') && void backend.titleBar('drag')
   const control = (act: 'minimize' | 'close', label: string) => h('button', { type: 'button', 'aria-label': label, title: label, onclick: () => void backend.titleBar(act) }, icon(icons[act]))
   return h(
     'header',
     { class: 'casing', 'data-key': 'casing', onpointerdown: move },
-    h('div', { class: 'mark' }, logo(), h('span', { class: 'wordmark' }, 'Alan'), h('span', { class: 'controls' }, control('minimize', t('minimize')), control('close', t('closeAlan')))),
-    menus && menuBar(),
+    h('div', { class: 'mark' }, instead ?? [logo(), h('span', { class: 'wordmark' }, 'Alan')], h('span', { class: 'controls' }, control('minimize', t('minimize')), control('close', t('closeAlan')))),
+    !instead && menuBar(),
   )
 }
 

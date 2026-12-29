@@ -3,64 +3,66 @@ import { type Child, clean, h, icon } from './dom.ts'
 import { type Game, games, parsePorts, toSlug } from './games.ts'
 import { parseInvite } from './invite.ts'
 import type { Port, Room } from './model.ts'
-import { actions, button, copy, field, form, helpText, icons, problems, radios, select, submit, textInput } from './parts.ts'
+import { actions, button, copy, field, form, helpText, icons, problems, radios, select, stacked, submit, textInput } from './parts.ts'
 import { dateTime, t } from './text/index.ts'
 
 const cancel = (label = t('cancel')) => button(label, closeDialog)
 
-/** The part of joining that the first start and the dialog share. Only the button joins. */
-export function joinForm(given = '', dismiss: Child = null) {
+/** The part of joining that the first start and the dialog share. Only the button joins. `joined`: what happens next. */
+export function joinForm(given = '', dismiss: Child = null, joined?: () => unknown) {
   let text = given
   let wrong = Boolean(given) && !parseInvite(given)
   const task = new Task()
-  const join = () => {
+  const join = async () => {
     const invite = parseInvite(text)
     wrong = !invite
     if (!invite) return task.fail(null)
-    void task.run(async () => {
+    await task.run(async () => {
       const { room } = await ask<{ room?: string }>({ do: 'join', code: invite.code })
-      app.welcomed = true
+      app.welcoming = false
       closeDialog()
       go({ at: 'rooms' })
+      joined?.()
       // The new state may come after the answer
       for (let i = 0; i < 20 && room && !roomOf(room); i++) await new Promise((done) => setTimeout(done, 100))
-      toast(t(app.state?.power === 'on' ? 'joined' : 'joinedOff', { room: clean((room && roomOf(room)?.name) || '…') }))
+      toast(t(joined || app.state?.power === 'on' ? 'joined' : 'joinedOff', { room: clean((room && roomOf(room)?.name) || '…') }))
       // What a device without a room hears about any invite that is used up, withdrawn or too old
     }, { not_allowed: t('inviteDead') })
   }
-  return () => {
+  const body = () => {
     const invite = parseInvite(text)
     const known = invite && roomOf(invite.room)
-    const input = h('textarea', {
+    const error = wrong ? t('inviteBad') : task.error
+    const input = h('input', {
       id: 'invite',
-      rows: 3,
+      'aria-invalid': error && 'true',
+      'aria-describedby': error && 'invite-error',
       spellcheck: 'false',
       autocomplete: 'off',
       autofocus: !given,
       value: given,
       oninput: (event: Event) => {
-        text = (event.target as HTMLTextAreaElement).value
+        text = (event.target as HTMLInputElement).value
         wrong = false
         task.fail(null)
-      },
-      onkeydown: (event: KeyboardEvent) => {
-        if (event.key !== 'Enter') return
-        event.preventDefault()
-        join()
+        // The start of a pasted link says more than its end
+        if (parseInvite(text)) requestAnimationFrame(() => document.getElementById('invite')?.scrollTo(0, 0))
       },
     })
     return form(
-      join,
-      field(t('inviteLabel'), input, null, wrong ? t('inviteBad') : task.error),
-      invite && h('p', { class: 'found' }, known ? t('joinKnown', { room: clean(known.name) }) : t('joinUnknown')),
-      helpText(t('joinPrivacy')),
+      () => void join(),
+      h('div', { class: invite && !error ? 'invite checked' : 'invite' }, field(t('inviteLabel'), input), icon(icons.check)),
+      h('p', { class: 'hidden', role: 'status' }, invite && !known && t('joinUnknown')),
+      // One place for all three, as high as the highest, so that the buttons stay where they are
+      stacked(helpText(t('joinPrivacy')), error ? h('p', { class: 'error', id: 'invite-error', role: 'alert' }, error) : known && h('p', {}, t('joinKnown', { room: clean(known.name) }))),
       actions(submit(task, t('join')), dismiss),
     )
   }
+  return { body, join }
 }
 
 export function joinDialog(code = '') {
-  openDialog({ title: () => t('joinTitle'), body: joinForm(code, cancel()) })
+  openDialog({ title: () => t('joinTitle'), body: joinForm(code, cancel()).body })
 }
 
 export function inviteDialog(room: Room) {
@@ -213,7 +215,7 @@ export function createDialog() {
     if (bad) return task.fail(null)
     void task.run(async () => {
       const { backup } = await ask<{ backup: string }>({ do: 'create_room', name: slug })
-      app.welcomed = true
+      app.welcoming = false
       backupDialog(slug, backup)
     })
   }

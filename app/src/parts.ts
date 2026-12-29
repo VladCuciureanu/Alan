@@ -14,6 +14,7 @@ export const icons = {
   out: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9',
   copy: 'M9 9h10v10H9zM5 15V5h10',
   detour: 'M4 17a8 8 0 0 1 15-3M20 7v7h-7',
+  check: 'M5 12.500l4.500 4.500L19 7.500',
   warning: 'M12 4L2.8 20h18.400zM12 10v4.500M12 17.200h.01',
   plus: 'M12 5v14M5 12h14',
   minimize: 'M6 17h12',
@@ -42,6 +43,14 @@ export function logo() {
     part('path', { stroke: paint, 'stroke-width': '3.4', 'stroke-linecap': 'round', d: TEETH }),
   )
 }
+
+/** Alan himself, as on the desktop: his face on a tile of the window's color. */
+export function face() {
+  return h('div', { class: 'face', 'aria-hidden': 'true' }, logo())
+}
+
+/** Two texts in the same place: the second covers the first, and the place is as high as the higher one. */
+export const stacked = (usual: HTMLElement, now: Child) => h('div', { class: 'stacked' }, h('div', { class: now ? 'covered' : '', 'aria-hidden': now ? 'true' : undefined }, usual), now && h('div', {}, now))
 
 let fields = 0
 

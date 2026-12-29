@@ -1,6 +1,7 @@
 /** How the window looks: one of three styles, a color, and light or dark. Each PC keeps its own choice. */
 import { backend } from './backend.ts'
 
+/** The window calls them Classic, Plastic and Glass. These are the names that each PC has stored, so they stay. */
 export const STYLES = ['classic', 'shell', 'display'] as const
 export const COLORS = ['system', 'blue', 'pine', 'plum', 'cherry', 'copper', 'graphite'] as const
 export const MODES = ['system', 'light', 'dark'] as const

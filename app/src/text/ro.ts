@@ -78,13 +78,15 @@ export const ro: Texts = {
 
   // First start
   welcome: 'Salut, eu sunt Alan.',
-  welcomeText: 'Te pun în aceeași rețea cu prietenii tăi, ca și cum ați fi toți în aceeași casă.',
+  welcomeText: 'Prietenii tăi, la un clic distanță.',
+  welcomeInvited: 'Prietenii te așteaptă.',
+  nameHelp: 'Așa te văd ei în cameră.',
   nameTitle: 'Cum îți spun prietenii?',
   yourName: 'Numele tău',
   nameBad: 'Scrie un nume de 1 până la 32 de caractere.',
   next: 'Mai departe',
-  inviteTitle: 'Îmi pare bine, {name}. Ai o invitație?',
-  inviteHelp: 'Lipește linkul pe care ți l-a trimis un prieten.',
+  inviteTitle: 'Îmi pare bine, {name}.',
+  inviteHelp: 'Lipește linkul primit de la prietenul tău.',
   noInvite: 'Încă n-am',
 
   // Joining
@@ -274,8 +276,8 @@ export const ro: Texts = {
   look: 'Aspect',
   style: 'Stil',
   styleClassic: 'Clasic',
-  styleShell: 'Carcasă',
-  styleDisplay: 'Ecran',
+  styleShell: 'Plastic',
+  styleDisplay: 'Sticlă',
   color: 'Culoare',
   colorSystem: 'Culoarea sistemului',
   colorBlue: 'Albastru',

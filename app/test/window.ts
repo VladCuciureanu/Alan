@@ -55,16 +55,73 @@ await test('a link joins only after a click', async () => {
   assert.equal((await rooms(page)).includes('summer-house'), true)
 })
 
-await test('a link waits until a new user has a name', async () => {
-  const page = await window.page({ scenario: 'first-start', invite: invite() })
-  assert.equal(await page.locator('dialog[open]').count(), 0)
+await test('a new user gives a name and an invite, and Alan switches on by himself', async () => {
+  const page = await window.page({ scenario: 'first-start' })
   await page.waitForFunction(() => document.activeElement?.id === 'myName')
-  await button(page, 'Next').click()
-  await see(page, 'Type a name of 1 to 32 characters.')
+  await page.fill('#myName', 'Sorin')
+  await button(page, 'Next').dblclick()
+  await see(page, 'Good to meet you, Sorin.')
+  await page.waitForFunction(() => document.activeElement?.id === 'invite')
+  const places = () => page.evaluate(() => [...document.querySelectorAll('.face, #invite, #page button')].map((one) => one.getBoundingClientRect().top))
+  await page.waitForTimeout(700)
+  const before = await places()
+  await page.fill('#invite', `https://example.org/i#${invite()}`)
+  assert.equal(await page.locator('.invite.checked').count(), 1)
+  await page.waitForFunction(() => document.getElementById('invite')!.scrollLeft === 0)
+  assert.deepEqual(await places(), before)
+  await page.fill('#invite', invite('1'))
+  await page.keyboard.press('Enter')
+  await see(page, 'already been used')
+  assert.deepEqual(await places(), before)
+  await page.fill('#invite', invite())
+  await button(page, 'Join').click()
+  await see(page, 'You’re in. Welcome to summer-house.')
+  await page.waitForFunction(() => document.documentElement.dataset.power === 'on')
+  assert.deepEqual(await rooms(page), ['summer-house'])
+})
+
+await test('without an invite, the first start leads to the rooms and stays off', async () => {
+  const page = await window.page({ scenario: 'first-start' })
   await page.fill('#myName', 'Sorin')
   await page.keyboard.press('Enter')
-  await page.waitForSelector('dialog[open]')
-  assert.match(await page.inputValue('#invite'), /^04000/)
+  await page.waitForSelector('#invite')
+  await page.waitForTimeout(700)
+  await button(page, 'I don’t have one yet').click()
+  await see(page, 'No rooms yet')
+  assert.equal(await page.getAttribute('.head', 'data-look'), 'off')
+})
+
+await test('the first start speaks the other language after a choice', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await page.fill('#myName', 'Sorin')
+  await choose(page, 'Language: English', 'Română')
+  await see(page, 'Salut, eu sunt Alan.')
+  assert.equal(await page.inputValue('#myName'), 'Sorin')
+})
+
+await test('with an invite link, a new user gives only a name; an invite that fails says why', async () => {
+  const page = await window.page({ scenario: 'first-start', invite: invite() })
+  await see(page, 'Your friends are waiting for you.')
+  await page.fill('#myName', 'Sorin')
+  await button(page, 'Join').click()
+  await see(page, 'You’re in. Welcome to summer-house.')
+  const other = await window.page({ scenario: 'first-start', invite: invite('1') })
+  await see(other, 'Your friends are waiting for you.')
+  await other.fill('#myName', 'Sorin')
+  await button(other, 'Join').click()
+  await see(other, 'already been used')
+  await see(other, 'Good to meet you, Sorin.')
+  assert.match(await other.inputValue('#invite'), /^04000/)
+})
+
+await test('a link joins nothing until a new user has a name', async () => {
+  const page = await window.page({ scenario: 'first-start', invite: invite() })
+  await see(page, 'Your friends are waiting for you.')
+  assert.equal(await page.locator('dialog[open]').count(), 0)
+  await page.waitForFunction(() => document.activeElement?.id === 'myName')
+  await button(page, 'Join').click()
+  await see(page, 'Type a name of 1 to 32 characters.')
+  assert.equal(await page.locator('.greeting').count(), 1)
 })
 
 await test('refused and incomplete invites say what to do', async () => {
@@ -390,13 +447,13 @@ await test('a new name for one room is never given to another', async () => {
 await test('a click beside a dialog closes it only while nothing is lost', async () => {
   const page = await window.page({ on: true })
   await roomMenu(page, 'treehouse', 'Invite a friend…')
-  await page.mouse.click(3, 555)
+  await page.mouse.click(5, 500)
   await page.waitForSelector('dialog', { state: 'hidden' })
   await roomMenu(page, 'treehouse', 'Invite a friend…')
   await button(page, 'Make a link').click()
   await see(page, 'It’s copied already')
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /#04/)
-  await page.mouse.click(3, 555)
+  await page.mouse.click(5, 500)
   await page.waitForTimeout(300)
   assert.equal(await page.locator('dialog[open] #link').count(), 1)
   await button(page, 'Done').click()
@@ -422,6 +479,32 @@ await test('one choice says where LAN games are looked for', async () => {
   await page.selectOption('#lanRoom', { label: 'No room' })
   await page.waitForTimeout(2000)
   assert.equal(await page.locator('#lanRoom option:checked').innerText(), 'No room')
+})
+
+await test('the focus ring has the color of the window, and nothing covers it', async () => {
+  const page = await window.page({ on: true, color: 'plum' })
+  await roomMenu(page, 'treehouse', 'Delete the room…')
+  await page.focus('#confirm')
+  const ring = await page.locator('#confirm').evaluate((input) => {
+    const { outlineColor, outlineWidth, outlineOffset } = getComputedStyle(input)
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.color = 'var(--accent)'
+    const accent = getComputedStyle(probe).color
+    probe.remove()
+    const reach = parseFloat(outlineWidth) + parseFloat(outlineOffset)
+    return { same: outlineColor === accent, free: document.querySelector('dialog .actions')!.getBoundingClientRect().top - input.getBoundingClientRect().bottom - reach }
+  })
+  assert.equal(ring.same, true)
+  assert.ok(ring.free >= 0, `covered by ${-ring.free} pixels`)
+})
+
+await test('a new Alan after removing the old one starts with the first steps again', async () => {
+  const page = await window.page({ scenario: 'no-rooms' })
+  await see(page, 'No rooms yet')
+  // What the window of the removed one has left behind
+  await page.addInitScript(() => localStorage.setItem('named', 'f'.repeat(64)))
+  await page.reload()
+  await see(page, 'Hello, I’m Alan.')
 })
 
 await test('closing hides the window, and says so the first time', async () => {
@@ -567,13 +650,13 @@ await test('the language can be changed, and stays', async () => {
 
 await test('the look follows the system until the user chooses, and the choice stays', async () => {
   const page = await window.page({ on: true, dark: true, accent: '#ff0000' })
-  const root = (): Promise<Record<string, string>> => page.evaluate(() => ({ ...Object.fromEntries(Object.entries(document.documentElement.dataset).filter(([name]) => name !== 'above' && name !== 'below')), hue: getComputedStyle(document.documentElement).getPropertyValue('--h').trim() }))
+  const root = (): Promise<Record<string, string>> => page.evaluate(() => ({ ...Object.fromEntries(Object.entries(document.documentElement.dataset).filter(([name]) => !['above', 'below'].includes(name))), hue: getComputedStyle(document.documentElement).getPropertyValue('--h').trim() }))
   await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--system-h').trim() === '29')
   assert.deepEqual(await root(), { style: 'classic', color: 'system', mode: 'dark', power: 'on', hue: '29' })
   await page.emulateMedia({ colorScheme: 'light' })
   await page.waitForFunction(() => document.documentElement.dataset.mode === 'light')
   await choose(page, 'System', 'Settings…')
-  await page.getByText('Shell', { exact: true }).click()
+  await page.getByText('Plastic', { exact: true }).click()
   await page.getByRole('radio', { name: 'Pine' }).check()
   await page.getByText('Dark', { exact: true }).click()
   assert.deepEqual(await root(), { style: 'shell', color: 'pine', mode: 'dark', power: 'on', hue: '165' })

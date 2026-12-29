@@ -24,14 +24,14 @@ export const app = {
   invite: null as string | null,
   /** Whether the user has said what friends call them. The service starts with the name of the computer. */
   named: null as boolean | null,
-  /** The user has seen the welcome pages. */
-  welcomed: false,
+  /** The first start is not over yet. */
+  welcoming: null as boolean | null,
 }
 
 const NAMED = 'named'
 export function setNamed() {
   app.named = true
-  localStorage.setItem(NAMED, 'yes')
+  localStorage.setItem(NAMED, app.state!.me.id)
 }
 
 const appElement = document.getElementById('app')!
@@ -74,8 +74,9 @@ export async function connect() {
     const hello = await backend.connect(receive)
     Object.assign(app, { version: hello.version, admin: hello.admin, state: hello.state })
     const { me, rooms } = hello.state
-    // Without an id, what the service has stored is damaged
-    app.named ??= Boolean(!me.id || rooms.length || localStorage.getItem(NAMED))
+    // Without an id, what the service has stored is damaged. With another one than before, Alan was removed and is new.
+    app.named ??= Boolean(!me.id || rooms.length || localStorage.getItem(NAMED) === me.id)
+    app.welcoming ??= !app.named
   } catch (error) {
     app.failure = asFailure(error)
   }
@@ -256,10 +257,9 @@ dialogElement.addEventListener('pointerup', (event) => {
 
 /** Shows a waiting invite as soon as nothing else is open. Only a click in the dialog joins. */
 function offerInvite() {
-  if (!app.invite || app.dialog || !app.state || !app.named) return
+  if (!app.invite || app.dialog || !app.state || app.welcoming) return
   const code = app.invite
   app.invite = null
-  app.welcomed = true
   offer(code)
   render()
 }
