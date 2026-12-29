@@ -6,6 +6,7 @@ import { checkAccess, choose, invite, type Look, open, problems } from './browse
 const click = (role: 'button' | 'radio', name: string) => (page: Page) => page.getByRole(role, { name, exact: true }).first().click()
 const pick = (menu: string, item: string) => (page: Page) => choose(page, menu, item)
 
+const scroll = (to: number) => (page: Page) => page.locator('#page').evaluate((list, y) => list.scrollTo(0, y), to)
 const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['01-first-start-name', { scenario: 'first-start' }],
   ['02-first-start-invite', { scenario: 'first-start' }, (page) => page.fill('#myName', 'Vlad'), click('button', 'Next'), (page) => page.waitForSelector('#invite')],
@@ -64,6 +65,9 @@ const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['71-details-limited', { on: true, height: 760 }, pick('Menu of Andrei', 'Details…'), click('radio', 'Only these:')],
   ['72-details-romanian-dark', { on: true, height: 620, dark: true, language: 'ro' }, pick('Meniu pentru Maria', 'Detalii…')],
   ['73-details-of-the-owner', { on: true, style: 'display' }, pick('Menu of cousins', 'Switch this room on'), pick('Menu of Dragoș', 'Details…')],
+  // As narrow as Hamachi's window
+  ['92-narrow', { on: true, width: 263 }],
+  ['93-narrow-admin', { on: true, width: 263, height: 1150 }, pick('System', 'Manage Alan…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
   ['74-wider', { on: true, width: 380, height: 680 }],
   ['75-own-relay', { on: true, height: 1300 }, pick('System', 'Settings…'), (page) => page.getByText('Advanced', { exact: true }).click()],
   ['76-shell-room-settings', { on: true, height: 1200, style: 'shell' }, pick('Menu of treehouse', 'Room settings…')],
@@ -82,6 +86,16 @@ const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['89-shell-no-rooms', { scenario: 'no-rooms', style: 'shell', on: true }],
   ['90-add-a-name', { on: true }, pick('Menu of treehouse', 'Room settings…'), click('button', 'Add a name'), (page) => page.fill('#newName', 'Wiki')],
   ['91-display-delete', { on: true, style: 'display' }, pick('Menu of treehouse', 'Delete the room…'), (page) => page.fill('#confirm', 'treehouse')],
+  // In the middle of a scrolled page: nothing is cut off hard
+  ['94-classic-scrolled', { on: true, style: 'classic' }, scroll(58)],
+  ['95-classic-scrolled-dark', { on: true, style: 'classic', dark: true }, scroll(150)],
+  ['96-classic-scrolled-settings', { on: true, style: 'classic' }, pick('System', 'Settings…'), scroll(95)],
+  ['97-shell-scrolled', { on: true, style: 'shell', color: 'copper' }, scroll(58)],
+  ['98-shell-scrolled-dark', { on: true, style: 'shell', dark: true, color: 'copper' }, scroll(150)],
+  ['99-shell-scrolled-settings', { on: true, style: 'shell', color: 'copper' }, pick('System', 'Settings…'), scroll(95)],
+  ['100-display-scrolled', { on: true, style: 'display', color: 'copper' }, scroll(58)],
+  ['101-display-scrolled-dark', { on: true, style: 'display', dark: true, color: 'copper' }, scroll(150)],
+  ['102-display-scrolled-settings', { on: true, style: 'display', color: 'copper' }, pick('System', 'Settings…'), scroll(95)],
   ['42-shell', { on: true, style: 'shell' }],
   ['43-shell-pine-dark', { on: true, style: 'shell', color: 'pine', dark: true }],
   ['44-shell-off', { style: 'shell' }],

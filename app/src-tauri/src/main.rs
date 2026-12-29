@@ -19,8 +19,8 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowB
 use request::Request;
 use service::{Failure, Message, Service};
 
-/// As narrow as Hamachi's window was.
-const WIDTH: f64 = 263.0;
+/// Narrow like Hamachi's window, with a little more room for names and addresses.
+const WIDTH: f64 = 312.0;
 const HEIGHT: f64 = 560.0;
 
 #[derive(Default)]

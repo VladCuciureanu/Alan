@@ -319,7 +319,7 @@ await test('menus work with the mouse and the keyboard', async () => {
   // At the edge of the window it stays inside
   await page.locator('.room > header').nth(1).click({ button: 'right', position: { x: 200, y: 10 } })
   const box = (await menu.boundingBox())!
-  assert.ok(box.x >= 0 && box.x + box.width <= 263 && box.y >= 0 && box.y + box.height <= 560, JSON.stringify(box))
+  assert.ok(box.x >= 0 && box.x + box.width <= 312 && box.y >= 0 && box.y + box.height <= 560, JSON.stringify(box))
 })
 
 await test('one item is marked at a time, and the bar goes from menu to menu', async () => {
@@ -443,16 +443,21 @@ await test('closing hides the window, and says so the first time', async () => {
 
 await test('the menu next to the clock knows the state and the language', async () => {
   const page = await window.page()
-  const menus: { tip: string; power: string; on: boolean }[] = []
+  const menus: { tip: string; power: string; on: boolean; colors: number[][] }[] = []
   page.on('console', (message) => message.text().startsWith('tray ') && menus.push(JSON.parse(message.text().slice(5))))
   await page.click('#power')
   await see(page, 'You’re online')
   await page.waitForTimeout(100)
+  assert.equal(menus.at(-1)!.colors.length, 2)
   assert.deepEqual([menus.at(-1)!.tip, menus.at(-1)!.power, menus.at(-1)!.on], ['Alan: You’re online', 'Go offline', true])
   const before = menus.length
   await page.waitForTimeout(1500)
   assert.equal(menus.length, before)
   await choose(page, 'System', 'Settings…')
+  await page.getByRole('radio', { name: 'Cherry' }).check()
+  await page.waitForTimeout(100)
+  const [red, green, blue] = menus.at(-1)!.colors[0]!
+  assert.ok(red! > green! + 60 && red! > blue! + 60, String(menus.at(-1)!.colors))
   await page.getByRole('radio', { name: 'Română' }).check()
   await page.waitForTimeout(100)
   assert.equal(menus.at(-1)!.power, 'Treci offline')
@@ -562,7 +567,7 @@ await test('the language can be changed, and stays', async () => {
 
 await test('the look follows the system until the user chooses, and the choice stays', async () => {
   const page = await window.page({ on: true, dark: true, accent: '#ff0000' })
-  const root = (): Promise<Record<string, string>> => page.evaluate(() => ({ ...document.documentElement.dataset, hue: getComputedStyle(document.documentElement).getPropertyValue('--h').trim() }))
+  const root = (): Promise<Record<string, string>> => page.evaluate(() => ({ ...Object.fromEntries(Object.entries(document.documentElement.dataset).filter(([name]) => name !== 'above' && name !== 'below')), hue: getComputedStyle(document.documentElement).getPropertyValue('--h').trim() }))
   await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--system-h').trim() === '29')
   assert.deepEqual(await root(), { style: 'classic', color: 'system', mode: 'dark', power: 'on', hue: '29' })
   await page.emulateMedia({ colorScheme: 'light' })
@@ -575,6 +580,35 @@ await test('the look follows the system until the user chooses, and the choice s
   await page.reload()
   await see(page, 'You’re online')
   assert.deepEqual(await root(), { style: 'shell', color: 'pine', mode: 'dark', power: 'on', hue: '165' })
+})
+
+await test('the page knows on which side it goes on, and passes under the bars', async () => {
+  const page = await window.page({ on: true })
+  await page.waitForSelector('.room')
+  const edges = async (above: boolean, below: boolean) => page.waitForFunction((want) => ['data-above', 'data-below'].every((name, i) => document.documentElement.hasAttribute(name) === want[i]), [above, below])
+  const list = page.locator('#page')
+  await edges(false, true)
+  await list.evaluate((one) => one.scrollTo(0, 100))
+  await edges(true, true)
+  // The bar of the room lies above everything that passes under it
+  const passing = page.locator('.room').first().locator('.member .more')
+  for (let y = 0; y < 160; y += 8) {
+    await list.evaluate((one, to) => one.scrollTo(0, to), y)
+    const covered = await passing.evaluateAll((all) =>
+      all.every((more) => {
+        const at = more.getBoundingClientRect()
+        const bar = more.closest('.room')!.querySelector('header')!
+        const top = bar.getBoundingClientRect()
+        const [x, middle] = [at.x + at.width / 2, at.y + at.height / 2]
+        return middle < top.top || middle > top.bottom || bar.contains(document.elementFromPoint(x, middle)) || getComputedStyle(bar).position !== 'sticky'
+      }),
+    )
+    assert.ok(covered, `at ${y}`)
+  }
+  await list.evaluate((one) => one.scrollTo(0, one.scrollHeight))
+  await edges(true, false)
+  await page.setViewportSize({ width: 312, height: 3000 })
+  await edges(false, false)
 })
 
 await test('nothing moves when the user wants less motion', async () => {

@@ -45,7 +45,7 @@ export async function open() {
     stopService,
     async page(look: Look = {}): Promise<Page> {
       const context = await browser.newContext({
-        viewport: { width: look.width ?? 263, height: look.height ?? 560 },
+        viewport: { width: look.width ?? 312, height: look.height ?? 560 },
         deviceScaleFactor: look.scale ?? 1,
         colorScheme: look.dark ? 'dark' : 'light',
         reducedMotion: look.reduced ? 'reduce' : 'no-preference',

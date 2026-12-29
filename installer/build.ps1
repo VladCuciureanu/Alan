@@ -69,7 +69,12 @@ try {
             windows = @{
                 # Otherwise the installer downloads Microsoft's into the user's folder and runs it with admin rights.
                 webviewInstallMode = @{ type = 'skip' }
-                nsis = @{ installMode = 'perMachine'; installerHooks = "$PSScriptRoot\hooks.nsh".Replace('\', '/') }
+                nsis = @{
+                    installMode = 'perMachine'
+                    installerIcon = "$repo\app\src-tauri\icons\icon.ico".Replace('\', '/')
+                    uninstallerIcon = "$repo\app\src-tauri\icons\icon.ico".Replace('\', '/')
+                    installerHooks = "$PSScriptRoot\hooks.nsh".Replace('\', '/')
+                }
             }
         }
     }
