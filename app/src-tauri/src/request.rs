@@ -59,6 +59,11 @@ pub enum Request {
         device: String,
         only: Option<Vec<String>>,
     },
+    SetMachine {
+        room: String,
+        device: String,
+        machine: bool,
+    },
     SetNameEntry {
         room: String,
         name: String,
@@ -150,6 +155,7 @@ mod tests {
         same(json!({"do": "rules", "room": "r", "invite": "members"}));
         same(json!({"do": "cancel_invite", "room": "r", "invite": "i"}));
         same(json!({"do": "set_only", "room": "r", "device": "a", "only": null}));
+        same(json!({"do": "set_machine", "room": "r", "device": "a", "machine": true}));
         same(json!({"do": "set_name_entry", "room": "r", "name": "minecraft", "device": null}));
         same(json!({"do": "admin_names", "name": "mygame", "device": "a", "room": "r"}));
     }

@@ -1,153 +1,171 @@
-import { act, app, go, nameOf, openName, others, render, wished } from './app.ts'
+import { act, app, go, openName, people, machines, render, wish, wished } from './app.ts'
 import { type Child, clean, h, icon, name } from './dom.ts'
 import { address } from './games.ts'
 import { createDialog, hostDialog, inviteDialog, joinDialog } from './dialogs.ts'
+import { memberIcon, memberItems } from './member.ts'
+import { type Items, menuButton, openMenu } from './menu.ts'
 import type { Member, Room } from './model.ts'
-import { button, copy, icons, toggle } from './parts.ts'
+import { button, copy, icons } from './parts.ts'
+import { deleteRoom, leaveRoom } from './room-page.ts'
 import { t } from './text/index.ts'
-import { switchRoom } from './wall.ts'
 
-const AT_FIRST = 12
-const unfolded = new Set<string>()
+const FOLDED = 'folded'
+const folded = new Set<string>((localStorage.getItem(FOLDED) ?? '').split(' '))
+
+function fold(room: string) {
+  if (!folded.delete(room)) folded.add(room)
+  localStorage.setItem(FOLDED, [...folded].join(' ').trim())
+  render()
+}
 
 export function roomsPage(): Child {
   const { state } = app
-  if (!state) return h('p', { class: 'empty' }, t('roomsLater'))
+  if (!state) return h('p', { class: 'empty hint' }, t('roomsLater'))
   if (state.rooms.length === 0) {
     return h(
       'section',
       { class: 'empty' },
       h('h1', { tabindex: -1 }, t('noRooms')),
-      h('p', {}, t('noRoomsText')),
-      h('div', { class: 'actions' }, button(t('pasteInvite'), () => joinDialog(), { class: 'primary' }), button(t('createRoom'), createDialog)),
+      h('p', { class: 'hint' }, t('noRoomsText')),
+      button([icon(icons.join), t('joinRoom')], () => joinDialog(), { class: 'tall primary' }),
+      button([icon(icons.plus), t('createRoom')], createDialog, { class: 'tall' }),
     )
   }
+  return [h('h1', { class: 'hidden', tabindex: -1 }, t('rooms')), state.rooms.map(roomSection)]
+}
+
+const isOn = (room: Room) => wished(`room ${room.id}`, room.on)
+const switchRoom = (room: Room, on: boolean) => void wish(`room ${room.id}`, on, { do: 'switch_room', room: room.id, on })
+
+function roomItems(room: Room): Items {
+  const on = isOn(room)
+  const usable = on && !room.dead
   return [
-    h('h1', { class: 'hidden', tabindex: -1 }, t('rooms')),
-    state.rooms.map(roomSection),
-    h(
-      'div',
-      { class: 'actions more', 'data-key': 'more' },
-      button([icon(icons.plus), t('pasteInvite')], () => joinDialog(), { class: 'quiet' }),
-      button([icon(icons.plus), t('createRoom')], createDialog, { class: 'quiet' }),
-    ),
+    usable && room.may.invite && { label: `${t('inviteFriend')}…`, run: () => inviteDialog(room), strong: true },
+    usable && app.state!.power === 'on' && { label: `${t('hostGame')}…`, run: () => hostDialog(room) },
+    'line',
+    !room.dead && { label: t(on ? 'roomGoOff' : 'roomGoOn'), run: () => switchRoom(room, !on) },
+    { label: `${t('roomSettings')}…`, run: () => go({ at: 'room', id: room.id }) },
+    'line',
+    room.role === 'owner' ? { label: `${t('deleteRoom')}…`, run: () => deleteRoom(room), danger: true } : { label: `${t('leave')}…`, run: () => leaveRoom(room), danger: true },
   ]
 }
 
 function roomSection(room: Room) {
-  const on = wished(`room ${room.id}`, room.on)
+  const title = clean(room.name)
+  const on = isOn(room)
   const open = on && !room.dead && app.state!.power === 'on'
-  const rest = others(room)
-  const here = rest.filter((member) => member.online)
+  const shut = folded.has(room.id)
+  const friends = people(room)
   // This device counts too: a room may hold nothing but the user's own
-  const all = rest.length + 1
-  const count = rest.length === 0 ? t('justYou') : open ? t('membersHere', { n: here.length + 1, all }) : t('memberCount', { n: all })
+  const all = friends.length + 1
+  const here = friends.filter((one) => one.online).length + 1
+  const count = !on || room.dead ? t(room.dead ? 'asleep' : 'offline') : open ? `${here}/${all}` : String(all)
+  const spoken = !on || room.dead ? count : open ? t('peopleHere', { n: here, all }) : t('peopleCount', { n: all })
+  const items = () => roomItems(room)
+  const body = `body-${room.id}`
   return h(
     'section',
-    { class: 'room', 'data-key': room.id, 'data-open': String(open), 'aria-label': clean(room.name) },
+    { class: 'room', 'data-key': room.id, 'data-open': String(open), 'aria-label': title },
     h(
       'header',
-      {},
-      h('h2', { class: 'plate' }, clean(room.name)),
-      h('span', { class: 'count' }, count),
-      button(icon(icons.gear), () => go({ at: 'room', id: room.id }), { class: 'quiet round', 'aria-label': t('settingsOf', { room: clean(room.name) }), title: t('roomSettings') }),
-      !room.dead &&
-        toggle({ id: `room-${room.id}`, label: t('roomSwitch', { room: clean(room.name) }), on, change: (value) => void switchRoom(room.id, value) }),
-    ),
-    room.dead ? h('p', { class: 'hint' }, t('roomDead')) : !on ? h('p', { class: 'hint' }, t('roomOff')) : [
-      games(room, open),
-      open ? people(room, here, rest) : rest.length > 0 && absent(rest, t('otherMembers', { n: rest.length })),
-      rest.length === 0 && h('p', { class: 'hint' }, t('onlyYou')),
+      { oncontextmenu: (event: MouseEvent) => openMenu(event, title, items()) },
       h(
-        'div',
-        { class: 'actions' },
-        room.may.invite && button(t('inviteFriend'), () => inviteDialog(room), { class: open && here.length === 0 ? 'primary' : '' }),
-        open && button(t('hostGame'), () => hostDialog(room)),
+        'h2',
+        {},
+        h('button', { type: 'button', class: 'fold', 'aria-expanded': String(!shut), 'aria-controls': body, onclick: () => fold(room.id) }, icon(icons.fold), h('span', { class: 'lamp' }), h('span', { class: 'name' }, title)),
       ),
-    ],
+      h('span', { class: 'count', title: spoken }, h('span', { 'aria-hidden': 'true' }, count), h('span', { class: 'hidden' }, spoken)),
+      menuButton(icon(icons.more), title, items, { class: 'more', 'data-menu': 'right', 'aria-label': t('menuOf', { name: title }) }),
+    ),
+    h('div', { class: 'body', id: body, hidden: shut }, !shut && content(room, on, open, friends)),
   )
 }
 
-function games(room: Room, open: boolean) {
-  if (room.names.length + room.hosted.length === 0) return null
-  const me = app.state!.me.id
-  const list = h(
-    'ul',
-    { class: 'games', 'aria-label': t('games') },
-    room.names.map((entry) =>
-      h(
-        'li',
-        { 'data-key': `name ${entry.full}` },
-        h('span', { class: 'what' }, h('strong', {}, clean(entry.name)), h('span', { class: 'small' }, clean(entry.full))),
-        button([t('open'), icon(icons.out)], () => void openName(entry.full, entry.https), {
-          class: open ? 'open' : '',
-          disabled: !open,
-          'aria-label': t('openName', { name: clean(entry.name) }),
-        }),
-      ),
-    ),
-    room.hosted.map((game) => {
-      const own = game.by === me
-      const label = clean(game.label)
-      const host = room.members.find((member) => member.id === game.by)
-      const where = address(host?.ip ?? (own ? app.state!.me.ip : null) ?? '?', game.ports)
-      return h(
-        'li',
-        { 'data-key': `game ${game.by} ${game.label}` },
-        h(
-          'span',
-          { class: 'what' },
-          h('strong', {}, h('bdi', {}, label)),
-          h('span', { class: 'small' }, own ? t('hostedByYou') : t('hostedBy', { name: nameOf(room, game.by) }), ' · ', h('code', { 'aria-label': `${t('joinAt')} ${where}` }, where)),
-        ),
-        button(icon(icons.copy), () => void copy(where), { class: 'quiet round', 'aria-label': t('copyAddress', { name: label }), title: t('copy') }),
-        own && button(t('stop'), () => void act({ do: 'unhost', label: game.label }, t('stopped', { game: label })), { 'aria-label': t('stopHosting', { game: label }) }),
-      )
-    }),
-  )
-  // The service cannot see whether a browser asks a name server of its own
-  const help = room.names.length > 0 && h('details', { class: 'away' }, h('summary', {}, t('pageHelp')), h('p', { class: 'hint' }, t('pageHelpText')))
-  return [list, help]
-}
-
-function people(room: Room, here: Member[], rest: Member[]) {
-  const all = unfolded.has(room.id)
-  const shown = all ? here : here.slice(0, AT_FIRST)
-  const away = rest.filter((member) => !member.online)
+function content(room: Room, on: boolean, open: boolean, friends: Member[]): Child {
+  if (room.dead) return h('p', { class: 'hint' }, t('roomDead'))
+  if (!on) return [h('p', { class: 'hint' }, t('roomOff')), button(t('roomGoOn'), () => switchRoom(room, true))]
+  const servers = machines(room)
+  // The user appears only as the host of something
+  const hosts = room.members.filter((one) => one.id === app.state!.me.id && things(room, one, open).length > 0)
   return [
-    here.length > 0 && h('ul', { class: 'people', 'aria-label': t('people') }, shown.map(person)),
-    here.length > AT_FIRST &&
-      button(all ? t('showFewer') : t('showAll', { n: here.length }), () => {
-        if (!unfolded.delete(room.id)) unfolded.add(room.id)
-        render()
-      }, { class: 'quiet fold', 'aria-expanded': String(all) }),
-    away.length > 0 && absent(away, t('notHere', { n: away.length })),
+    group(room, t('machines'), [...hosts.filter((one) => one.machine), ...servers], open),
+    group(room, t('people'), [...hosts.filter((one) => !one.machine), ...friends], open),
+    friends.length === 0 &&
+      (servers.length === 0 || room.may.invite) && [
+        servers.length === 0 && h('p', { class: 'hint' }, t('onlyYou')),
+        room.may.invite && button([icon(icons.plus), t('inviteFriend')], () => inviteDialog(room), { class: 'link' }),
+      ],
   ]
 }
 
-function person(member: Member) {
+function group(room: Room, title: string, members: Member[], open: boolean) {
+  if (members.length === 0) return null
+  const me = app.state!.me.id
+  const rank = (one: Member) => (one.id === me ? 0 : one.online ? 1 : 2)
+  const sorted = [...members].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+  const id = `${title}-${room.id}`
+  return h('div', { class: 'group', 'data-key': title }, h('h3', { id }, title), h('ul', { 'aria-labelledby': id }, sorted.map((one) => memberRow(room, one, open))))
+}
+
+function memberRow(room: Room, member: Member, open: boolean) {
+  const who = clean(member.name)
+  const mine = member.id === app.state!.me.id
   const relayed = member.path === 'relayed'
+  const pages = room.names.filter((entry) => entry.id === member.id)
+  const visit = () => pages[0] && open && void openName(pages[0].full, pages[0].https)
+  const items = () => memberItems(room, member, open)
   return h(
     'li',
-    { 'data-key': member.id },
-    h('span', { class: 'lamp' }),
-    h('span', { class: 'name' }, name(member.name)),
-    h('span', { class: 'hidden' }, t('onlineNow')),
-    member.path !== 'none' &&
-      h(
-        'span',
-        { class: relayed ? 'path relayed' : 'path', title: t(relayed ? 'relayedHelp' : 'directHelp') },
-        icon(relayed ? icons.relayed : icons.direct),
-        t(relayed ? 'relayed' : 'direct'),
-        member.rtt_ms != null && h('span', { class: 'ms' }, `${Math.round(member.rtt_ms)} ms`),
-      ),
+    { 'data-key': member.id, class: member.online ? 'member here' : 'member' },
+    h(
+      'div',
+      {
+        class: 'row',
+        oncontextmenu: (event: MouseEvent) => openMenu(event, who, items()),
+        ondblclick: (event: MouseEvent) => !(event.target as Element).closest('button') && visit(),
+      },
+      memberIcon(member),
+      h('span', { class: 'name', title: who }, name(member.name), mine && ` (${t('you')})`),
+      h('span', { class: 'hidden' }, t(member.online ? 'onlineNow' : 'offline')),
+      member.path !== 'none' &&
+        h(
+          'span',
+          { class: relayed ? 'path relayed' : 'path', title: t(relayed ? 'relayedHelp' : 'directHelp') },
+          relayed ? t('relayed') : h('span', { class: 'hidden' }, t('direct')),
+          member.rtt_ms != null && ` ${Math.round(member.rtt_ms)} ms`,
+        ),
+      h('span', { class: 'ip' }, member.ip),
+      menuButton(icon(icons.more), who, items, { class: 'more', 'data-menu': 'right', 'aria-label': t('menuOf', { name: who }) }),
+    ),
+    things(room, member, open),
   )
 }
 
-const absent = (members: Member[], title: string) =>
-  h(
-    'details',
-    { class: 'away' },
-    h('summary', {}, title),
-    h('ul', { class: 'people' }, members.map((member) => h('li', { 'data-key': member.id }, h('span', { class: 'lamp out' }), h('span', { class: 'name' }, name(member.name))))),
-  )
+/** What a member offers: pages with a name, and games with an address. */
+function things(room: Room, member: Member, open: boolean) {
+  const mine = member.id === app.state!.me.id
+  const pages = room.names.filter((entry) => entry.id === member.id)
+  const WEB = [80, 443]
+  const games = room.hosted.filter((game) => game.by === member.id && !(pages.length > 0 && game.ports[0] && WEB.includes(game.ports[0].port)))
+  return [
+    ...pages.map((entry) =>
+      h(
+        'div',
+        { class: 'thing', 'data-key': `name ${entry.full}` },
+        h('button', { type: 'button', class: 'link', disabled: !open, 'aria-label': t('openName', { name: clean(entry.full) }), onclick: () => void openName(entry.full, entry.https) }, clean(entry.full), icon(icons.out)),
+      ),
+    ),
+    ...games.map((game) => {
+      const label = clean(game.label)
+      const where = address(member.ip, game.ports)
+      return h(
+        'div',
+        { class: 'thing', 'data-key': `game ${game.label}` },
+        h('strong', {}, h('bdi', {}, label)),
+        h('button', { type: 'button', class: 'link', title: t('copy'), 'aria-label': `${t('copyAddress', { name: label })}: ${where}`, onclick: () => void copy(where) }, where, icon(icons.copy)),
+        mine && button(t('stop'), () => void act({ do: 'unhost', label: game.label }, t('stopped', { game: label })), { class: 'link', 'aria-label': t('stopHosting', { game: label }) }),
+      )
+    }),
+  ]
+}

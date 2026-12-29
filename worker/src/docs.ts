@@ -45,6 +45,8 @@ export interface Member {
 	/** Of the address key; checked in control.ts, which has it. */
 	ip_sig: string;
 	only?: string[];
+	/** A server or the like, not somebody's PC. Only for display. */
+	machine?: boolean;
 }
 export interface Members {
 	room: string;
@@ -71,6 +73,7 @@ export interface Join {
 	ip: string;
 	ip_sig: string;
 	device_sig: string;
+	machine?: boolean;
 }
 
 interface Payloads {
@@ -105,6 +108,7 @@ const id: Check = (v) => form(isHex(v, 32));
 const signature: Check = (v) => form(isHex(v, 64));
 const text: Check = (v) => form(typeof v === "string");
 const whole: Check = (v) => form(Number.isInteger(v) && (v as number) >= 0);
+const yesNo: Check = (v) => form(typeof v === "boolean");
 const ip: Check = (v) => form(typeof v === "string" && IPV4.test(v));
 const who: Check = (v) => form(v === "owner" || v === "admins" || v === "members");
 const PART = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
@@ -154,13 +158,13 @@ const SHAPES: Record<Type, Check> = {
 		version: whole,
 		rules: whole,
 		expires: whole,
-		members: listOf(shape({ id, name: text, ip, ip_sig: signature, "only?": ids })),
+		members: listOf(shape({ id, name: text, ip, ip_sig: signature, "only?": ids, "machine?": yesNo })),
 		removed: ids,
 		closed_invites: ids,
 		names: mapOf(shape({ id })),
 	}),
 	invite: shape({ room: id, invite: id, expires: whole, label: text }),
-	join: shape({ room: id, invite: id, id, name: text, ip, ip_sig: signature, device_sig: signature }),
+	join: shape({ room: id, invite: id, id, name: text, ip, ip_sig: signature, device_sig: signature, "machine?": yesNo }),
 };
 
 // ---- The content: the same checks, limits and order as in crates/core/src/documents.rs

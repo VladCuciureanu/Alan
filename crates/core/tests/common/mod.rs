@@ -35,6 +35,7 @@ pub fn member(n: u8) -> Member {
         ip: Ipv4Addr::from(ip(n)),
         ip_sig: address(n).ip_sig,
         only: None,
+        machine: false,
     }
 }
 

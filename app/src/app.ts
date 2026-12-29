@@ -189,7 +189,7 @@ export function go(page: Page) {
   render()
   queueMicrotask(() => {
     document.getElementById('page')?.scrollTo(0, 0)
-    document.querySelector<HTMLElement>('#page h1')?.focus()
+    document.querySelector<HTMLElement>('#page h1')?.focus({ preventScroll: true })
   })
 }
 
@@ -256,5 +256,9 @@ export function toast(text: string, error = false) {
   toastTimer = setTimeout(() => toastElement.classList.remove('shown'), error ? 8000 : 4000)
 }
 
-export const others = (room: Room) => room.members.filter((member) => member.id !== app.state?.me.id)
+/** The others in a room. */
+export const people = (room: Room) => room.members.filter((member) => !member.machine && member.id !== app.state?.me.id)
+export const machines = (room: Room) => room.members.filter((member) => member.machine && member.id !== app.state?.me.id)
+/** As far as the user's own rooms tell. */
+export const isMachine = (id: string) => Boolean(app.state?.rooms.some((room) => room.members.some((member) => member.id === id && member.machine)))
 export const nameOf = (room: Room, id: string) => clean(room.members.find((member) => member.id === id)?.name ?? '?')

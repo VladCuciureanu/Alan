@@ -61,7 +61,13 @@ fn id(n: u64) -> String {
 
 fn member(n: u64, name: &str, admin: bool) -> Value {
     let ip = format!("10.213.{}.{}", 1 + n / 200, 7 + n % 200);
-    json!({"id": id(n), "name": name, "ip": ip, "online": false, "path": "none", "rtt_ms": null, "admin": admin, "owner": false, "only": null})
+    json!({"id": id(n), "name": name, "ip": ip, "online": false, "path": "none", "rtt_ms": null, "admin": admin, "owner": false, "only": null, "machine": false})
+}
+
+fn machine(n: u64, name: &str) -> Value {
+    let mut machine = member(n, name, false);
+    machine["machine"] = true.into();
+    machine
 }
 
 /// The first member is this device. A room of somebody else belongs to the second.
@@ -339,6 +345,17 @@ impl World {
                     .find(|member| member["id"] == device.as_str())
                     .ok_or("not_found")?["only"] = only.into();
             }
+            Request::SetMachine {
+                room,
+                device,
+                machine,
+            } => {
+                let members = self.room(&room)?["members"].as_array_mut().unwrap();
+                members
+                    .iter_mut()
+                    .find(|member| member["id"] == device.as_str())
+                    .ok_or("not_found")?["machine"] = machine.into();
+            }
             Request::SetNameEntry { room, name, device } => {
                 let room = self.room(&room)?;
                 let full = format!("{name}.{}.alan", room["name"].as_str().unwrap());
@@ -474,6 +491,7 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
         member(2, "Andrei", false),
         member(3, odd, false),
         member(4, "Radu", false),
+        machine(9, "home-server"),
     ];
     let mut treehouse = room(0, "treehouse", "owner", members);
     treehouse["names"] = json!([
@@ -486,7 +504,8 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
         "OpenTTD"
     };
     treehouse["hosted"] = json!([
-        {"label": label, "by": id(2), "ports": [{"proto": "tcp", "port": 3979}, {"proto": "udp", "port": 3979}]}
+        {"label": label, "by": id(2), "ports": [{"proto": "tcp", "port": 3979}, {"proto": "udp", "port": 3979}]},
+        {"label": "MyGame", "by": id(9), "ports": [{"proto": "tcp", "port": 443}, {"proto": "tcp", "port": 11100}]}
     ]);
     let invite = |n, label, days: u64, mine| json!({"invite": id(n), "label": label, "expires": now() + days * DAY, "mine": mine});
     let guest = if scenario == "hostile" { odd } else { "Sorin" };
@@ -499,7 +518,7 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
         1,
         "my-things",
         "owner",
-        vec![me.clone(), member(9, "home-server", false)],
+        vec![me.clone(), machine(9, "home-server"), machine(10, "old-laptop")],
     );
     home["names"] = json!([{"name": "books", "full": "books.alan", "id": id(9), "https": true}]);
     let mut cousins = room(

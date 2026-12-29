@@ -2,12 +2,13 @@ import { app, go, render, setNamed, start } from './app.ts'
 import { adminPage } from './admin-page.ts'
 import { joinDialog, joinForm } from './dialogs.ts'
 import { type Child, clean, h } from './dom.ts'
+import { head, menuBar } from './head.ts'
+import { menuIsOpen } from './menu.ts'
 import { button } from './parts.ts'
 import { roomPage } from './room-page.ts'
 import { roomsPage } from './rooms.ts'
 import { languageChoice, nameForm, settingsPage } from './settings-page.ts'
 import { t } from './text/index.ts'
-import { wall } from './wall.ts'
 
 let named: (() => HTMLElement) | null = null
 let invited: (() => HTMLElement) | null = null
@@ -37,24 +38,24 @@ function welcome(): Child {
     step = h('div', { 'data-key': 'invite' }, h('h1', { tabindex: -1 }, t('inviteTitle', { name: clean(state.me.name) })), h('p', {}, t('inviteHelp')), invited())
   }
   return [
-    h('aside', { class: 'wall greeting', 'data-key': 'greeting' }, h('div', { class: 'middle' }, h('p', { class: 'plate big' }, 'Alan'), h('p', { class: 'title' }, t('welcome')), h('p', { class: 'hint' }, t('welcomeText'))), h('div', { class: 'dado' })),
+    h('header', { class: 'head greeting', 'data-key': 'greeting' }, h('p', { class: 'title' }, t('welcome')), h('p', { class: 'hint' }, t('welcomeText'))),
     h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: 'sheet welcome' }, step)),
   ]
 }
 
 function page(): Child {
   const { page, state } = app
-  if (!state || page.at === 'rooms') return h('div', { 'data-key': 'rooms' }, roomsPage())
+  if (!state || page.at === 'rooms') return h('div', { 'data-key': 'rooms', class: 'list' }, roomsPage())
   if (page.at === 'room') return roomPage(page.id)
   return page.at === 'admin' && app.admin ? adminPage() : settingsPage()
 }
 
 start(
-  () => welcome() ?? [wall(), h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: 'sheet' }, page()))],
+  () => welcome() ?? [menuBar(), head(), h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: app.state && app.page.at !== 'rooms' ? 'sheet' : '' }, page()))],
   (code) => joinDialog(code),
 )
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !event.defaultPrevented && !app.dialog && app.page.at !== 'rooms') go({ at: 'rooms' })
+  if (event.key === 'Escape' && !event.defaultPrevented && !app.dialog && !menuIsOpen() && app.page.at !== 'rooms') go({ at: 'rooms' })
 })
 window.addEventListener('languagechange', render)

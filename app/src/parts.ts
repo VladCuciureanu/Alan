@@ -5,12 +5,15 @@ import { t } from './text/index.ts'
 export const icons = {
   power: 'M7.8 7.2a7 7 0 1 0 8.4 0M12 3.5v8',
   back: 'M15 5l-7 7 7 7',
-  gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.8v4.4M9 14.8v4.4',
+  fold: 'M9 6l6 6-6 6',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  tick: 'M5 12.5l4.5 4.5L19 7.5',
+  person: 'M12 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20.5c0-4 3.5-6 8-6s8 2 8 6z',
+  machine: 'M3 4.5h18v11.5H3zM8 20.5h8M12 16v4.5',
+  join: 'M11 5h8v14h-8M3 12h11M10 8l4 4-4 4',
   out: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9',
   copy: 'M9 9h10v10H9zM5 15V5h10',
   plus: 'M12 5v14M5 12h14',
-  direct: 'M3 12h18',
-  relayed: 'M3 17l9-9 9 9',
 }
 
 let fields = 0

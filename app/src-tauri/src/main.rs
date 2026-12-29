@@ -16,8 +16,8 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowB
 use request::Request;
 use service::{Failure, Message, Service};
 
-const WIDTH: f64 = 980.0;
-const HEIGHT: f64 = 700.0;
+const WIDTH: f64 = 380.0;
+const HEIGHT: f64 = 680.0;
 
 #[derive(Default)]
 struct Alan {
@@ -116,7 +116,7 @@ fn main() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Alan")
                 .inner_size(width, height)
-                .min_inner_size(360.0, 480.0)
+                .min_inner_size(320.0, 420.0)
                 .center()
                 .visible(false)
                 .on_navigation(|url| {

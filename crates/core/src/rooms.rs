@@ -153,6 +153,7 @@ pub struct CurrentMember {
     pub name: String,
     pub ip: Ipv4Addr,
     pub only: Option<Vec<Id>>,
+    pub machine: bool,
     pub admin: bool,
     /// Joined by an invite, and no admin has written it into the list yet.
     pub pending: bool,
@@ -632,19 +633,22 @@ impl Rooms {
     /// address of their own.
     pub fn members(&self, room: &Room) -> Vec<CurrentMember> {
         let listed = room.member_list().map_or(&[][..], |l| &l.members);
-        let member = |id: &Id, name: &str, ip, only: Option<Vec<Id>>, pending: bool| CurrentMember {
+        let member = |id: &Id, name: &str, ip, only: Option<Vec<Id>>, machine, pending: bool| CurrentMember {
             id: *id,
             name: name.into(),
             ip,
             only,
+            machine,
             admin: !pending && room.rules().is_some_and(|r| r.admins.contains(id)),
             pending,
             look_alike: false,
         };
         let listed = listed
             .iter()
-            .map(|m| member(&m.id, &m.name, m.ip, m.only.clone(), false));
-        let joined = room.joined().map(|j| member(&j.id, &j.name, j.ip, None, true));
+            .map(|m| member(&m.id, &m.name, m.ip, m.only.clone(), m.machine, false));
+        let joined = room
+            .joined()
+            .map(|j| member(&j.id, &j.name, j.ip, None, j.machine, true));
         let mut all: Vec<_> = listed
             .chain(joined)
             .filter(|m| !self.is_banned(&m.id) && self.addresses.holds(&m.id, m.ip))

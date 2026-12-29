@@ -18,6 +18,8 @@ export interface Member {
   admin: boolean
   owner?: boolean
   only?: string[] | null
+  /** A server or the like, not somebody's PC. */
+  machine?: boolean
 }
 
 export interface Room {
@@ -98,6 +100,7 @@ export type Request =
   | { do: 'cancel_invite'; room: string; invite: string }
   | { do: 'remove_member'; room: string; device: string }
   | { do: 'set_only'; room: string; device: string; only: string[] | null }
+  | { do: 'set_machine'; room: string; device: string; machine: boolean }
   | { do: 'set_name_entry'; room: string; name: string; device: string | null }
   | { do: 'relay_host'; on: boolean; url: string }
   | AdminChange

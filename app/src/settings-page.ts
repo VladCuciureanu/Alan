@@ -1,6 +1,6 @@
 import { app, ask, go, Task, toast, render, wish, wished } from './app.ts'
-import { clean, h, icon } from './dom.ts'
-import { button, copy, field, form, icons, pageHead, radios, select, submit, toggle } from './parts.ts'
+import { clean, h } from './dom.ts'
+import { field, form, pageHead, radios, select, submit, toggle } from './parts.ts'
 import { language, languageNames, setLanguage, t } from './text/index.ts'
 
 const LANGUAGE = 'language'
@@ -50,11 +50,6 @@ export const languageChoice = () =>
     },
   )
 
-const ownAddress = (ip: string, me: string) => [
-  h('code', {}, ip),
-  button(icon(icons.copy), () => void copy(ip), { class: 'quiet round', 'aria-label': t('copyAddress', { name: me }) }),
-]
-
 let myName: (() => HTMLElement) | null = null
 
 export function settingsPage() {
@@ -84,22 +79,6 @@ export function settingsPage() {
       field(
         t('lanRoom'),
         select('lanRoom', rooms, wished('lanRoom', state.lan_room ?? ''), (room) => void wish('lanRoom', room, { do: 'lan_room', room: room || null })),
-      ),
-    ),
-    h(
-      'section',
-      { class: 'part' },
-      h('h2', {}, t('about')),
-      h('p', {}, t('aboutText')),
-      h('p', {}, t('aboutOff')),
-      h(
-        'dl',
-        {},
-        h('dt', {}, t('version')),
-        h('dd', {}, app.version),
-        state.me.ip && [h('dt', {}, t('yourAddress')), h('dd', {}, ownAddress(state.me.ip, clean(state.me.name)))],
-        h('dt', {}, t('relayUsed')),
-        h('dd', {}, state.relay ? `${clean(state.relay.host)}${state.relay.own ? ` (${t('relayOwn')})` : ''}` : t('none')),
       ),
     ),
   )

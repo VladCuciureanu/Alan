@@ -1,9 +1,10 @@
-import { act, app, asFailure, ask, go, nameOf, openDialog, render, roomOf, Task, toast, closeDialog, wish, wished } from './app.ts'
+import { act, app, asFailure, ask, go, isMachine, nameOf, roomOf, Task, toast, wish, wished } from './app.ts'
 import { type Child, clean, h, name } from './dom.ts'
 import { confirmDialog, inviteDialog } from './dialogs.ts'
 import { toSlug } from './games.ts'
+import { makeAdmin, mark, memberIcon, onlyDialog, removeDialog, rights } from './member.ts'
 import type { Invite, Member, Room, Who } from './model.ts'
-import { button, field, form, pageHead, problems, radios, select, submit, toggle } from './parts.ts'
+import { button, field, form, pageHead, problems, select, submit, toggle } from './parts.ts'
 import { dateTime, t } from './text/index.ts'
 
 const backToRooms = () => go({ at: 'rooms' })
@@ -18,8 +19,9 @@ export function roomPage(id: string): Child {
   return h(
     'div',
     { 'data-key': `settings ${id}` },
-    pageHead(h('span', { class: 'plate' }, title), backToRooms),
-    peoplePart(room),
+    pageHead(title, backToRooms),
+    membersPart(room, t('people'), room.members.filter((one) => !one.machine), true),
+    membersPart(room, t('machines'), room.members.filter((one) => one.machine), false),
     room.invites && room.invites.length > 0 && invitesPart(room, room.invites),
     (room.may.names || room.names.length > 0) && namesPart(room),
     room.may.rules && rulesPart(room),
@@ -28,84 +30,61 @@ export function roomPage(id: string): Child {
       'section',
       { class: 'part' },
       room.role === 'owner'
-        ? button(
-            t('deleteRoom'),
-            () =>
-              confirmDialog(t('deleteTitle', { room: title }), t('deleteText'), t('deleteRoom'), async () => {
-                await act({ do: 'delete_room', room: id }, t('deleted', { room: title }))
-              }, title),
-            { class: 'danger quiet' },
-          )
-        : button(
-            t('leave'),
-            () =>
-              confirmDialog(t('leaveTitle', { room: title }), t('leaveText'), t('leave'), async () => {
-                await act({ do: 'leave', room: id }, t('left', { room: title }))
-              }),
-            { class: 'danger quiet' },
-          ),
+        ? button(t('deleteRoom'), () => deleteRoom(room), { class: 'danger quiet' })
+        : button(t('leave'), () => leaveRoom(room), { class: 'danger quiet' }),
     ),
   )
 }
 
-function peoplePart(room: Room) {
-  const owner = room.role === 'owner'
-  const me = app.state!.me.id
+export function deleteRoom({ id, name: given }: Room) {
+  const room = clean(given)
+  confirmDialog(t('deleteTitle', { room }), t('deleteText'), t('deleteRoom'), async () => {
+    await act({ do: 'delete_room', room: id }, t('deleted', { room }))
+  }, room)
+}
+
+export function leaveRoom({ id, name: given }: Room) {
+  const room = clean(given)
+  confirmDialog(t('leaveTitle', { room }), t('leaveText'), t('leave'), async () => {
+    await act({ do: 'leave', room: id }, t('left', { room }))
+  })
+}
+
+function membersPart(room: Room, title: string, members: Member[], last: boolean) {
+  if (members.length === 0 && !last) return null
   return h(
     'section',
-    { class: 'part' },
-    h('h2', {}, t('people')),
+    { class: 'part', 'data-key': title },
+    h('h2', {}, title),
+    h('ul', { class: 'rows stacked' }, members.map((member) => memberEntry(room, member))),
+    last && room.may.invite && h('div', { class: 'actions' }, button(t('inviteFriend'), () => inviteDialog(room))),
+  )
+}
+
+function memberEntry(room: Room, member: Member) {
+  const who = clean(member.name)
+  const may = rights(room, member)
+  const { only } = member
+  return h(
+    'li',
+    { 'data-key': member.id },
     h(
-      'ul',
-      { class: 'rows stacked' },
-      room.members.map((member) => {
-        const who = clean(member.name)
-        const isMe = member.id === me
-        const owns = member.owner ?? (isMe && owner)
-        // Only the owner's key may remove somebody who helps run the room, and nobody removes the owner
-        const removable = room.may.remove && !isMe && !owns && (owner || !member.admin)
-        const only = member.only
-        return h(
-          'li',
-          { 'data-key': member.id },
-          h('span', { class: 'what' }, h('strong', {}, name(member.name), isMe && ` (${t('you')})`), h('span', { class: 'small' }, member.ip, (owns || member.admin) && ` · ${t(owns ? 'ownsRoom' : 'admin')}`)),
-          h('span', { class: 'tools' }, [owner &&
-            !isMe &&
-            !owns &&
-            h(
-              'label',
-              { class: 'inline' },
-              t('helpsRun'),
-              toggle({
-                id: `admin-${member.id}`,
-                label: t('makeAdmin', { name: who }),
-                on: wished(`admin ${member.id}`, member.admin),
-                change: (on) => {
-                  const admins = room.members.filter((one) => (one.id === member.id ? on : one.admin)).map((one) => one.id)
-                  void wish(`admin ${member.id}`, on, { do: 'rules', room: room.id, admins })
-                },
-              }),
-            ),
-          room.role !== 'member' &&
-            !isMe &&
-            button(`${t('talksTo')}: ${only ? t('talksToSome', { n: only.length }) : t('talksToAll')}`, () => onlyDialog(room, member), {
-              class: 'quiet',
-              'aria-haspopup': 'dialog',
-            }),
-          removable &&
-            button(
-              t('remove'),
-              () =>
-                confirmDialog(t('removeTitle', { name: who }), t('removeText', { name: who, room: clean(room.name) }), t('remove'), async () => {
-                  await ask({ do: 'remove_member', room: room.id, device: member.id })
-                  toast(t('removed', { name: who }))
-                }),
-              { class: 'danger quiet', 'aria-label': t('removeName', { name: who }) },
-            )]),
-        )
-      }),
+      'span',
+      { class: 'who' },
+      memberIcon(member),
+      h('span', { class: 'what' }, h('strong', {}, name(member.name), may.mine && ` (${t('you')})`), h('span', { class: 'small' }, member.ip, (may.owns || member.admin) && ` · ${t(may.owns ? 'ownsRoom' : 'admin')}`)),
     ),
-    room.may.invite && h('div', { class: 'actions' }, button(t('inviteFriend'), () => inviteDialog(room))),
+    h(
+      'span',
+      { class: 'tools' },
+      may.mark &&
+        !may.owns &&
+        h('label', { class: 'inline' }, t('isMachine'), toggle({ id: `machine-${member.id}`, label: t('isMachineName', { name: who }), on: Boolean(member.machine), change: () => void mark(room, member) })),
+      may.admin &&
+        h('label', { class: 'inline' }, t('helpsRun'), toggle({ id: `admin-${member.id}`, label: t('makeAdmin', { name: who }), on: wished(`admin ${member.id}`, member.admin), change: (on) => makeAdmin(room, member, on) })),
+      may.talk && button(`${t('talksTo')}: ${only ? t('talksToSome', { n: only.length }) : t('talksToAll')}`, () => onlyDialog(room, member), { class: 'quiet', 'aria-haspopup': 'dialog' }),
+      may.remove && button(t('remove'), () => removeDialog(room, member), { class: 'danger quiet', 'aria-label': t('removeName', { name: who }) }),
+    ),
   )
 }
 
@@ -148,51 +127,6 @@ function invitesPart(room: Room, invites: Invite[]) {
   )
 }
 
-function onlyDialog(room: Room, member: Member) {
-  const task = new Task()
-  const chosen = new Set(member.only ?? [])
-  let mode: 'all' | 'some' = member.only ? 'some' : 'all'
-  const rest = room.members.filter((one) => one.id !== member.id)
-  openDialog({
-    title: () => t('onlyTitle', { name: clean(member.name) }),
-    body: () =>
-      form(
-        () =>
-          void task.run(async () => {
-            await ask({ do: 'set_only', room: room.id, device: member.id, only: mode === 'all' ? null : [...chosen] })
-            closeDialog()
-            toast(t('saved'))
-          }),
-        radios('only', t('talksTo'), [{ value: 'all', label: t('onlyAll') }, { value: 'some', label: t('onlySome') }], mode, (value) => {
-          mode = value
-          render()
-        }),
-        mode === 'some' &&
-          h(
-            'div',
-            { class: 'checks', 'data-key': 'checks' },
-            rest.map((one) =>
-              h(
-                'label',
-                { 'data-key': one.id },
-                h('input', {
-                  type: 'checkbox',
-                  checked: chosen.has(one.id),
-                  onchange: () => {
-                    if (!chosen.delete(one.id)) chosen.add(one.id)
-                    render()
-                  },
-                }),
-                name(one.name),
-              ),
-            ),
-          ),
-        problems(task),
-        h('div', { class: 'actions' }, submit(task, t('save')), button(t('cancel'), closeDialog)),
-      ),
-  })
-}
-
 const newName = { room: '', name: '', id: '', round: 0, task: new Task() }
 
 function namesPart(room: Room) {
@@ -221,7 +155,7 @@ function namesPart(room: Room) {
               'li',
               { 'data-key': entry.full },
               h('span', { class: 'what' }, h('strong', {}, clean(entry.full)), room.members.some((member) => member.id === entry.id) &&
-                  h('span', { class: 'small' }, t('leadsToPc', { name: nameOf(room, entry.id) }))),
+                  h('span', { class: 'small' }, t(isMachine(entry.id) ? 'leadsToMachine' : 'leadsToPc', { name: nameOf(room, entry.id) }))),
               // Short names such as mygame.alan come from Alan's owner, not from the room
               room.may.names &&
                 entry.full === `${entry.name}.${room.name}.alan` &&

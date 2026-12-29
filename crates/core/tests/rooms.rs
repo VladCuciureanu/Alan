@@ -73,7 +73,7 @@ fn a_room_from_the_first_day_with_the_owner_away() {
     friend.add_room(code.room).unwrap();
     accept_all(&mut friend, &owner.room(&id(ROOM)).unwrap().documents(), NOW);
     assert_eq!(peers(&friend, NOW), [0u8; 0]);
-    let join = code.join(&key(2), "Ana", &address(2)).unwrap();
+    let join = code.join(&key(2), "Ana", &address(2), false).unwrap();
     assert!(friend.accept(&join, NOW).unwrap().changed);
     assert!(!friend.accept(&join, NOW).unwrap().changed);
     assert_eq!(peers(&friend, NOW), [1]);
@@ -109,7 +109,7 @@ fn a_room_from_the_first_day_with_the_owner_away() {
     friend.accept(&doc, NOW).unwrap();
     let code = alan_core::code::InviteCode::parse(&code).unwrap();
     friend
-        .accept(&code.join(&key(3), "Dan", &address(3)).unwrap(), NOW)
+        .accept(&code.join(&key(3), "Dan", &address(3), true).unwrap(), NOW)
         .unwrap();
     let list = friend.merge_joins(&id(ROOM), &key(2), NOW).unwrap().unwrap();
     // The owner, who was away, has not seen the invite and gets only the list.
@@ -489,6 +489,33 @@ fn only_is_enforced_by_both_sides() {
     assert!(set(ROOM, 1, Some(vec![])).is_ok());
     assert_eq!(set(3, 3, None).err(), Some(Refused::NotAllowed));
     assert_eq!(set(2, 3, Some(vec![id(7)])).err(), Some(Refused::NotAMember));
+}
+
+#[test]
+fn a_machine_is_marked_when_it_joins_or_later() {
+    let mut r = rooms(1, members(1, &[1, 2, 3]));
+    let machine = |r: &Rooms, n| {
+        let all = r.members(r.room(&id(ROOM)).unwrap());
+        all.iter().find(|m| m.id == id(n)).unwrap().machine
+    };
+    r.accept(&sign(invite(INVITE), 2), NOW).unwrap();
+    let joins = Join {
+        machine: true,
+        ..join(INVITE, 5)
+    };
+    r.accept(&sign(joins, INVITE), NOW).unwrap();
+    assert!(machine(&r, 5) && !machine(&r, 3));
+
+    // The next list takes it over.
+    let set = |r: &Rooms, by, who, is| r.set_machine(&id(ROOM), &key(by), &id(who), is, NOW);
+    let list = set(&r, 2, 3, true).unwrap();
+    r.accept(&list, NOW).unwrap();
+    assert!(machine(&r, 5) && machine(&r, 3) && !machine(&r, 2));
+    let list = set(&r, 2, 3, false).unwrap();
+    r.accept(&list, NOW).unwrap();
+    assert!(!machine(&r, 3));
+    assert_eq!(set(&r, 3, 3, true).err(), Some(Refused::NotAllowed));
+    assert_eq!(set(&r, 2, 7, true).err(), Some(Refused::NotAMember));
 }
 
 #[test]

@@ -1,4 +1,9 @@
-/** Starts the real program and reaches into its window. Its web view gets a folder and a debugging port of its own. */
+/**
+ * Starts the real program and reaches into its window. Its web view gets a folder and a debugging port of its own.
+ * Build it with an identifier of its own, because an Alan that is open takes over from a second one with the same:
+ *
+ *     TAURI_CONFIG='{"identifier":"alan.app.test"}' cargo build -p alan-app --features custom-protocol
+ */
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'

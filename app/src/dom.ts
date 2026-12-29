@@ -4,7 +4,7 @@ export type Child = Node | string | number | null | undefined | false | Child[]
 type Handler = (event: never) => unknown
 type Props = Record<string, string | number | boolean | null | undefined | Handler>
 
-const EVENTS = ['onclick', 'onchange', 'oninput', 'onsubmit', 'onkeydown'] as const
+const EVENTS = ['onclick', 'onchange', 'oninput', 'onsubmit', 'onkeydown', 'ondblclick', 'oncontextmenu'] as const
 const SVG = 'http://www.w3.org/2000/svg'
 
 export function h<K extends keyof HTMLElementTagNameMap>(

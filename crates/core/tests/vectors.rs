@@ -39,6 +39,7 @@ fn registry() -> Registry {
 fn full_members() -> Members {
     let mut m = members(7, &[1, 2, 3]);
     m.members[2].only = Some(vec![id(1)]);
+    m.members[2].machine = true;
     m.members[1].name = "Ștefan 🎮".into();
     m.removed = vec![id(8)];
     m.closed_invites = vec![id(0x21)];
@@ -428,6 +429,13 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         p,
         m,
         edit(list_.clone(), "/members/2/only", json!(null)),
+        ROOM,
+    );
+    bad(
+        "`machine` is not a yes or no",
+        p,
+        m,
+        edit(list_.clone(), "/members/2/machine", json!(1)),
         ROOM,
     );
     bad(

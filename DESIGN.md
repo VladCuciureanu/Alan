@@ -42,6 +42,8 @@ Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent
   characters, no control or text-direction characters.
 - `ip` is in `10.213.0.0/16`, and not `x.x.0.*`, `x.x.255.*`, or a last part of 0 or 255. `10.213.0.53` is the name server.
 - `only` lists device ids: the only members that this one talks to. Either side's list can forbid.
+- `machine: true` (optional, in a member and in `join`) marks a server or the like, so that the window tells it from people. It
+  gives and takes no rights. Gateways join with it; later, whoever may sign the member list can change it.
 - `members.expires` is at most 31 days ahead. The app renews at half time, if this device may sign.
 
 - `device_sig` is the joining device's signature over `"alan/v1/joining\0"`, the 32 bytes of the room id, of the invite key and of
@@ -182,6 +184,7 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 | `invite` | `room`, `label`, `hours` | answer: `link` |
 | `remove_member` | `room`, `device` | `id` is always the request number, `device` a device id |
 | `set_only` | `room`, `device`, `only` or null | |
+| `set_machine` | `room`, `device`, `machine: bool` | |
 | `set_name_entry` | `room`, `name`, `device` or null | |
 | `find_lan_games` | `on` | |
 | `cancel_invite` | `room`, `invite` | deletes it at the Worker and, as admin, puts it into `closed_invites` |
@@ -204,8 +207,8 @@ The `state` event carries everything the window shows, whenever something change
      "hosting":[{"label","room","ports"}]}
 
 `me.ip` is null before the first registration. `state` also has `relay_host: {on, url}`; a room has `rules` (its current
-rules) and, where `may.invite`, `invites: [{invite, label, expires, mine}]`; a member has `only`
-and `owner` (true for the device in `created_by`). App and service must have
+rules) and, where `may.invite`, `invites: [{invite, label, expires, mine}]`; a member has `only`,
+`owner` (true for the device in `created_by`) and `machine` (a server or the like instead of somebody's PC). App and service must have
 the same version, else the window does not connect. The pipe's owner may be SYSTEM or the Administrators group.
 
 Problem codes: `no_internet`, `control_down`, `range_in_use`, `adapter_failed`, `clock_wrong`, `update_needed`,

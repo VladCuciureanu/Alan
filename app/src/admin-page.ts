@@ -1,4 +1,4 @@
-import { act, app, asFailure, ask, go, render, Task, toast } from './app.ts'
+import { act, app, asFailure, ask, go, isMachine, render, Task, toast } from './app.ts'
 import { backend } from './backend.ts'
 import { clean, h, name } from './dom.ts'
 import { confirmDialog } from './dialogs.ts'
@@ -155,7 +155,7 @@ function devicesPart(overview: Overview) {
           h(
             'span',
             { class: 'what' },
-            h('strong', {}, name(device.name), device.banned && h('span', { class: 'tag' }, t('banned'))),
+            h('strong', {}, name(device.name), isMachine(device.id) && h('span', { class: 'small' }, ` · ${t('machine')}`), device.banned && h('span', { class: 'tag' }, t('banned'))),
             h('span', { class: 'small' }, `${device.ip} · ${clean(device.version)} · ${device.online ? t('now') : ago(device.last_seen)}`),
           ),
           h(
@@ -208,7 +208,7 @@ function namesPart(overview: Overview) {
       { class: 'rows' },
       overview.names.map((entry) => {
         const room = overview.rooms.find((one) => one.id === entry.room)
-        const where = `${t('leadsToPc', { name: nameIn(overview, entry.id) })} ${t('inRoom', { room: clean(room?.name ?? '?') })}`
+        const where = `${t(isMachine(entry.id) ? 'leadsToMachine' : 'leadsToPc', { name: nameIn(overview, entry.id) })} ${t('inRoom', { room: clean(room?.name ?? '?') })}`
         return h(
           'li',
           { 'data-key': entry.name },
