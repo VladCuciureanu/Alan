@@ -4,5 +4,5 @@
   "description": "Only our own commands, and only for the page that is part of the program",
   "windows": ["main"],
   "local": true,
-  "permissions": ["allow-connect", "allow-request", "allow-admin-change", "allow-open-name"]
+  "permissions": ["allow-connect", "allow-request", "allow-admin-change", "allow-open-name", "allow-accent", "allow-title-bar", "allow-tray"]
 }

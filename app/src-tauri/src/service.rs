@@ -43,9 +43,17 @@ impl Failure {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Message {
-    State { state: Value },
-    Link { code: String },
+    State {
+        state: Value,
+    },
+    Link {
+        code: String,
+    },
     Gone,
+    /// The user closes the window: the page hides it.
+    Closing,
+    /// The switch, pressed in the menu next to the clock.
+    Press,
 }
 
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, Failure>>>>>;

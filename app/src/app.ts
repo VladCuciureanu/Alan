@@ -40,6 +40,8 @@ const toastElement = document.getElementById('toast')!
 
 let draw: () => Child = () => null
 let offer: (code: string) => void = () => {}
+let onClosing: () => void = () => {}
+let onPress: () => void = () => {}
 let planned = false
 
 /** Draws everything again, once, after the current work. */
@@ -54,9 +56,11 @@ export function render() {
   })
 }
 
-export function start(page: () => Child, onInvite: (code: string) => void) {
+export function start(page: () => Child, on: { invite: (code: string) => void; closing: () => void; press: () => void }) {
   draw = page
-  offer = onInvite
+  offer = on.invite
+  onClosing = on.closing
+  onPress = on.press
   render()
   void connect()
 }
@@ -83,6 +87,10 @@ function receive(message: Message) {
     tellRemoved(app.state, message.state)
     app.state = message.state
     for (const [key, wish] of wishes) if (wish.answered) wishes.delete(key)
+  } else if (message.kind === 'closing') {
+    return onClosing()
+  } else if (message.kind === 'press') {
+    return onPress()
   } else if (message.kind === 'link') {
     app.invite = message.code
   } else {
@@ -184,17 +192,29 @@ export class Task {
 
 export const roomOf = (id: string) => app.state?.rooms.find((room) => room.id === id)
 
+/** Where the list of rooms was, for the way back. */
+let scrolled = 0
+
 export function go(page: Page) {
+  const list = document.getElementById('page')
+  if (app.page.at === 'rooms' && page.at !== 'rooms') scrolled = list?.scrollTop ?? 0
+  // A field that saves when it is left has to hear about it
+  ;(document.activeElement as HTMLElement | null)?.blur()
   app.page = page
   render()
   queueMicrotask(() => {
-    document.getElementById('page')?.scrollTo(0, 0)
+    document.getElementById('page')?.scrollTo(0, page.at === 'rooms' ? scrolled : 0)
     document.querySelector<HTMLElement>('#page h1')?.focus({ preventScroll: true })
   })
 }
 
+/** Something was typed or made in the dialog, which a click beside it must not throw away. */
+let worth = false
+export const keepDialog = () => (worth = true)
+
 export function openDialog(dialog: Dialog) {
   app.dialog = dialog
+  worth = false
   dialogElement.replaceChildren(h('div', {}, dialogContent(dialog)))
   dialogElement.replaceChildren(...dialogElement.firstElementChild!.childNodes)
   if (!dialogElement.open) dialogElement.showModal()
@@ -211,6 +231,7 @@ function dialogContent(dialog: Dialog) {
   return [h('h1', { id: 'dialogTitle', tabindex: -1 }, dialog.title()), dialog.body()]
 }
 
+dialogElement.addEventListener('input', keepDialog)
 dialogElement.addEventListener('cancel', (event) => {
   if (app.dialog?.must) event.preventDefault()
 })
@@ -230,7 +251,7 @@ const isOutside = (event: MouseEvent) => {
 }
 dialogElement.addEventListener('pointerdown', (event) => (pressedOutside = isOutside(event)))
 dialogElement.addEventListener('pointerup', (event) => {
-  if (pressedOutside && isOutside(event) && !app.dialog?.must) closeDialog()
+  if (pressedOutside && isOutside(event) && !app.dialog?.must && !worth) closeDialog()
 })
 
 /** Shows a waiting invite as soon as nothing else is open. Only a click in the dialog joins. */
@@ -243,17 +264,43 @@ function offerInvite() {
   render()
 }
 
+/** Where the user last clicked, so that an answer can appear there. */
+let clicked = { x: 0, y: 0, at: -Infinity }
+document.addEventListener('pointerdown', ({ clientX: x, clientY: y, timeStamp: at }) => (clicked = { x, y, at }), true)
+
 let toastTimer: ReturnType<typeof setTimeout> | undefined
-export function toast(text: string, error = false) {
+export function toast(text: string, error = false, { near = false, undo }: { near?: boolean; undo?: () => unknown } = {}) {
   clearTimeout(toastTimer)
   // On top of an open dialog, too
   toastElement.setAttribute('popover', 'manual')
   if (toastElement.matches(':popover-open')) toastElement.hidePopover()
   toastElement.showPopover()
-  toastElement.textContent = text
+  const take = () => {
+    toastElement.classList.remove('shown')
+    void undo!()
+  }
+  toastElement.replaceChildren(text, ...(undo ? [h('button', { type: 'button', onclick: take }, t('undo'))] : []))
+  placeToast(near)
   toastElement.classList.toggle('error', error)
   toastElement.classList.add('shown')
-  toastTimer = setTimeout(() => toastElement.classList.remove('shown'), error ? 8000 : 4000)
+  toastTimer = setTimeout(() => toastElement.classList.remove('shown'), error || undo ? 8000 : near ? 1800 : 4000)
+}
+
+/** Above what was clicked, or at the bottom of the window. */
+function placeToast(near: boolean) {
+  const { style, offsetWidth: width, offsetHeight: height } = toastElement
+  toastElement.classList.toggle('near', near)
+  if (!near) {
+    style.left = `${(innerWidth - width) / 2}px`
+    style.top = `${innerHeight - height - 16}px`
+    return
+  }
+  const box = document.activeElement?.getBoundingClientRect()
+  const mouse = performance.now() - clicked.at < 1500
+  const x = mouse || !box ? clicked.x : box.left + box.width / 2
+  const y = mouse || !box ? clicked.y : box.top
+  style.left = `${Math.max(6, Math.min(x - width / 2, innerWidth - width - 6))}px`
+  style.top = `${y - height - 14 > 6 ? y - height - 14 : y + 22}px`
 }
 
 /** The others in a room. */

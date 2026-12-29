@@ -1,7 +1,16 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { AdminChange, Failure, Hello, Request, State } from './model.ts'
 
-export type Message = { kind: 'state'; state: State } | { kind: 'link'; code: string } | { kind: 'gone' }
+export type Message = { kind: 'state'; state: State } | { kind: 'link'; code: string } | { kind: 'gone' | 'closing' | 'press' }
+
+/** The menu next to the clock. */
+export interface Tray {
+  tip: string
+  open: string
+  power: string | null
+  quit: string
+  on: boolean
+}
 
 interface Backend {
   connect(listen: (message: Message) => void): Promise<Hello>
@@ -9,6 +18,11 @@ interface Backend {
   /** One of the changes that need admin rights: Windows asks for them. */
   adminChange(change: AdminChange): Promise<void>
   openName(name: string, https: boolean): Promise<void>
+  /** The system's accent color, as `#rrggbb`. */
+  accent(): Promise<string | null>
+  /** `close` asks for the message `closing`, and `hide` does it. */
+  titleBar(act: 'drag' | 'minimize' | 'close' | 'hide' | 'quit'): Promise<void>
+  tray(texts: Tray): Promise<void>
 }
 
 const tauri: Backend = {
@@ -16,6 +30,9 @@ const tauri: Backend = {
   request: (request) => invoke('request', { request }),
   adminChange: (change) => invoke('admin_change', { change }),
   openName: (name, https) => invoke('open_name', { name, https }),
+  accent: () => invoke('accent'),
+  titleBar: (act) => invoke('title_bar', { act }),
+  tray: (texts) => invoke('tray', { texts }),
 }
 
 /** In a browser, for work on the window: the development server passes everything on to the stand-in service. */
@@ -56,6 +73,12 @@ function browser(hot: NonNullable<ImportMeta['hot']>): Backend {
     request: send,
     adminChange: send,
     openName: async (name, https) => console.info(`open ${https ? 'https' : 'http'}://${name}/`),
+    accent: async () => new URLSearchParams(location.search).get('accent'),
+    titleBar: async (act) => {
+      console.info(`window ${act}`)
+      if (act === 'close') listener({ kind: 'closing' })
+    },
+    tray: async (texts) => console.info(`tray ${JSON.stringify(texts)}`),
   }
 }
 

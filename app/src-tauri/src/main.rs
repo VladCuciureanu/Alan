@@ -2,9 +2,12 @@
 
 mod admin;
 mod link;
+mod look;
 mod pipe;
+mod place;
 mod request;
 mod service;
+mod tray;
 
 use std::sync::{Arc, Mutex};
 
@@ -16,8 +19,9 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowB
 use request::Request;
 use service::{Failure, Message, Service};
 
-const WIDTH: f64 = 380.0;
-const HEIGHT: f64 = 680.0;
+/// As narrow as Hamachi's window was.
+const WIDTH: f64 = 263.0;
+const HEIGHT: f64 = 560.0;
 
 #[derive(Default)]
 struct Alan {
@@ -97,10 +101,7 @@ fn main() {
     tauri::Builder::default()
         // The first plugin, so that a second start ends before it does anything.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            tray::show(app);
             take_invite(app, &args);
         }))
         .manage(Alan::default())
@@ -108,15 +109,21 @@ fn main() {
             connect,
             request,
             admin::admin_change,
-            open_name
+            open_name,
+            look::accent,
+            look::title_bar,
+            tray::tray
         ])
         .setup(|app| {
             take_invite(app.handle(), &std::env::args().collect::<Vec<_>>());
             let (width, height) = fitting_size(app.handle());
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Alan")
                 .inner_size(width, height)
-                .min_inner_size(320.0, 420.0)
+                .min_inner_size(240.0, 360.0)
+                // The page draws the title bar; the system still gives the shadow and the edges to pull
+                .decorations(false)
+                .shadow(true)
                 .center()
                 .visible(false)
                 .on_navigation(|url| {
@@ -124,6 +131,8 @@ fn main() {
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
+            place::remember(&window);
+            tray::add(app.handle(), &window);
             Ok(())
         })
         .run(tauri::generate_context!())

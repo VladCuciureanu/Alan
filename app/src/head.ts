@@ -1,12 +1,28 @@
+import { backend } from './backend.ts'
 import { app, connect, go, openDialog, people, wish, wished, closeDialog } from './app.ts'
-import { createDialog, joinDialog } from './dialogs.ts'
+import { createDialog, hostDialog, hostRooms, joinDialog } from './dialogs.ts'
 import { clean, h, icon } from './dom.ts'
-import { menuButton } from './menu.ts'
+import { menuButton, openMenu } from './menu.ts'
 import type { Power } from './model.ts'
-import { button, copy, icons } from './parts.ts'
+import { actions, button, copy, icons, logo } from './parts.ts'
 import { explain, list, t } from './text/index.ts'
 
-export function menuBar() {
+/** Alan's name, which moves the window, and the menus. The first steps have no menus yet. */
+export function casing(menus = true) {
+  const move = (event: PointerEvent) => event.button === 0 && !(event.target as Element).closest('button') && void backend.titleBar('drag')
+  const control = (act: 'minimize' | 'close', label: string) => h('button', { type: 'button', 'aria-label': label, title: label, onclick: () => void backend.titleBar(act) }, icon(icons[act]))
+  return h(
+    'header',
+    { class: 'casing', 'data-key': 'casing', onpointerdown: move },
+    h('div', { class: 'mark' }, logo(), h('span', { class: 'wordmark' }, 'Alan'), h('span', { class: 'controls' }, control('minimize', t('minimize')), control('close', t('closeAlan')))),
+    menus && menuBar(),
+  )
+}
+
+/** What the whole window shows: gray while it is off, its color while it is on. */
+export const powerNow = () => (app.state && !app.failure ? wished('power', app.state.power) : 'off')
+
+function menuBar() {
   const power = app.state ? wished('power', app.state.power) : 'off'
   return h(
     'nav',
@@ -16,11 +32,15 @@ export function menuBar() {
       'line',
       app.state && { label: `${t('settings')}…`, run: () => go({ at: 'settings' }) },
       app.admin && { label: `${t('administration')}…`, run: () => go({ at: 'admin' }) },
+      'line',
+      { label: t('quit'), run: quit },
     ]),
     app.state &&
       menuButton(t('roomMenu'), t('roomMenu'), () => [
-        { label: `${t('createRoom')}…`, run: createDialog },
         { label: `${t('joinRoom')}…`, run: () => joinDialog() },
+        { label: `${t('createRoom')}…`, run: createDialog },
+        'line',
+        power === 'on' && hostRooms().length > 0 && { label: `${t('hostGame')}…`, run: () => hostDialog() },
       ]),
     menuButton(t('help'), t('help'), () => [
       { label: t('pageHelp'), run: pageHelp },
@@ -40,8 +60,8 @@ export function head() {
   const { ip, name } = state?.me ?? {}
 
   return h(
-    'header',
-    { class: 'head', 'data-look': look, 'data-key': 'head' },
+    'section',
+    { class: 'head', 'data-look': look, 'data-key': 'head', 'aria-label': t('thisPc') },
     h(
       'button',
       {
@@ -62,19 +82,63 @@ export function head() {
     h(
       'div',
       { class: 'self' },
-      ip && h('button', { type: 'button', class: 'address', title: t('copy'), 'aria-label': `${t('copyAddress', { name: clean(name ?? '') })}: ${ip}`, onclick: () => void copy(ip) }, ip),
-      h('p', { class: 'me' }, name ? h('bdi', {}, clean(name)) : 'Alan'),
-      h('div', { class: 'status', id: 'status', role: 'status' }, h('strong', {}, title), !problem && [' · ', h('span', { class: 'hint' }, hint)]),
+      ip && h('button', { type: 'button', class: 'address', title: t('copy'), 'aria-label': `${t('copyAddress', { name: clean(name ?? '') })}: ${ip}`, onclick: () => void copy(ip), oncontextmenu: (event: MouseEvent) => openMenu(event, ip, [{ label: t('copyThis', { text: ip }), run: () => copy(ip), strong: true }]) }, ip, icon(icons.copy)),
+      h(
+        'div',
+        { class: 'status' },
+        h('strong', { class: 'me' }, name ? h('bdi', {}, clean(name)) : 'Alan'),
+        ' · ',
+        // The button's light says that it is on; what is new is who is here
+        h('span', { id: 'status', role: 'status' }, (problem || title !== hint) && h('span', { class: power === 'on' && !problem && 'hidden' }, title, !problem && (title.endsWith('…') ? ' ' : '. ')), !problem && hint),
+      ),
     ),
     problem &&
       h(
         'div',
         { class: 'note', role: 'alert' },
-        h('p', {}, h('strong', {}, t('problem')), ' ', explain(problem.code)),
+        icon(icons.warning),
+        h('p', {}, h('strong', { class: 'hidden' }, t('problem'), ' '), explain(problem.code)),
         problem.message && h('details', {}, h('summary', {}, t('details')), h('p', { class: 'small' }, `${problem.code}: ${clean(problem.message)}`)),
         failure && button(t('tryAgain'), () => void connect(), { class: 'primary' }),
       ),
   )
+}
+
+const quit = () => void backend.titleBar('quit')
+
+/** The same switch in the menu next to the clock. */
+export const pressPower = () => press(app.state ? wished('power', app.state.power) : 'off')
+
+let told = ''
+/** The menu next to the clock speaks the language of the window and knows whether Alan is on. */
+export function tellTray() {
+  const power = powerNow()
+  const texts = {
+    tip: `Alan: ${t(power)}`,
+    open: t('openAlan'),
+    power: app.state && !app.failure && power !== 'stopping' ? t(power === 'off' ? 'switchOn' : 'switchOff') : null,
+    quit: t('quit'),
+    on: power === 'on',
+  }
+  if (told === JSON.stringify(texts)) return
+  told = JSON.stringify(texts)
+  void backend.tray(texts)
+}
+
+const EXPLAINED = 'explained-closing'
+/** The window goes, Alan stays. The first time he says so, unless he would talk over something else. */
+export function closing() {
+  const hide = () => void backend.titleBar('hide')
+  if (app.dialog || localStorage.getItem(EXPLAINED)) return hide()
+  const done = (act: () => void) => () => {
+    localStorage.setItem(EXPLAINED, 'yes')
+    closeDialog()
+    act()
+  }
+  openDialog({
+    title: () => t('closingTitle'),
+    body: () => h('div', {}, h('p', {}, t('closingText')), h('p', {}, t('closingQuit')), actions(button(t('closingOk'), done(hide), { class: 'primary', autofocus: true }), button(t('quit'), done(quit)))),
+  })
 }
 
 function press(power: Power) {
@@ -92,7 +156,7 @@ function status(power: Power): [string, string] {
   const names = [...here.values()]
   const hint =
     rooms.length === 0
-      ? t('onNoRoom')
+      ? t('on')
       : !rooms.some((room) => room.on)
         ? t('onAllOff')
         : names.length === 0
@@ -105,7 +169,7 @@ function status(power: Power): [string, string] {
 
 /** The service cannot see whether a browser asks a name server of its own. */
 function pageHelp() {
-  openDialog({ title: () => t('pageHelp'), body: () => h('div', {}, h('p', {}, t('pageHelpText')), h('div', { class: 'actions' }, button(t('close'), closeDialog, { autofocus: true }))) })
+  openDialog({ title: () => t('pageHelp'), body: () => h('div', {}, h('p', {}, t('pageHelpText')), actions(button(t('close'), closeDialog, { autofocus: true }))) })
 }
 
 function about() {
@@ -117,7 +181,6 @@ function about() {
         'div',
         {},
         h('p', {}, t('aboutText')),
-        h('p', {}, t('aboutOff')),
         h(
           'dl',
           {},
@@ -126,7 +189,7 @@ function about() {
           h('dt', {}, t('relayUsed')),
           h('dd', {}, relay ? `${clean(relay.host)}${relay.own ? ` (${t('relayOwn')})` : ''}` : t('none')),
         ),
-        h('div', { class: 'actions' }, button(t('close'), closeDialog, { autofocus: true })),
+        actions(button(t('close'), closeDialog, { autofocus: true })),
       )
     },
   })

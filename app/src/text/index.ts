@@ -61,6 +61,9 @@ export const list = (names: string[]) => new Intl.ListFormat(language).format(na
 export const dateTime = (date: Date) =>
   new Intl.DateTimeFormat(language, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }).format(date)
 
+/** For a line in a list. */
+export const shortDate = (date: Date) => new Intl.DateTimeFormat(language, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(date)
+
 export function ago(seconds: number) {
   const past = Date.now() / 1000 - seconds
   const [size, unit] = past < 3600 ? [60, 'minute'] : past < 86_400 ? [3600, 'hour'] : [86_400, 'day']

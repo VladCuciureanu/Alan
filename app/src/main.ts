@@ -2,9 +2,10 @@ import { app, go, render, setNamed, start } from './app.ts'
 import { adminPage } from './admin-page.ts'
 import { joinDialog, joinForm } from './dialogs.ts'
 import { type Child, clean, h } from './dom.ts'
-import { head, menuBar } from './head.ts'
+import { casing, closing, head, powerNow, pressPower, tellTray } from './head.ts'
+import { startLook } from './look.ts'
 import { menuIsOpen } from './menu.ts'
-import { button } from './parts.ts'
+import { button, hintText } from './parts.ts'
 import { roomPage } from './room-page.ts'
 import { roomsPage } from './rooms.ts'
 import { languageChoice, nameForm, settingsPage } from './settings-page.ts'
@@ -27,7 +28,7 @@ function welcome(): Child {
   if (wasNamed || app.welcomed) return null
   let step: Child
   if (!app.named) {
-    named ??= nameForm(t('next'), greeted, true)
+    named ??= nameForm(greeted, true)
     step = h('div', { 'data-key': 'name' }, h('h1', { tabindex: -1 }, t('nameTitle')), named(), languageChoice())
   } else {
     const skip = () => {
@@ -38,7 +39,8 @@ function welcome(): Child {
     step = h('div', { 'data-key': 'invite' }, h('h1', { tabindex: -1 }, t('inviteTitle', { name: clean(state.me.name) })), h('p', {}, t('inviteHelp')), invited())
   }
   return [
-    h('header', { class: 'head greeting', 'data-key': 'greeting' }, h('p', { class: 'title' }, t('welcome')), h('p', { class: 'hint' }, t('welcomeText'))),
+    casing(false),
+    h('section', { class: 'head greeting', 'data-key': 'greeting', 'aria-label': t('welcome') }, h('p', { class: 'title' }, t('welcome')), hintText(t('welcomeText'))),
     h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: 'sheet welcome' }, step)),
   ]
 }
@@ -50,10 +52,14 @@ function page(): Child {
   return page.at === 'admin' && app.admin ? adminPage() : settingsPage()
 }
 
-start(
-  () => welcome() ?? [menuBar(), head(), h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: app.state && app.page.at !== 'rooms' ? 'sheet' : '' }, page()))],
-  (code) => joinDialog(code),
-)
+function whole(): Child {
+  document.documentElement.dataset.power = powerNow()
+  tellTray()
+  return welcome() ?? [casing(), head(), h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: app.state && app.page.at !== 'rooms' ? 'sheet' : '' }, page()))]
+}
+
+startLook()
+start(whole, { invite: (code) => joinDialog(code), closing, press: pressPower })
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.defaultPrevented && !app.dialog && !menuIsOpen() && app.page.at !== 'rooms') go({ at: 'rooms' })

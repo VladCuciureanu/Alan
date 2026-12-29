@@ -11,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 open = { version = "5", features = ["shellexecute-on-windows"] }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 

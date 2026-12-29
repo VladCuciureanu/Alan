@@ -1,10 +1,11 @@
-import { act, app, asFailure, ask, go, isMachine, render, Task, toast } from './app.ts'
+import { act, app, asFailure, ask, go, isMachine, render, toast } from './app.ts'
 import { backend } from './backend.ts'
-import { clean, h, name } from './dom.ts'
-import { confirmDialog } from './dialogs.ts'
-import { toSlug } from './games.ts'
+import { clean, dotted, h, name } from './dom.ts'
+import { confirmDialog, nameDialog } from './dialogs.ts'
+import { memberIcon } from './member.ts'
+import { entry } from './menu.ts'
 import type { AdminChange, Overview } from './model.ts'
-import { button, field, form, pageHead, problems, select, submit, toggle } from './parts.ts'
+import { addButton, copy, helpText, hintText, pageHead, part, textInput } from './parts.ts'
 import { ago, explain, t } from './text/index.ts'
 
 const EVERY = 10_000
@@ -14,7 +15,6 @@ let filter = ''
 /** Windows, or the program with admin rights, asks the user something. */
 let asking = false
 let watching: ReturnType<typeof setInterval> | undefined
-const short = { name: '', target: '', round: 0, task: new Task() }
 
 async function load() {
   try {
@@ -72,7 +72,7 @@ export function adminPage() {
     pageHead(t('administration'), () => go({ at: 'rooms' })),
     h('p', { class: 'help lead', role: 'status' }, t(asking ? 'adminAsking' : 'adminHelp')),
     error && h('p', { class: 'error', role: 'alert' }, error),
-    !overview && !error && h('p', { class: 'hint' }, t('loading')),
+    !overview && !error && hintText(t('loading')),
     overview && [roomsPart(overview), devicesPart(overview), namesPart(overview)],
   )
 }
@@ -82,158 +82,69 @@ function nameIn({ devices }: Overview, id: string) {
 }
 
 function roomsPart(overview: Overview) {
-  return h(
-    'section',
-    { class: 'part' },
-    h('h2', {}, t('allRooms')),
-    h(
-      'div',
-      { class: 'scroll' },
-      h(
-        'table',
-        {},
-        h('thead', {}, h('tr', {}, [t('room'), t('createdBy'), t('online')].map((title) => h('th', { scope: 'col' }, title)), h('td', {}))),
-        h(
-          'tbody',
-          {},
-          overview.rooms.map((room) => {
-            const title = clean(room.name)
-            return h(
-              'tr',
-              { 'data-key': room.id },
-              h('th', { scope: 'row' }, title),
-              h('td', {}, nameIn(overview, room.created_by)),
-              h('td', { class: 'number' }, `${room.online} / ${room.members}`),
-              h(
-                'td',
-                {},
-                button(
-                  t('deleteShort'),
-                  () => confirmDialog(t('deleteTitle', { room: title }), t('deleteText'), t('deleteRoom'), () => deleteRoom(room.id), title),
-                  { class: 'danger quiet', 'aria-label': t('deleteRoomName', { room: title }) },
-                ),
-              ),
-            )
-          }),
-        ),
-      ),
-    ),
-  )
+  const line = (room: Overview['rooms'][number]) => {
+    const title = clean(room.name)
+    const remove = () => confirmDialog(t('deleteTitle', { room: title }), t('deleteText'), t('deleteRoom'), () => deleteRoom(room.id), title)
+    const facts = t('roomFacts', { name: nameIn(overview, room.created_by), n: room.online, all: room.members })
+    return entry(room.id, title, null, h('bdi', {}, title), facts, () => [{ label: `${t('deleteRoom')}…`, run: remove, danger: true }])
+  }
+  return part(t('allRooms'), h('ul', { class: 'rows' }, overview.rooms.map(line)))
 }
 
 function devicesPart(overview: Overview) {
   const wanted = filter.trim().toLowerCase()
   const devices = overview.devices.filter((device) => !wanted || `${device.name} ${device.ip}`.toLowerCase().includes(wanted))
-  return h(
-    'section',
-    { class: 'part' },
-    h('h2', {}, t('devices')),
-    overview.devices.length > 5 &&
-      field(
-        t('search'),
-        h('input', {
-          id: 'filter',
-          type: 'search',
-          autocomplete: 'off',
-          value: filter,
-          oninput: (event: Event) => {
-            filter = (event.target as HTMLInputElement).value
-            render()
-          },
-        }),
-      ),
-    devices.length === 0 && h('p', { class: 'hint' }, t('noDevices')),
-    h(
-      'ul',
-      { class: 'rows' },
-      devices.map((device) => {
-        const who = clean(device.name)
-        const own = device.id === app.state?.me.id
-        return h(
-          'li',
-          { 'data-key': device.id },
-          h(
-            'span',
-            { class: 'what' },
-            h('strong', {}, name(device.name), isMachine(device.id) && h('span', { class: 'small' }, ` · ${t('machine')}`), device.banned && h('span', { class: 'tag' }, t('banned'))),
-            h('span', { class: 'small' }, `${device.ip} · ${clean(device.version)} · ${device.online ? t('now') : ago(device.last_seen)}`),
-          ),
-          h(
-            'label',
-            { class: 'inline' },
-            t('mayCreate'),
-            toggle({
-              id: `creator-${device.id}`,
-              label: t('mayCreateName', { name: who }),
-              on: device.creator,
-              change: (allowed) => void change({ do: 'admin_creators', device: device.id, allowed }),
-            }),
-          ),
-          !own &&
-            (device.banned
-              ? button(t('unban'), () => void change({ do: 'admin_ban', device: device.id, banned: false }), { class: 'quiet', 'aria-label': t('unbanName', { name: who }) })
-              : button(
-                  t('ban'),
-                  () => confirmDialog(t('banTitle', { name: who }), t('banText'), t('ban'), () => change({ do: 'admin_ban', device: device.id, banned: true })),
-                  { class: 'danger quiet', 'aria-label': t('banName', { name: who }) },
-                )),
-        )
-      }),
-    ),
+  const search = (value: string) => {
+    filter = value
+    render()
+  }
+  return part(
+    t('devices'),
+    overview.devices.length > 5 && textInput('filter', search, { type: 'search', value: filter, placeholder: t('search'), 'aria-label': t('search') }),
+    devices.length === 0 && hintText(t('noDevices')),
+    h('ul', { class: 'rows' }, devices.map(deviceEntry)),
   )
 }
 
+function deviceEntry(device: Overview['devices'][number]) {
+  const who = clean(device.name)
+  const ban = (banned: boolean) => change({ do: 'admin_ban', device: device.id, banned })
+  const facts = [
+    device.online ? t('now') : ago(device.last_seen),
+    // Only a version that differs is worth a word
+    device.version !== app.version && clean(device.version),
+    device.creator && t('canCreate'),
+  ]
+  const sign = memberIcon({ name: device.name, online: device.online, path: 'none', rtt_ms: null, machine: isMachine(device.id) })
+  return entry(device.id, who, sign, [name(device.name), device.banned && h('span', { class: 'tag' }, t('banned'))], facts.filter(Boolean).join(' · '), () => [
+    { label: t('copyThis', { text: device.ip }), run: () => copy(device.ip) },
+    'line',
+    { label: t(device.creator ? 'stopCreate' : 'letCreate'), run: () => change({ do: 'admin_creators', device: device.id, allowed: !device.creator }) },
+    device.id !== app.state?.me.id && 'line',
+    device.id !== app.state?.me.id &&
+      (device.banned
+        ? { label: t('unban'), run: () => ban(false) }
+        : { label: `${t('ban')}…`, run: () => confirmDialog(t('banTitle', { name: who }), t('banText'), t('ban'), () => ban(true)), danger: true }),
+  ])
+}
+
 function namesPart(overview: Overview) {
-  const { task } = short
   // A short name leads to a device in one of the admin's own rooms
-  const targets = app.state!.rooms.flatMap((room) =>
-    room.members.map((member) => ({ value: `${member.id} ${room.id}`, label: `${clean(member.name)} (${clean(room.name)})` })),
-  )
-  short.target ||= targets[0]?.value ?? ''
-  const add = () => {
-    const entry = toSlug(short.name)
-    const [device, room] = short.target.split(' ')
-    if (!entry || !device || !room) return task.fail(t('roomNameBad'))
-    void task.run(async () => {
-      if (await change({ do: 'admin_names', name: entry, device, room })) Object.assign(short, { name: '', round: short.round + 1 })
-    })
+  const targets = app.state!.rooms.flatMap((room) => room.members.map((member) => ({ value: `${member.id} ${room.id}`, label: `${clean(member.name)} (${clean(room.name)})` })))
+  const add = (name: string, target: string) => {
+    const [device, room] = target.split(' ')
+    return change({ do: 'admin_names', name, device: device!, room: room! })
   }
-  return h(
-    'section',
-    { class: 'part' },
-    h('h2', {}, t('shortNames')),
-    h('p', { class: 'help' }, t('shortNamesHelp')),
-    h(
-      'ul',
-      { class: 'rows' },
-      overview.names.map((entry) => {
-        const room = overview.rooms.find((one) => one.id === entry.room)
-        const where = `${t(isMachine(entry.id) ? 'leadsToMachine' : 'leadsToPc', { name: nameIn(overview, entry.id) })} ${t('inRoom', { room: clean(room?.name ?? '?') })}`
-        return h(
-          'li',
-          { 'data-key': entry.name },
-          h('span', { class: 'what' }, h('strong', {}, `${clean(entry.name)}.alan`), h('span', { class: 'small' }, where)),
-          button(t('remove'), () => void change({ do: 'admin_names', name: entry.name, device: null, room: null }), {
-            class: 'danger quiet',
-            'aria-label': t('deleteName', { name: clean(entry.name) }),
-          }),
-        )
-      }),
-    ),
-    h(
-      'div',
-      { 'data-key': `new ${short.round}` },
-      form(
-        add,
-        h(
-          'div',
-          { class: 'line' },
-          field(t('newName'), h('input', { id: 'shortName', maxlength: 32, autocomplete: 'off', oninput: (event: Event) => (short.name = (event.target as HTMLInputElement).value) })),
-          field(t('leadsTo'), select('shortTo', targets, short.target, (value) => (short.target = value))),
-          submit(task, t('add')),
-        ),
-        problems(task),
-      ),
-    ),
+  const line = (short: Overview['names'][number]) => {
+    const full = `${clean(short.name)}.alan`
+    const room = overview.rooms.find((one) => one.id === short.room)
+    const where = `${t(isMachine(short.id) ? 'leadsToMachine' : 'leadsToPc', { name: nameIn(overview, short.id) })} ${t('inRoom', { room: clean(room?.name ?? '?') })}`
+    return entry(short.name, full, null, dotted(full), where, () => [{ label: t('remove'), run: () => change({ do: 'admin_names', name: short.name, device: null, room: null }), danger: true }])
+  }
+  return part(
+    t('shortNames'),
+    helpText(t('shortNamesHelp')),
+    h('ul', { class: 'rows' }, overview.names.map(line)),
+    targets.length > 0 && addButton(t('addName'), () => nameDialog('.alan', targets, targets[0]!.value, add)),
   )
 }
