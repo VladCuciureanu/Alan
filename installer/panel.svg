@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 314" width="328" height="628">
+<defs>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#101214"/>
+<stop offset="0.55" stop-color="#050606"/>
+<stop offset="1" stop-color="#003f61"/>
+</linearGradient>
+<linearGradient id="light" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="190">
+<stop offset="0" stop-color="#fff" stop-opacity=".02"/>
+<stop offset="1" stop-color="#fff" stop-opacity="0.17"/>
+</linearGradient>
+</defs>
+<rect width="164" height="314" fill="url(#body)"/>
+<path d="M0 0H164V126C100 126 40 158.0 0 190Z" fill="url(#light)"/>
+<g transform="translate(50 32)">
+  <defs>
+<linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#0092c6"/>
+<stop offset="1" stop-color="#00557a"/>
+</linearGradient>
+</defs>
+  <rect width="64" height="64" rx="14" fill="url(#plate)"/>
+  <path fill="#ffffff" d="M14.5 19a5 5 0 1 0 10 0a5 5 0 1 0-10 0zM39.5 19a5 5 0 1 0 10 0a5 5 0 1 0-10 0zM15 32h34a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5v5a2 2 0 0 1-2 2H22a2 2 0 0 1-2-2v-5h-5a2 2 0 0 1-2-2V34a2 2 0 0 1 2-2z"/>
+  <path fill="none" stroke="#04719d" stroke-width="3.4" d="M23 30v8M32 30v8M41 30v8" stroke-linecap="round"/>
+</g>
+</svg>

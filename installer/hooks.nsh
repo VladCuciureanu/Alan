@@ -9,7 +9,13 @@
   !define ALAN_SUMS "${__FILEDIR__}\..\target\installer\sums.txt"
 !endif
 
-!define MUI_WELCOMEPAGE_TEXT "This installs Alan, a private network for friends.$\r$\n$\r$\nIt adds a Windows service that runs only while Alan is open, the WireGuard project's network driver (wintun.dll), and, if this version has one, a certificate that Windows accepts for addresses ending in .alan and for nothing else.$\r$\n$\r$\nUninstalling Alan removes the service and the certificate."
+; Short, but it names everything that stays on the system. A certificate must never come unannounced.
+!if /FileExists "${__FILEDIR__}\..\target\installer\files\root.crt"
+  !define ALAN_ADDS "a Windows service, a network driver, and a certificate that is valid only for .alan addresses. Uninstalling Alan removes the service and the certificate."
+!else
+  !define ALAN_ADDS "a Windows service and a network driver. Uninstalling Alan removes the service."
+!endif
+!define MUI_WELCOMEPAGE_TEXT "This will install Alan, a private network for friends, on your computer.$\r$\n$\r$\nSetup also adds ${ALAN_ADDS}$\r$\n$\r$\nClick Next to continue."
 
 ; Always in Program Files: the service runs with full rights, so nobody else may write to its folder.
 !macroundef MUI_PAGE_DIRECTORY
