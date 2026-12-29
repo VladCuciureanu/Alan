@@ -68,7 +68,8 @@ function Get-Snapshot {
                     foreach ($value in $rule.GetValueNames()) { "$($rule.Name) $value = $($rule.GetValue($value) -join ' ')" }
                 } })
         'firewall rules' = @(Get-FirewallRules)
-        'services' = @(Get-Service | ForEach-Object { "$($_.Name) $($_.StartType)" })
+        # Windows itself switches BITS between manual and automatic several times a day.
+        'services' = @(Get-Service | ForEach-Object { if ($_.Name -eq 'BITS') { 'BITS' } else { "$($_.Name) $($_.StartType)" } })
         'drivers' = @(Get-CimInstance Win32_SystemDriver | ForEach-Object { $_.Name })
         'trusted roots' = @(Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root | ForEach-Object { "$($_.PSParentPath) $($_.Thumbprint)" })
         'files and registry of Alan' = @($places | Where-Object { Test-Path -LiteralPath $_ }) + @(Get-Item "$state.not-ours-*", "$cache*" | ForEach-Object { $_.FullName })

@@ -25,6 +25,18 @@ if (-not $SkipImages) {
     }
 }
 
+$target = $env:CARGO_TARGET_DIR
+try {
+    $env:CARGO_TARGET_DIR = "$repo\target\pki"
+    Invoke-Program 'cargo' { cargo build -q -p alan-pki --manifest-path "$repo\Cargo.toml" }
+} finally { $env:CARGO_TARGET_DIR = $target }
+$pki = "$repo\target\pki\debug\alan-pki.exe"
+# The test CA: made once, and again after somebody deleted it. The installer carries its root.
+if (-not (Test-Path "$ca\root.key")) {
+    if ($SkipInstaller) { throw "no test CA in ${ca}: run this without -SkipInstaller" }
+    Invoke-Program 'alan-pki' { & $pki init $ca | Out-Null }
+}
+
 New-Item -ItemType Directory -Force $Out | Out-Null
 if (-not $SkipInstaller) {
     & "$repo\installer\build.ps1" -Control http://127.0.0.1:8793 -Wintun $Wintun -RootCertificate "$ca\root.crt" -Out $Out `
@@ -33,9 +45,6 @@ if (-not $SkipInstaller) {
 }
 
 # One server's certificate from the test CA, and one from a CA that nobody trusts. It lives only as long as this script.
-$env:CARGO_TARGET_DIR = "$repo\target\pki"
-Invoke-Program 'cargo' { cargo build -q -p alan-pki --manifest-path "$repo\Cargo.toml" }
-$pki = "$repo\target\pki\debug\alan-pki.exe"
 $other = Join-Path $env:TEMP "alan-trial-ca-$PID"
 try {
     Invoke-Program 'alan-pki' { & $pki init $other | Out-Null }

@@ -6,14 +6,14 @@
 //     open <tcp|udp> <address> <port>     "open <name>" or "closed"
 //     rtt <address> <port>                median time of a small message by TCP
 //     speed <address> <port> <down|up> <MB>
-//     browse <program> <empty folder> <url>   the text of the page in Edge or Chrome without a window, or the browser's error
+//     browse <program> <folder> <url>     the text of the page in Edge or Chrome without a window, or the browser's error
 //     page <port>                         a web page, in plain http
 import dgram from 'node:dgram'
 import http from 'node:http'
 import net from 'node:net'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 const [command, ...args] = process.argv.slice(2)
@@ -135,41 +135,53 @@ const commands = {
     if (got !== size) throw new Error(`only ${got} bytes`)
     return `${((size * 8) / 1000 / (performance.now() - start)).toFixed(0)} Mbit/s`
   },
-  async browse(program, folder, url) {
-    const options = ['--headless=new', `--user-data-dir=${folder}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0']
+  async browse(program, prefix, url) {
+    const folder = mkdtempSync(`${prefix}-`)
+    // A private window: otherwise Edge signs in with the PC's Microsoft account by itself and syncs into the folder.
+    const hidden = /msedge/i.test(program) ? '--inprivate' : '--incognito'
+    const options = ['--headless=new', hidden, `--user-data-dir=${folder}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0']
     const browser = spawn(program, [...options, 'about:blank'], { stdio: 'ignore' })
+    let id = 0
+    const ask = (socket, method, params) =>
+      new Promise((done) => {
+        const own = ++id
+        const listen = ({ data }) => {
+          const message = JSON.parse(data)
+          if (message.id !== own) return
+          socket.removeEventListener('message', listen)
+          done(message.result)
+        }
+        socket.addEventListener('message', listen)
+        socket.send(JSON.stringify({ id: own, method, params }))
+      })
+    const open = async (address) => {
+      const socket = new WebSocket(address)
+      await once(socket, 'open')
+      return socket
+    }
+    let whole
     try {
       const file = join(folder, 'DevToolsActivePort')
       for (let i = 0; i < 100 && !(existsSync(file) && readFileSync(file, 'utf8').includes('\n')); i++) await wait(100)
       const [port] = readFileSync(file, 'utf8').split('\n')
+      const about = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()
+      whole = await open(about.webSocketDebuggerUrl)
+      if (/msedge/i.test(program) !== /Edg/.test(about['User-Agent'])) throw new Error(`another browser answered: ${about.Browser}`)
       const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      const socket = new WebSocket(tabs.find((tab) => tab.type === 'page').webSocketDebuggerUrl)
-      await once(socket, 'open')
-      let id = 0
-      const ask = (method, params) =>
-        new Promise((done) => {
-          const own = ++id
-          const listen = ({ data }) => {
-            const message = JSON.parse(data)
-            if (message.id !== own) return
-            socket.removeEventListener('message', listen)
-            done(message.result)
-          }
-          socket.addEventListener('message', listen)
-          socket.send(JSON.stringify({ id: own, method, params }))
-        })
-      const { errorText } = await ask('Page.navigate', { url })
+      const page = await open(tabs.find((tab) => tab.type === 'page').webSocketDebuggerUrl)
+      const { errorText } = await ask(page, 'Page.navigate', { url })
       if (errorText) return errorText
       const expression = "new Promise((done) => document.readyState === 'complete' ? done() : addEventListener('load', done)).then(() => `${location} ${document.body.innerText}`)"
-      return (await ask('Runtime.evaluate', { expression, awaitPromise: true })).result.value.replaceAll('\n', ' ')
+      return (await ask(page, 'Runtime.evaluate', { expression, awaitPromise: true })).result.value.replaceAll('\n', ' ')
     } finally {
-      const ended = once(browser, 'exit')
-      browser.kill()
-      await Promise.race([ended, wait(3000)])
-      for (let i = 0; i < 20 && existsSync(folder); i++) {
+      // Started by an administrator, Edge goes on in a process that is not our child: only the browser itself can end that.
+      if (whole) await Promise.race([ask(whole, 'Browser.close'), wait(3000)])
+      else browser.kill()
+      for (let i = 0; i < 50 && existsSync(folder); i++) {
         await wait(200)
         try { rmSync(folder, { recursive: true, force: true }) } catch {}
       }
+      if (existsSync(folder)) throw new Error(`the browser did not end: ${folder}`)
     }
   },
   async page(port) {
