@@ -96,8 +96,6 @@ fn parse(arg: &str) -> Result<(u16, PathBuf)> {
 
 fn keep(port: u16, file: &Path) {
     let mut last = None;
-    // One from an earlier run may be wrong by now.
-    write(file, None);
     loop {
         // Also after errors with a new socket: the PC may have slept or changed its network.
         if let Err(e) = hold(port, file, &mut last) {
@@ -109,6 +107,11 @@ fn keep(port: u16, file: &Path) {
 
 fn hold(port: u16, file: &Path, last: &mut Option<SocketAddrV4>) -> Result<()> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).context("cannot use the port")?;
+    // One from an earlier run may be wrong by now. Only whoever holds the port may say so: a second copy of this program
+    // must not take away what the first one wrote.
+    if last.is_none() {
+        write(file, None);
+    }
     let mut silent = 0;
     for turn in 0.. {
         // They take turns. Only where something changed does the other one have to confirm it.
@@ -122,7 +125,8 @@ fn hold(port: u16, file: &Path, last: &mut Option<SocketAddrV4>) -> Result<()> {
         } else {
             agreed(&seen)
         };
-        if address != *last {
+        // Also if somebody removed the file.
+        if address != *last || address.is_some() != file.exists() {
             eprintln!(
                 "port {port}: {}",
                 address.map_or("not reachable".into(), |a| a.to_string())
@@ -285,6 +289,16 @@ mod tests {
         ] {
             assert_eq!(agreed(&[a(&format!("{private}:5"))]), None);
         }
+    }
+
+    #[test]
+    fn a_second_copy_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("address");
+        write(&file, Some("8.8.8.8:5".parse().unwrap()));
+        let first = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        assert!(hold(first.local_addr().unwrap().port(), &file, &mut None).is_err());
+        assert!(file.exists());
     }
 
     #[test]
