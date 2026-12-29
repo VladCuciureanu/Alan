@@ -4,7 +4,7 @@ export type Child = Node | string | number | null | undefined | false | Child[]
 type Handler = (event: never) => unknown
 type Props = Record<string, string | number | boolean | null | undefined | Handler>
 
-const EVENTS = ['onclick', 'onchange', 'oninput', 'onsubmit', 'onkeydown', 'ondblclick', 'oncontextmenu'] as const
+const EVENTS = ['onclick', 'onchange', 'oninput', 'onsubmit', 'onkeydown', 'ondblclick', 'oncontextmenu', 'onpointerdown'] as const
 const SVG = 'http://www.w3.org/2000/svg'
 
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -50,6 +50,9 @@ export function clean(text: string) {
 export function name(text: string) {
   return h('bdi', {}, clean(text))
 }
+
+/** A long address, which breaks only at its dots. */
+export const dotted = (address: string) => address.split('.').flatMap((part, at) => (at ? [h('wbr'), `.${part}`] : [part]))
 
 const key = (node: Node) => (node instanceof HTMLElement ? node.dataset.key : undefined)
 

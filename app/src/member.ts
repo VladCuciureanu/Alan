@@ -1,16 +1,25 @@
 /** What the list and the room's settings both show of a member, and what can be done with it. */
-import { act, app, ask, closeDialog, openDialog, openName, render, Task, toast, wish, wished } from './app.ts'
+import { app, ask, closeDialog, openDialog, openName, render, roomOf, Task, toast } from './app.ts'
 import { confirmDialog } from './dialogs.ts'
 import { clean, h, icon, name } from './dom.ts'
 import type { Items } from './menu.ts'
 import type { Member, Room } from './model.ts'
-import { button, copy, form, icons, problems, radios, submit } from './parts.ts'
+import { actions, button, copy, field, form, helpText, icons, problems, radios, select, submit } from './parts.ts'
 import { t } from './text/index.ts'
 
-/** A person or a computer; its color says how it is reached. */
-export function memberIcon(member: Member) {
+/** How the member is reached, in a few words. */
+function connection({ online, path, rtt_ms }: Pick<Member, 'online' | 'path' | 'rtt_ms'>) {
+  if (!online) return t('offline')
+  const way = path === 'none' ? t('onlineNow') : t(path === 'relayed' ? 'relayed' : 'direct')
+  return rtt_ms == null ? way : `${way}, ${Math.round(rtt_ms)} ms`
+}
+
+/** A person or a server; its color says how it is reached. */
+export function memberIcon(member: Pick<Member, 'name' | 'online' | 'path' | 'rtt_ms' | 'machine'>) {
   const state = !member.online ? 'away' : member.path === 'relayed' ? 'relayed' : 'here'
-  return h('span', { class: `kind ${state}`, title: t(member.machine ? 'machine' : 'person') }, icon(member.machine ? icons.machine : icons.person), h('span', { class: 'hidden' }, t(member.machine ? 'machine' : 'person')))
+  const kind = t(member.machine ? 'machine' : 'person')
+  const way = [connection(member), member.online && member.path !== 'none' && t(member.path === 'relayed' ? 'relayedHelp' : 'directHelp')].filter(Boolean).join('. ')
+  return h('span', { class: `kind ${state}${member.machine ? ' device' : ''}`, title: way }, member.machine ? icon(icons.machine) : [icon(icons.person), h('span', { class: 'initial', 'aria-hidden': 'true' }, [...clean(member.name)][0]!.toUpperCase())], h('span', { class: 'hidden' }, kind))
 }
 
 /** What this device may do with a member. */
@@ -36,21 +45,12 @@ export function memberItems(room: Room, member: Member, open: boolean): Items {
   const pages = open ? room.names.filter((entry) => entry.id === member.id) : []
   return [
     ...pages.map((entry) => ({ label: t('openPage', { name: clean(entry.full) }), run: () => openName(entry.full, entry.https), strong: true })),
-    { label: t('copyIp'), run: () => copy(member.ip) },
+    { label: t('copyThis', { text: member.ip }), run: () => copy(member.ip) },
     'line',
-    may.mark && { label: t('isMachine'), on: Boolean(member.machine), run: () => mark(room, member) },
-    may.admin && { label: t('helpsRun'), on: wished(`admin ${member.id}`, member.admin), run: () => makeAdmin(room, member, !member.admin) },
-    may.talk && { label: `${t('talksTo')}…`, run: () => onlyDialog(room, member) },
-    may.remove && 'line',
-    may.remove && { label: `${t('remove')}…`, run: () => removeDialog(room, member), danger: true },
+    { label: t('memberDetails'), run: () => memberDialog(room, member) },
+    'line',
+    may.remove && { label: t('removeFrom'), run: () => removeDialog(room, member), danger: true },
   ]
-}
-
-export const mark = (room: Room, member: Member) => act({ do: 'set_machine', room: room.id, device: member.id, machine: !member.machine }, t('saved'))
-
-export function makeAdmin(room: Room, member: Member, on: boolean) {
-  const admins = room.members.filter((one) => (one.id === member.id ? on : one.admin)).map((one) => one.id)
-  void wish(`admin ${member.id}`, on, { do: 'rules', room: room.id, admins })
 }
 
 export function removeDialog(room: Room, member: Member) {
@@ -61,47 +61,93 @@ export function removeDialog(room: Room, member: Member) {
   })
 }
 
-export function onlyDialog(room: Room, member: Member) {
+type Reach = 'all' | 'some'
+
+/** Who and where a member is, and for those who run the room, what the member is and may do. */
+export function memberDialog({ id: at }: Room, { id }: Member) {
   const task = new Task()
-  const chosen = new Set(member.only ?? [])
-  let mode: 'all' | 'some' = member.only ? 'some' : 'all'
-  const rest = room.members.filter((one) => one.id !== member.id)
+  const now = () => {
+    const room = roomOf(at)
+    const member = room?.members.find((one) => one.id === id)
+    return room && member && { room, member }
+  }
+  const first = now()
+  if (!first) return
+  const who = clean(first.member.name)
+  let machine = Boolean(first.member.machine)
+  let admin = first.member.admin
+  let reach: Reach = first.member.only ? 'some' : 'all'
+  const chosen = new Set(first.member.only ?? [])
+
+  /** Only what differs, so that a second try does the rest. */
+  const save = async () => {
+    const found = now()
+    if (!found) return
+    const { room, member } = found
+    const may = rights(room, member)
+    if (may.mark && machine !== Boolean(member.machine)) await ask({ do: 'set_machine', room: at, device: id, machine })
+    const only = reach === 'all' ? null : [...chosen].sort()
+    if (may.talk && JSON.stringify(only) !== JSON.stringify(member.only ? [...member.only].sort() : null)) await ask({ do: 'set_only', room: at, device: id, only })
+    if (may.admin && admin !== member.admin) {
+      await ask({ do: 'rules', room: at, admins: room.members.filter((one) => (one.id === id ? admin : one.admin)).map((one) => one.id) })
+    }
+  }
+
   openDialog({
-    title: () => t('onlyTitle', { name: clean(member.name) }),
-    body: () =>
-      form(
+    title: () => who,
+    body: () => {
+      const found = now()
+      if (!found) return h('div', {}, h('p', {}, t('not_found')), actions(button(t('close'), closeDialog)))
+      const { room, member } = found
+      const may = rights(room, member)
+      const change = may.mark || may.talk || may.admin
+      return form(
         () =>
           void task.run(async () => {
-            await ask({ do: 'set_only', room: room.id, device: member.id, only: mode === 'all' ? null : [...chosen] })
+            await save()
             closeDialog()
             toast(t('saved'))
           }),
-        radios('only', t('talksTo'), [{ value: 'all', label: t('onlyAll') }, { value: 'some', label: t('onlySome') }], mode, (value) => {
-          mode = value
-          render()
-        }),
-        mode === 'some' &&
-          h(
-            'div',
-            { class: 'checks', 'data-key': 'checks' },
-            rest.map((one) =>
-              h(
-                'label',
-                { 'data-key': one.id },
-                h('input', {
-                  type: 'checkbox',
-                  checked: chosen.has(one.id),
-                  onchange: () => {
-                    if (!chosen.delete(one.id)) chosen.add(one.id)
-                    render()
-                  },
-                }),
-                name(one.name),
-              ),
-            ),
-          ),
+        h(
+          'dl',
+          {},
+          h('dt', {}, t('address')),
+          h('dd', {}, button([member.ip, icon(icons.copy)], () => void copy(member.ip), { class: 'link', 'aria-label': `${t('copyAddress', { name: who })}: ${member.ip}` })),
+          !may.mine && [h('dt', {}, t('connection')), h('dd', {}, connection(member))],
+          !may.admin && [h('dt', {}, t('role')), h('dd', {}, t(may.owns ? 'roleOwner' : member.admin ? 'roleAdmin' : 'roleMember'))],
+        ),
+        member.online && member.path === 'relayed' && helpText(t('relayedHelp')),
+        may.mark && field(t('kind'), select('kind', [{ value: 'person', label: t('kindPerson') }, { value: 'machine', label: t('kindMachine') }], machine ? 'machine' : 'person', (value) => (machine = value === 'machine'))),
+        may.admin && field(t('role'), select('role', [{ value: 'member', label: t('roleMember') }, { value: 'admin', label: t('roleAdminLong') }], admin ? 'admin' : 'member', (value) => (admin = value === 'admin'))),
+        may.talk && reachPart(room, member, () => reach, (value) => (reach = value), chosen),
         problems(task),
-        h('div', { class: 'actions' }, submit(task, t('save')), button(t('cancel'), closeDialog)),
-      ),
+        actions(change && submit(task, t('save')), button(t(change ? 'cancel' : 'close'), closeDialog, { autofocus: !change })),
+      )
+    },
   })
+}
+
+function reachPart(room: Room, member: Member, reach: () => Reach, set: (value: Reach) => void, chosen: Set<string>) {
+  const pick = (id: string) => () => {
+    if (!chosen.delete(id)) chosen.add(id)
+    render()
+  }
+  return h(
+    'div',
+    { class: 'fields tight', 'data-key': 'reach' },
+    radios('reach', t('reach'), [{ value: 'all', label: t('onlyAll') }, { value: 'some', label: t('onlySome') }], reach(), (value) => {
+      set(value)
+      render()
+    }),
+    reach() === 'some' && [
+      h(
+        'div',
+        { class: 'checks', 'data-key': 'checks' },
+        room.members
+          .filter((one) => one.id !== member.id)
+          .map((one) => h('label', { 'data-key': one.id }, h('input', { type: 'checkbox', checked: chosen.has(one.id), onchange: pick(one.id) }), name(one.name))),
+      ),
+      helpText(t('reachHelp', { name: clean(member.name) })),
+    ],
+  )
 }

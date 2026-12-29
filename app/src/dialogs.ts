@@ -1,12 +1,11 @@
-import { app, ask, closeDialog, go, openDialog, render, roomOf, Task, toast } from './app.ts'
+import { app, ask, closeDialog, go, keepDialog, openDialog, render, roomOf, Task, toast } from './app.ts'
 import { type Child, clean, h, icon } from './dom.ts'
 import { type Game, games, parsePorts, toSlug } from './games.ts'
 import { parseInvite } from './invite.ts'
 import type { Port, Room } from './model.ts'
-import { button, copy, field, form, icons, problems, radios, select, submit } from './parts.ts'
+import { actions, button, copy, field, form, helpText, icons, problems, radios, select, submit, textInput } from './parts.ts'
 import { dateTime, t } from './text/index.ts'
 
-const actions = (...children: Child[]) => h('div', { class: 'actions' }, children)
 const cancel = (label = t('cancel')) => button(label, closeDialog)
 
 /** The part of joining that the first start and the dialog share. Only the button joins. */
@@ -54,14 +53,14 @@ export function joinForm(given = '', dismiss: Child = null) {
       join,
       field(t('inviteLabel'), input, null, wrong ? t('inviteBad') : task.error),
       invite && h('p', { class: 'found' }, known ? t('joinKnown', { room: clean(known.name) }) : t('joinUnknown')),
-      h('p', { class: 'help' }, t('joinPrivacy')),
+      helpText(t('joinPrivacy')),
       actions(submit(task, t('join')), dismiss),
     )
   }
 }
 
 export function joinDialog(code = '') {
-  openDialog({ title: () => t('joinTitle'), body: joinForm(code, cancel(t('notNow'))) })
+  openDialog({ title: () => t('joinTitle'), body: joinForm(code, cancel()) })
 }
 
 export function inviteDialog(room: Room) {
@@ -69,6 +68,7 @@ export function inviteDialog(room: Room) {
   let label = ''
   let hours = '72'
   let link = ''
+  let copied = false
   let expires = 0
   const spans = [
     { value: '24', label: t('days', { n: 1 }) },
@@ -82,15 +82,17 @@ export function inviteDialog(room: Room) {
       link = made.link
       // The service may have shortened it
       expires = made.expires ?? Date.now() / 1000 + Number(hours) * 3600
-      queueMicrotask(() => document.getElementById('link')?.focus())
+      keepDialog()
+      copied = await copy(link, true)
+      queueMicrotask(() => document.getElementById('copyLink')?.focus())
     })
   const result = () => {
     const values = { name: clean(label), date: dateTime(new Date(expires * 1000)) }
     const input = h('input', { id: 'link', readonly: true, value: link, onclick: (event: Event) => (event.target as HTMLInputElement).select() })
     return [
-      h('p', {}, t(label.trim() ? 'linkReady' : 'linkReadyAnyone', values)),
+      h('p', {}, t(label.trim() ? 'linkReady' : 'linkReadyAnyone', values), copied && ` ${t('linkCopied')}`),
       field(t('link'), input),
-      actions(button([icon(icons.copy), t('copy')], () => void copy(link), { class: 'primary' }), cancel(t('done'))),
+      actions(button([icon(icons.copy), t('copy')], () => void copy(link), { class: 'primary', id: 'copyLink' }), cancel(t('done'))),
     ]
   }
   const ask_ = () =>
@@ -98,7 +100,7 @@ export function inviteDialog(room: Room) {
       make,
       field(
         t('inviteFor'),
-        h('input', { id: 'for', maxlength: 32, autocomplete: 'off', autofocus: true, oninput: (event: Event) => (label = (event.target as HTMLInputElement).value) }),
+        textInput('for', (value) => (label = value), { maxlength: 32, autofocus: true }),
         t('inviteForHelp'),
       ),
       radios('hours', t('validFor'), spans, hours, (value) => {
@@ -111,7 +113,10 @@ export function inviteDialog(room: Room) {
   openDialog({ title: () => t('inviteTo', { room: clean(room.name) }), body: () => h('div', { 'data-key': link ? 'link' : 'ask' }, link ? result() : ask_()) })
 }
 
-export function hostDialog(at: Room) {
+/** The rooms that a game can be hosted for. */
+export const hostRooms = () => app.state!.rooms.filter((one) => one.on && !one.dead)
+
+export function hostDialog(at = hostRooms()[0]!) {
   const task = new Task()
   const other: Game = { id: 'other', name: t('otherGame') }
   let game = games[0]!
@@ -154,25 +159,27 @@ export function hostDialog(at: Room) {
   const label = (one: Game) => {
     const extra = one.id === 'minecraft-lan' ? t('minecraftLan') : one.id === 'minecraft-server' ? t('minecraftServer') : ''
     const port = one.ports ? [...new Set(one.ports.map((port) => port.port))].join(', ') : ''
-    return [one.name, extra && ` (${extra})`, port && h('span', { class: 'small' }, port)]
+    return `${one.name}${extra && ` (${extra})`}${port && ` · ${port}`}`
   }
   const portField = (title: string, help: string) =>
     field(
       title,
-      h('input', { id: 'ports', autocomplete: 'off', oninput: (event: Event) => (ports = (event.target as HTMLInputElement).value) }),
+      textInput('ports', (value) => (ports = value), { autocomplete: 'off' }),
       help,
       badPorts,
     )
   const body = () => {
-    const choices = app.state!.rooms.filter((one) => one.on && !one.dead)
+    const choices = hostRooms()
     return form(
       host,
-      radios(
-        'game',
+      field(
         t('whichGame'),
-        [...games, other].map((one) => ({ value: one.id, label: label(one) })),
-        game.id,
-        redraw((id) => (game = games.find((one) => one.id === id) ?? other)),
+        select(
+          'game',
+          [...games, other].map((one) => ({ value: one.id, label: label(one) })),
+          game.id,
+          redraw((id) => (game = games.find((one) => one.id === id) ?? other)),
+        ),
       ),
       game.id === 'minecraft-lan' && h('div', { 'data-key': 'lan' }, portField(t('minecraftPort'), t('minecraftHelp'))),
       game === other &&
@@ -181,7 +188,7 @@ export function hostDialog(at: Room) {
           { 'data-key': 'other', class: 'fields' },
           field(
             t('otherName'),
-            h('input', { id: 'gameName', maxlength: 32, autocomplete: 'off', oninput: (event: Event) => (name = (event.target as HTMLInputElement).value) }),
+            textInput('gameName', (value) => (name = value), { maxlength: 32 }),
             null,
             badName,
           ),
@@ -189,7 +196,7 @@ export function hostDialog(at: Room) {
         ),
       choices.length > 1 &&
         field(t('whichRoom'), select('hostRoom', choices.map((one) => ({ value: one.id, label: clean(one.name) })), room, redraw((id) => (room = id)))),
-      h('p', { class: 'help' }, t('hostLan')),
+      helpText(t('hostLan')),
       problems(task),
       actions(submit(task, t('startHosting')), cancel()),
     )
@@ -217,17 +224,15 @@ export function createDialog() {
         create,
         field(
           t('roomName'),
-          h('input', {
-            id: 'roomName',
-            maxlength: 40,
-            autocomplete: 'off',
-            autofocus: true,
-            oninput: (event: Event) => {
-              slug = toSlug((event.target as HTMLInputElement).value)
+          textInput(
+            'roomName',
+            (value) => {
+              slug = toSlug(value)
               bad = false
               task.fail(null)
             },
-          }),
+            { maxlength: 40, autofocus: true },
+          ),
           t('roomNameHelp', { room: slug || '…' }),
           bad ? t('roomNameBad') : task.error,
         ),
@@ -261,7 +266,7 @@ function backupDialog(room: string, code: string) {
           actions(button([icon(icons.copy), t('copy')], () => void copy(code))),
           field(
             t('backupCheck'),
-            h('input', { id: 'backupCheck', autocomplete: 'off', spellcheck: 'false', class: 'short', oninput: (event: Event) => (typed = (event.target as HTMLInputElement).value) }),
+            textInput('backupCheck', (value) => (typed = value), { spellcheck: 'false', class: 'short' }),
             null,
             wrong ? t('backupWrong') : null,
           ),
@@ -288,22 +293,54 @@ export function confirmDialog(title: string, text: string, yes: string, work: ()
         },
         h('p', { id: 'confirmText' }, text),
         typed &&
-          h('input', {
-            id: 'confirm',
-            autocomplete: 'off',
-            autofocus: true,
-            'aria-label': typed,
-            placeholder: typed,
-            oninput: (event: Event) => {
-              input = (event.target as HTMLInputElement).value
+          textInput(
+            'confirm',
+            (value) => {
+              input = value
               render()
             },
-          }),
+            { autofocus: true, 'aria-label': typed, placeholder: typed },
+          ),
         problems(task),
         actions(
           h('button', { class: 'danger', disabled: Boolean(typed) && input.trim() !== typed }, yes),
           button(t('cancel'), closeDialog, { autofocus: !typed }),
         ),
+      ),
+  })
+}
+
+/** Gives a PC a name; `ending` is what follows the name in its address. `save` says whether it worked. */
+export function nameDialog(ending: string, targets: { value: string; label: string }[], first: string, save: (name: string, target: string) => Promise<boolean>) {
+  const task = new Task()
+  let slug = ''
+  let target = first
+  const add = () => {
+    if (!slug) return task.fail(t('roomNameBad'))
+    void task.run(async () => {
+      if (await save(slug, target)) closeDialog()
+    })
+  }
+  openDialog({
+    title: () => t('addName'),
+    body: () =>
+      form(
+        add,
+        field(
+          t('nameLabel'),
+          textInput(
+            'newName',
+            (value) => {
+              slug = toSlug(value)
+              task.fail(null)
+            },
+            { maxlength: 32, autofocus: true },
+          ),
+          `${slug || '…'}${ending}`,
+          task.error,
+        ),
+        field(t('leadsTo'), select('newNameTo', targets, target, (value) => (target = value))),
+        actions(submit(task, t('add')), cancel()),
       ),
   })
 }

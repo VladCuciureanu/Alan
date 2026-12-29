@@ -16,6 +16,10 @@ export interface Look {
   dark?: boolean
   language?: string
   reduced?: boolean
+  style?: 'classic' | 'shell' | 'display'
+  color?: string
+  /** The system's accent color. */
+  accent?: string
 }
 
 export async function open() {
@@ -25,7 +29,7 @@ export async function open() {
   process.env.ALAN_PIPE = pipe
   const service: ChildProcess = spawn('cargo', cargo('run'), { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] })
   await new Promise((ready) => service.stdout!.once('data', ready))
-  const server = await createServer({ server: { port: 5199 }, logLevel: 'error' })
+  const server = await createServer({ server: { port: 5200 + (process.pid % 1000), strictPort: false }, logLevel: 'error' })
   await server.listen()
   const browser = await chromium.launch(process.env.CHANNEL ? { channel: process.env.CHANNEL } : {})
 
@@ -41,7 +45,7 @@ export async function open() {
     stopService,
     async page(look: Look = {}): Promise<Page> {
       const context = await browser.newContext({
-        viewport: { width: look.width ?? 380, height: look.height ?? 680 },
+        viewport: { width: look.width ?? 263, height: look.height ?? 560 },
         deviceScaleFactor: look.scale ?? 1,
         colorScheme: look.dark ? 'dark' : 'light',
         reducedMotion: look.reduced ? 'reduce' : 'no-preference',
@@ -50,13 +54,21 @@ export async function open() {
       })
       context.setDefaultTimeout(8000)
       if (look.scenario !== 'first-start') await context.addInitScript(() => localStorage.setItem('named', 'yes'))
+      await context.addInitScript(
+        ([style, color]) => {
+          if (style) localStorage.setItem('look-style', style)
+          if (color) localStorage.setItem('look-color', color)
+        },
+        [look.style, look.color],
+      )
       const page = await context.newPage()
       page.on('pageerror', (error) => problems.push(`${look.scenario}: ${error.message}`))
       page.on('console', (message) => message.type() === 'error' && problems.push(`${look.scenario}: ${message.text()}`))
       const query = new URLSearchParams({ scenario: look.scenario ?? 'friends' })
       if (look.on) query.set('on', '')
+      if (look.accent) query.set('accent', look.accent)
       if (look.invite) query.set('invite', look.invite)
-      await page.goto(`http://localhost:5199/?${query}`)
+      await page.goto(`http://localhost:${server.config.server.port}/?${query}`)
       await page.waitForSelector('#page')
       return page
     },

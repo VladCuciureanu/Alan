@@ -4,8 +4,20 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { invite } from './browser.ts'
 import { ended, look, run, stop, target, tidy, wait } from './program.ts'
+
+/** Whether the program's window can be seen. */
+function shown(pid: number) {
+  const script = `Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class W{public delegate bool P(IntPtr h,IntPtr l);
+[DllImport("user32.dll")]public static extern bool EnumWindows(P p,IntPtr l);[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+[DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+public static bool Shown(uint pid){bool seen=false;EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);var s=new StringBuilder(9);GetWindowText(h,s,9);if(p==pid&&s.ToString()=="Alan"&&IsWindowVisible(h))seen=true;return true;},IntPtr.Zero);return seen;}}'
+[W]::Shown(${pid})`
+  return execFileSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() === 'True'
+}
 
 const program = `${target}/debug/alan-app.exe`
 
@@ -23,16 +35,22 @@ const program = `${target}/debug/alan-app.exe`
 const pipe = `\\\\.\\pipe\\alan-live-${process.pid}`
 const service = run(`${target}/debug/examples/fake-service.exe`, pipe, 'friends')
 await new Promise((ready) => service.stdout.once('data', ready))
+// Where the window was the last time; the test build has a folder of its own
+const folder = join(process.env.LOCALAPPDATA!, 'alan.app.test')
+const place = { x: 60, y: 70, width: 500, height: 600 }
+mkdirSync(folder, { recursive: true })
+writeFileSync(join(folder, 'window.json'), JSON.stringify(place))
 const app = run(program, pipe)
 try {
   const { browser, page } = await look(app)
   const problems: string[] = []
   page.on('console', (message) => message.type() === 'error' && problems.push(message.text()))
   page.on('pageerror', (error) => problems.push(error.message))
-  await page.getByText('You’re not connected').waitFor()
+  await page.getByText('You’re offline').waitFor()
+  assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight].map((points) => Math.round(points * devicePixelRatio))), [place.width, place.height])
   await page.reload()
   await page.click('#power')
-  await page.getByText('You’re connected').waitFor()
+  await page.getByText('You’re online').waitFor()
   console.log('ok      connects, also after a reload')
 
   const refused = await page.evaluate(async () => {
@@ -71,14 +89,43 @@ try {
   await page.getByText('Welcome to summer-house').waitFor()
   console.log('ok      a second start passes its link on, and only the click joins')
 
+  const accent = await page.evaluate(() => (window as unknown as { __TAURI_INTERNALS__: { invoke: (name: string) => Promise<string | null> } }).__TAURI_INTERNALS__.invoke('accent'))
+  assert.match(accent ?? '', /^#[\da-f]{6}$/)
+  console.log(`ok      knows the system's color: ${accent}`)
+
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] })
   assert.deepEqual(problems, [])
 
-  // Closing the window politely, as its cross does
-  await browser.close()
+  // Closing hides the window, by its own button and by Alt+F4 alike, and the connection stays
+  const close = page.getByRole('button', { name: 'Close the window' })
+  assert.equal(shown(app.pid!), true)
+  await close.click()
+  await page.getByRole('button', { name: 'Got it' }).click()
+  await wait(500)
+  assert.equal(shown(app.pid!), false)
+  assert.equal(await ended(run(program, pipe)), 0)
+  await wait(500)
+  assert.equal(shown(app.pid!), true)
   execFileSync('taskkill', ['/pid', String(app.pid)])
-  assert.equal(await ended(app), 0)
-  console.log('ok      the program ends with its window')
+  await wait(700)
+  assert.equal(shown(app.pid!), false)
+  assert.equal(app.exitCode, null)
+  await page.getByText('You’re online').waitFor()
+  console.log('ok      closing hides the window, a second start brings it back, and Alan stays connected')
+
+  assert.equal(await ended(run(program, pipe)), 0)
+  await wait(500)
+  const end = ended(app)
+  await page.getByRole('button', { name: 'System', exact: true }).click()
+  const quit = page.getByRole('menuitem', { name: 'Quit Alan' })
+  await quit.waitFor()
+  // The answer may not come any more
+  void quit.click().catch(() => {})
+  assert.equal(await Promise.race([end, wait(10_000)]), 0)
+  await browser.close()
+  assert.deepEqual(JSON.parse(readFileSync(join(folder, 'window.json'), 'utf8')), place)
+  console.log('ok      opens where it was, and notes the place')
+  console.log('ok      Quit ends the program')
 } finally {
   await stop(app)
   await stop(service)
