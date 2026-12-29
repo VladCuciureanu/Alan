@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "alan-app"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "open",
  "serde",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "alan-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "alan-net"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "alan-core",
  "anyhow",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "alan-pki"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "alan-port"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "alan-service"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "alan-core",
  "alan-net",
