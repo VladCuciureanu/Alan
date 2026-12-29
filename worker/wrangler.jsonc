@@ -16,7 +16,7 @@
 		// Public half of the Alan key, 64 hex digits. While empty, no registry is accepted and so no room is created.
 		"ALAN_KEY": "0000000000000000000000000000000000000000000000000000000000000000",
 		// Ids of the devices that see the admin overview, separated by commas.
-		"ADMIN_IDS": "",
+		"ADMIN_IDS": "0000000000000000000000000000000000000000000000000000000000000000",
 		// https address of the installer. While empty, the invite page has no download button.
 		"DOWNLOAD_URL": ""
 	}
