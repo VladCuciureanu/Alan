@@ -53,7 +53,8 @@ export async function open() {
         permissions: ['clipboard-read', 'clipboard-write'],
       })
       context.setDefaultTimeout(8000)
-      if (look.scenario !== 'first-start') await context.addInitScript(() => localStorage.setItem('named', 'yes'))
+      // The stand-in's own id
+      if (look.scenario !== 'first-start') await context.addInitScript(() => localStorage.setItem('named', '9e3779b97f4a7c15f39cc0605cedc835'.padStart(64, '0')))
       await context.addInitScript(
         ([style, color]) => {
           if (style) localStorage.setItem('look-style', style)

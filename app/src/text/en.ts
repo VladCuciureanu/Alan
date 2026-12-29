@@ -74,13 +74,15 @@ export const en = {
 
   // First start
   welcome: 'Hello, I’m Alan.',
-  welcomeText: 'I put you and your friends on one network, as if you were all in the same house.',
+  welcomeText: 'Your friends, one click away.',
+  welcomeInvited: 'Your friends are waiting for you.',
+  nameHelp: 'This is what they see in the room.',
   nameTitle: 'What do your friends call you?',
   yourName: 'Your name',
   nameBad: 'Type a name of 1 to 32 characters.',
   next: 'Next',
-  inviteTitle: 'Good to meet you, {name}. Got an invite?',
-  inviteHelp: 'Paste the link that a friend sent you.',
+  inviteTitle: 'Good to meet you, {name}.',
+  inviteHelp: 'Paste the link that your friend sent you.',
   noInvite: 'I don’t have one yet',
 
   // Joining
@@ -270,8 +272,8 @@ export const en = {
   look: 'Look',
   style: 'Style',
   styleClassic: 'Classic',
-  styleShell: 'Shell',
-  styleDisplay: 'Display',
+  styleShell: 'Plastic',
+  styleDisplay: 'Glass',
   color: 'Color',
   colorSystem: 'Your system’s color',
   colorBlue: 'Blue',

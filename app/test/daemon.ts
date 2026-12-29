@@ -87,6 +87,8 @@ async function introduce(page: Page, name: string) {
   await page.fill('#myName', name)
   await button(page, 'Next').click()
   await page.waitForSelector('#invite')
+  // A double click on “Next” does not skip the invite
+  await page.waitForTimeout(700)
 }
 
 async function makeLink(page: Page, label: string) {

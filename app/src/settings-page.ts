@@ -1,21 +1,20 @@
 import { choose, COLORS, look, type Look, MODES, STYLES } from './look.ts'
 import { act, app, ask, go, Task, toast, render, wish, wished } from './app.ts'
 import { clean, h } from './dom.ts'
-import { field, foldedPart, form, helpText, pageHead, part, radios, select, submit, textInput, toggle } from './parts.ts'
+import { field, foldedPart, form, helpText, pageHead, part, radios, select, textInput, toggle } from './parts.ts'
 import { language, languageNames, setLanguage, t } from './text/index.ts'
 
 const LANGUAGE = 'language'
 setLanguage(localStorage.getItem(LANGUAGE))
 
-const isName = (name: string) => name.trim().length > 0 && [...name.trim()].length <= 32
+export const isName = (name: string) => name.trim().length > 0 && [...name.trim()].length <= 32
 
-/** `first`: nobody has chosen a name yet, and the one that the service has is only the computer's. */
-export function nameForm(after: () => void, first = false) {
+export function nameForm(after: () => void) {
   const task = new Task()
-  let name = first ? '' : (app.state?.me.name ?? '')
+  let name = app.state?.me.name ?? ''
   const save = () => {
     if (!isName(name)) return task.fail(t('nameBad'))
-    if (!first && name.trim() === app.state?.me.name) return task.fail(null)
+    if (name.trim() === app.state?.me.name) return task.fail(null)
     void task.run(async () => {
       await ask({ do: 'set_name', name: name.trim() })
       after()
@@ -29,13 +28,18 @@ export function nameForm(after: () => void, first = false) {
         { class: 'line' },
         field(
           t('yourName'),
-          textInput('myName', (value) => (name = value), { maxlength: 32, autocomplete: 'nickname', value: name, autofocus: first, onchange: () => !first && save() }),
+          textInput('myName', (value) => (name = value), { maxlength: 32, autocomplete: 'nickname', value: name, onchange: save }),
           null,
           task.error,
         ),
-        first && submit(task, t('next')),
       ),
     )
+}
+
+export function changeLanguage(value: string) {
+  localStorage.setItem(LANGUAGE, value)
+  setLanguage(value)
+  render()
 }
 
 export const languageChoice = () =>
@@ -44,11 +48,7 @@ export const languageChoice = () =>
     t('language'),
     Object.entries(languageNames).map(([value, label]) => ({ value, label: h('span', { lang: value }, label) })),
     language,
-    (value) => {
-      localStorage.setItem(LANGUAGE, value)
-      setLanguage(value)
-      render()
-    },
+    changeLanguage,
   )
 
 function lookPart() {

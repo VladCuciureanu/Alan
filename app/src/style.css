@@ -8,6 +8,14 @@
 :root {
   /* Logo, menu, power button, banner and rooms all start here */
   --edge: 0.75rem;
+  /*
+   * Windows rounds the window by 8 pixels at any text size. What floats like a window has the same corner, and nothing
+   * inside is rounder than what it lies in.
+   */
+  --round-window: 8px;
+  --round: 6px;
+  --round-control: 5px;
+  --round-small: 4px;
   color-scheme: light;
   font-size: 87.5%;
   --h: 232;
@@ -33,12 +41,11 @@
   --detour: #935900;
   --away: #6b7989;
   --bad: #b3261e;
-  --focus: #0a5bd3;
+  --focus: var(--accent);
   --glass: linear-gradient(var(--room-top), var(--room-low));
   --menu: var(--raised);
   --menu-ink: var(--ink);
   --menu-edge: var(--room-edge);
-  --menu-round: 0.6rem;
   --menu-pick: var(--glass);
   --menu-pick-ink: var(--ink);
   --menu-pick-edge: var(--room-edge);
@@ -71,7 +78,6 @@
   --detour: #ffbd57;
   --away: #8896a6;
   --bad: #ff978b;
-  --focus: #9cc5ff;
   --thumb: rgb(225 240 250 / 0.26);
   --thumb-held: rgb(225 240 250 / 0.5);
   --shadow: rgb(0 0 0 / 0.55);
@@ -79,7 +85,6 @@
 
 [data-style='shell'] {
   --menu-edge: transparent;
-  --menu-round: 0.85rem;
   --menu-pick: var(--accent);
   --menu-pick-ink: var(--on-accent);
   --menu-pick-edge: transparent;
@@ -202,8 +207,40 @@ code {
 }
 
 :focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* On a field the ring takes the place of the border: there is no gap that something beside it could cover */
+:is(input:not([type='checkbox'], [type='radio']), select, textarea):focus-visible {
+  outline-offset: -1px;
+}
+
+[aria-invalid='true']:focus-visible {
+  outline-color: var(--bad);
+}
+
+/* What stands close to other things keeps its ring to itself */
+:is(.link, .address):focus-visible {
+  outline-offset: 0;
+}
+
+:is(.menuBar button, .controls button, .language, .back, .more, summary, .part > .quiet):focus-visible {
+  outline-offset: -2px;
+}
+
+/* The title folds the room, so the whole bar shows the ring */
+.fold:focus-visible {
+  outline: none;
+}
+
+.room > header:has(.fold:focus-visible)::before {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.power:focus-visible {
+  outline-offset: 1px;
 }
 
 /* Buttons and fields */
@@ -216,7 +253,7 @@ button {
   min-height: 2.15rem;
   padding: 0.25rem 0.9rem;
   border: 1px solid var(--field);
-  border-radius: 0.5rem;
+  border-radius: var(--round-control);
   background: var(--raised);
   color: inherit;
   font: inherit;
@@ -316,7 +353,7 @@ textarea {
   min-height: 2.15rem;
   padding: 0.45rem 0.7rem;
   border: 1px solid var(--field);
-  border-radius: 0.5rem;
+  border-radius: var(--round-control);
   background: var(--raised);
   color: inherit;
   font: inherit;
@@ -374,9 +411,51 @@ legend {
   font-weight: 600;
 }
 
-.found {
-  padding-left: 0.8rem;
-  border-left: 4px solid var(--accent);
+/* Two texts in one place, see parts.ts */
+.stacked {
+  display: grid;
+}
+
+.stacked > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.stacked p {
+  font-size: 0.89rem;
+  line-height: 1.35;
+}
+
+.stacked .covered {
+  visibility: hidden;
+}
+
+/* A whole invite gets a check mark at the end of its field */
+#invite {
+  padding-right: 2.4rem;
+  text-overflow: ellipsis;
+}
+
+.invite {
+  position: relative;
+}
+
+.invite > .icon {
+  position: absolute;
+  right: 0.7rem;
+  bottom: 0.75rem;
+  color: var(--here);
+  stroke-width: 3;
+  opacity: 0;
+  transform: scale(0.8);
+  transition:
+    opacity 180ms ease,
+    transform 180ms var(--ease-out);
+}
+
+.invite.checked > .icon {
+  opacity: 1;
+  transform: none;
 }
 
 form,
@@ -592,12 +671,17 @@ fieldset {
   content: '';
   position: absolute;
   inset: 100% 0 auto;
-  height: 2.8rem;
-  border-radius: 1.4rem 1.4rem 0 0;
+  height: calc(2 * var(--round-window));
+  border-radius: var(--round-window) var(--round-window) 0 0;
   /* The shadow fills the corners, and overlaps the casing, whose edge may lie between two pixels */
-  box-shadow: 0 -1.4rem 0 var(--seam);
+  box-shadow: 0 calc(-1 * var(--round-window)) 0 var(--seam);
   clip-path: inset(-1px 0 0);
   pointer-events: none;
+}
+
+/* Without menus the reflection would reach below the casing, onto the frame */
+[data-style='classic'] .casing::before {
+  max-height: 100%;
 }
 
 /* Hamachi's reflection: a dark dome rises from the left, and the light above it is brightest at its edge */
@@ -622,7 +706,7 @@ fieldset {
   content: '';
   position: absolute;
   inset: 0;
-  border-radius: 8px 8px 0 0;
+  border-radius: var(--round-window) var(--round-window) 0 0;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4);
   pointer-events: none;
 }
@@ -682,7 +766,7 @@ fieldset {
   min-height: 2rem;
   padding: 0;
   border: 0;
-  border-radius: 0.4rem;
+  border-radius: var(--round-small);
   background: rgb(255 255 255 / 0.1);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.17);
   color: #e6ebee;
@@ -712,7 +796,7 @@ fieldset {
   min-height: 1.85rem;
   padding: 0.1rem var(--inset);
   border: 0;
-  border-radius: 0.35rem;
+  border-radius: var(--round-small);
   background: none;
   font-weight: 500;
 }
@@ -746,9 +830,89 @@ fieldset {
   color: #ffffff;
 }
 
+/* The first start: Alan in the middle of the free space, and one question below him */
+
+#app:has(.greeting) {
+  grid-template-rows: auto minmax(min-content, 1fr) auto;
+}
+
 #app .greeting {
   grid-template-columns: minmax(0, 1fr);
-  padding-top: 0.85rem;
+  max-height: none;
+  padding-block: 1.2rem;
+  text-align: center;
+}
+
+.hello {
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  overflow-wrap: anywhere;
+}
+
+.face {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 6.4rem;
+  height: 6.4rem;
+  margin-bottom: 0.75rem;
+  border-radius: 1rem;
+  background: linear-gradient(oklch(0.62 calc(0.13 * var(--c)) var(--h)), oklch(0.43 calc(0.1 * var(--c)) var(--h)));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    0 0 0 1px rgb(5 15 22 / 0.45),
+    0 0.5rem 1.2rem rgb(0 0 0 / 0.3);
+  overflow: hidden;
+}
+
+/* The same reflection as on the power button */
+.face::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 120% 76% at 100% 108%, transparent 98%, rgb(255 255 255 / 0.2) 100%);
+}
+
+#app .face .logo {
+  --top: #ffffff;
+  --low: #ffffff;
+  width: 4.3rem;
+  height: 4.3rem;
+}
+
+.language {
+  min-height: 2rem;
+  padding: 0.1rem 0.6rem;
+  border: 0;
+  background: none;
+  font-weight: 500;
+}
+
+#app .language:is(:hover, [aria-expanded='true']) {
+  background: rgb(255 255 255 / 0.18);
+}
+
+.language .icon {
+  width: 0.9rem;
+  height: 0.9rem;
+  transform: rotate(90deg);
+}
+
+#page.welcome {
+  padding: 1rem;
+}
+
+.welcome button:not(.quiet) {
+  min-height: 2.6rem;
+}
+
+.welcome .actions {
+  display: grid;
+}
+
+.welcome input {
+  min-height: 2.6rem;
 }
 
 .title {
@@ -818,7 +982,7 @@ fieldset {
   height: 4.5rem;
   padding: 0;
   border: 0;
-  border-radius: 1.05rem;
+  border-radius: var(--round-window);
   background: linear-gradient(#2d353b, #12171a);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.25),
@@ -897,7 +1061,7 @@ fieldset {
   gap: 0.35rem 0.6rem;
   padding: 0.6rem 0.7rem;
   border: 1px solid #c99a2e;
-  border-radius: 0.55rem;
+  border-radius: var(--round);
   background: linear-gradient(#fffbea, #ffe49a);
   box-shadow: inset 0 1px 0 #ffffff;
   color: #3b2a05;
@@ -928,7 +1092,7 @@ fieldset {
   --focus: var(--accent);
   padding: 0.75rem 0.8rem;
   border: 0;
-  border-radius: 0.85rem;
+  border-radius: var(--round);
   background: var(--page);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
   color: var(--ink);
@@ -940,7 +1104,7 @@ fieldset {
   height: 2rem;
   margin: 2px;
   padding: 0.4rem;
-  border-radius: 0.55rem;
+  border-radius: var(--round-control);
   outline: 2px solid var(--detour);
   outline-offset: 2px;
   background: color-mix(in srgb, var(--detour) 18%, var(--page));
@@ -950,7 +1114,7 @@ fieldset {
 [data-style='display'] .note {
   --focus: #ffffff;
   border: 0;
-  border-radius: 0.65rem;
+  border-radius: var(--round);
   background: oklch(0.42 0.085 70);
   box-shadow:
     inset 0 2px 6px rgb(0 0 0 / 0.5),
@@ -984,7 +1148,7 @@ summary {
   padding: 0.25rem;
   overflow: auto;
   border: 1px solid var(--menu-edge);
-  border-radius: var(--menu-round);
+  border-radius: var(--round-window);
   background: var(--menu);
   color: var(--menu-ink);
   box-shadow: 0 0.5rem 1.4rem var(--shadow);
@@ -997,7 +1161,7 @@ summary {
   min-height: 1.95rem;
   padding: 0.15rem 0.8rem;
   border: 1px solid transparent;
-  border-radius: calc(var(--menu-round) - 0.2rem);
+  border-radius: var(--round-control);
   background: none;
   font-weight: 400;
   text-align: left;
@@ -1072,7 +1236,7 @@ summary {
     margin-block: 0.25rem;
     padding: 0.25rem;
     border: 1px solid var(--menu-edge);
-    border-radius: var(--menu-round);
+    border-radius: var(--round-window);
     background: var(--menu);
     color: var(--menu-ink);
     box-shadow: 0 0.5rem 1.4rem var(--shadow);
@@ -1082,7 +1246,7 @@ summary {
     min-height: 1.95rem;
     padding: 0.15rem 0.7rem;
     border: 1px solid transparent;
-    border-radius: calc(var(--menu-round) - 0.2rem);
+    border-radius: var(--round-control);
     white-space: normal;
   }
 
@@ -1103,14 +1267,21 @@ summary {
   }
 }
 
+/* Not below the title, which stays at the top */
+#page:has(.pageHead) {
+  scroll-padding-top: 3.2rem;
+}
+
 /* The page below: a panel in the frame, a display in the casing, or cards on the shell */
 
 #page {
   position: relative;
+  /* What gets the focus comes into view with its ring */
+  scroll-padding-block: 0.6rem;
   min-width: 0;
   margin: 0 var(--edge) var(--edge);
   overflow: auto;
-  border-radius: 0.65rem;
+  border-radius: var(--round);
   background: var(--page);
   color: var(--ink);
   box-shadow: 0 0 0 1px rgb(10 40 60 / 0.35);
@@ -1204,7 +1375,7 @@ button.link:hover:not(:disabled) {
   z-index: -1;
   inset: 0.6rem 0 0;
   border: 1px solid var(--room-edge);
-  border-radius: 0.55rem;
+  border-radius: var(--round-small);
   background: linear-gradient(var(--room-top), var(--room-low));
 }
 
@@ -1226,7 +1397,7 @@ button.link:hover:not(:disabled) {
   min-height: 2.5rem;
   padding: 0 0.4rem 0 0.75rem;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: var(--round-small);
   background: none !important;
   font-weight: 700;
 }
@@ -1256,11 +1427,6 @@ button.link:hover:not(:disabled) {
 .more[aria-expanded='true'] {
   background: color-mix(in srgb, var(--ink) 15%, transparent) !important;
   color: var(--ink);
-}
-
-.fold:focus-visible,
-.more:focus-visible {
-  outline-offset: -3px;
 }
 
 .fold .icon {
@@ -1308,7 +1474,7 @@ button.link:hover:not(:disabled) {
   margin-inline: 0.1rem;
   padding: 0;
   border: 0;
-  border-radius: 0.4rem;
+  border-radius: var(--round-small);
   background: none;
   color: var(--soft);
 }
@@ -1346,7 +1512,7 @@ button.link:hover:not(:disabled) {
 }
 
 .member {
-  border-radius: 0.45rem;
+  border-radius: var(--round-small);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1461,6 +1627,14 @@ button.link:hover:not(:disabled) {
   box-shadow: none;
 }
 
+[data-style='shell'] #page.welcome {
+  margin: 0 var(--edge) var(--edge);
+  border-radius: var(--round);
+  background: var(--page);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  mask: none;
+}
+
 /* The cards have no frame that could cut them off: they fade into the shell where there is more to see */
 @property --fade-above {
   syntax: '<length>';
@@ -1507,7 +1681,7 @@ button.link:hover:not(:disabled) {
 }
 
 [data-style='shell'] .room {
-  border-radius: 0.85rem;
+  border-radius: var(--round);
   background: var(--page);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
 }
@@ -1521,7 +1695,7 @@ button.link:hover:not(:disabled) {
 [data-style='shell'] .room > header::before {
   inset: 0;
   border: 0;
-  border-radius: 0.85rem;
+  border-radius: var(--round);
   background: none;
 }
 
@@ -1564,7 +1738,7 @@ button.link:hover:not(:disabled) {
 }
 
 [data-style='shell'] .kind.device {
-  border-radius: 0.55rem;
+  border-radius: var(--round-control);
 }
 
 [data-style='shell'] .kind .initial {
@@ -1594,7 +1768,7 @@ button.link:hover:not(:disabled) {
   grid-area: 3 / 1;
   z-index: 3;
   margin: 0 var(--edge) var(--edge);
-  border-radius: 0.65rem;
+  border-radius: var(--round);
   box-shadow: inset 0 2px 6px rgb(0 0 0 / 0.5);
   pointer-events: none;
 }
@@ -1644,7 +1818,7 @@ button.link:hover:not(:disabled) {
 
 [data-style='display'] .thing .link {
   background: rgb(0 0 0 / 0.22);
-  border-radius: 0.4rem;
+  border-radius: var(--round-small);
   padding: 0 0.55rem;
 }
 
@@ -1697,7 +1871,7 @@ button.link:hover:not(:disabled) {
   gap: 0.3rem;
   height: 6.3rem;
   overflow: hidden;
-  border-radius: 0.5rem;
+  border-radius: 6px;
   background: linear-gradient(oklch(0.8 calc(0.07 * var(--c)) var(--h)), oklch(0.6 calc(0.11 * var(--c)) var(--h)));
 }
 
@@ -1711,7 +1885,7 @@ button.link:hover:not(:disabled) {
 .mini .top i {
   width: 0.75rem;
   height: 0.75rem;
-  border-radius: 0.2rem;
+  border-radius: 2px;
   background: #ffc233;
 }
 
@@ -1721,13 +1895,13 @@ button.link:hover:not(:disabled) {
   gap: 0.3rem;
   margin: 0 0.3rem 0.3rem;
   padding: 0.35rem;
-  border-radius: 0.3rem;
+  border-radius: 4px;
   background: var(--rows);
 }
 
 .mini .rows i {
   height: 0.4rem;
-  border-radius: 0.2rem;
+  border-radius: 2px;
   background: var(--field);
   opacity: 0.55;
 }
@@ -1762,7 +1936,7 @@ button.link:hover:not(:disabled) {
 
 [data-mini='shell'] .rows i:nth-child(n) {
   height: auto;
-  border-radius: 0.3rem;
+  border-radius: 4px;
   background: var(--rows);
   opacity: 1;
 }
@@ -1790,8 +1964,9 @@ button.link:hover:not(:disabled) {
 }
 
 .styles input:focus-visible + span .mini {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
+  /* Thicker than the ring of the chosen one */
+  outline: 4px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .swatches {
@@ -1829,8 +2004,9 @@ button.link:hover:not(:disabled) {
 }
 
 .swatches input:focus-visible + span .swatch {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
+  /* Thicker than the ring of the chosen one */
+  outline: 4px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .across label {
@@ -1844,7 +2020,7 @@ button.link:hover:not(:disabled) {
   gap: 0.6rem;
   min-height: 2.5rem;
   padding: 0.15rem 0 0.15rem 0.6rem;
-  border-radius: 0.45rem;
+  border-radius: var(--round-small);
 }
 
 .what {
@@ -1942,7 +2118,7 @@ button.link:hover:not(:disabled) {
   min-height: 2.15rem;
   padding: 0.1rem 0.7rem;
   border: 1px solid var(--room-edge);
-  border-radius: 0.55rem;
+  border-radius: var(--round-small);
   background: var(--glass);
   font-size: 1.03rem;
   font-weight: 700;
@@ -2002,10 +2178,9 @@ h3 {
 
 [data-style='shell'] .part,
 [data-style='shell'] .empty,
-[data-style='shell'] .sheet > div > p,
-[data-style='shell'] .welcome > div {
+[data-style='shell'] .sheet > div > p {
   padding: 0 0.25rem 0.75rem;
-  border-radius: 0.85rem;
+  border-radius: var(--round);
   background: var(--page);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
 }
@@ -2015,7 +2190,7 @@ h3 {
   padding: 0.6rem 0.85rem;
 }
 
-[data-style='shell'] :is(.empty, .welcome > div) {
+[data-style='shell'] .empty {
   margin: 0.15rem 0 0.55rem;
   padding: 0.9rem;
 }
@@ -2057,7 +2232,7 @@ h3 {
 .tag {
   margin-left: 0.5rem;
   padding: 0.05rem 0.45rem;
-  border-radius: 0.3rem;
+  border-radius: 4px;
   background: var(--bad);
   color: var(--page);
   font-size: 0.8rem;
@@ -2082,12 +2257,6 @@ dd {
   overflow-wrap: anywhere;
 }
 
-.welcome > div {
-  display: grid;
-  gap: 0.9rem;
-  padding: 0.9rem 0.35rem;
-}
-
 /* Dialogs */
 
 dialog {
@@ -2096,11 +2265,13 @@ dialog {
   --pad: 1.2rem;
   padding: var(--pad);
   border: 0;
-  border-radius: 0.9rem;
+  border-radius: var(--round-window);
   background: var(--page);
   color: var(--ink);
   box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 0.4);
   overscroll-behavior: contain;
+  /* Not below the buttons, which stay at the end */
+  scroll-padding-block: 0.6rem 4rem;
 }
 
 dialog[open] {
@@ -2194,7 +2365,7 @@ dialog > div {
   display: block;
   padding: 0.9rem 1rem;
   border: 1px dashed var(--field);
-  border-radius: 0.5rem;
+  border-radius: var(--round-control);
   background: var(--raised);
   font-size: 1.1rem;
   line-height: 1.6;
@@ -2213,7 +2384,7 @@ dialog > div {
   margin: 0;
   padding: 0.6rem 1rem;
   border: 0;
-  border-radius: 0.6rem;
+  border-radius: var(--round-window);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.25),
     0 0 0 1px rgb(0 0 0 / 0.6),
@@ -2277,6 +2448,14 @@ dialog > div {
   .head {
     max-height: none;
   }
+
+  #app .greeting {
+    padding-block: 0.8rem;
+  }
+
+  .face {
+    zoom: 0.55;
+  }
 }
 
 /* No room for both: the name matters more */
@@ -2309,7 +2488,6 @@ dialog > div {
   .power {
     width: 3.5rem;
     height: 3.5rem;
-    border-radius: 0.85rem;
     font-size: 1.65rem;
   }
 
