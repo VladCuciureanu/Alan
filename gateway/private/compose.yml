@@ -11,6 +11,8 @@ services:
     volumes:
       # The device's key, and so its address. Do not delete this volume.
       - state:/state
+      # Where alan-port writes the address, see ALAN_EXTERNAL.
+      - ${PORT_FOLDER:-./port}:/external:ro
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${TLS_FOLDER:-./tls}:/proxy/tls:ro
     networks: [internet, game]

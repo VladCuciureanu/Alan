@@ -1,8 +1,8 @@
 //! Everything together: power, the network while it is on, and what goes wrong.
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
-    path::PathBuf,
+    net::{Ipv4Addr, SocketAddrV4, UdpSocket},
+    path::{Path, PathBuf},
     pin::pin,
     sync::{
         Arc, Mutex,
@@ -13,9 +13,10 @@ use std::{
 
 use alan_core::{Id, RootKeys};
 use anyhow::{Context, Result};
+use futures_util::future::join_all;
 use iroh::{Endpoint, RelayMode, Watcher, endpoint::Builder};
 use serde_json::{Value, json};
-use tokio::{sync::watch, time::timeout};
+use tokio::{io::AsyncReadExt, sync::watch, time::timeout};
 use tracing::{error, info, warn};
 
 use crate::{
@@ -39,13 +40,19 @@ const CLOSE: Duration = Duration::from_secs(3);
 const AGAIN: Duration = Duration::from_secs(5);
 /// How long switching on waits for its port.
 const PORT_WAIT: Duration = Duration::from_secs(10);
+/// How often the file of [`External::File`] is read.
+const LOOK: Duration = Duration::from_secs(5);
+/// Longer than any IPv4 address with a port and a line end.
+const LONGEST: u64 = 32;
 
-/// The address under which others reach this device through a forwarded port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct External {
-    /// `None`: the public address, whatever it is.
-    pub ip: Option<Ipv4Addr>,
-    pub port: u16,
+/// An address under which others reach this device through a forwarded port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum External {
+    At(SocketAddrV4),
+    /// This port at the public address, whatever that is.
+    Public(u16),
+    /// Whatever stands in this file, which `alan-port` writes.
+    File(PathBuf),
 }
 
 type OpenAdapter = dyn Fn(&Id, Ipv4Addr) -> Result<Adapter> + Send + Sync;
@@ -303,9 +310,9 @@ impl Daemon {
             let any = (Ipv4Addr::UNSPECIFIED, options.port);
             builder = builder.bind_addr(any).map_err(|e| no_internet(e.into()))?;
         }
-        for External { ip, port } in &options.external {
-            if let Some(ip) = ip {
-                builder = builder.external_addr((*ip, *port).into());
+        for external in &options.external {
+            if let External::At(address) = external {
+                builder = builder.external_addr((*address).into());
             }
         }
         let mut relays = None;
@@ -359,10 +366,9 @@ impl Daemon {
             }
         };
         let external = async {
-            match options.external.iter().find(|e| e.ip.is_none()) {
-                Some(public) => advertise_public_ip(&endpoint, public.port).await,
-                None => std::future::pending().await,
-            }
+            let changing = options.external.iter().map(|e| advertise(&endpoint, e));
+            join_all(changing).await;
+            std::future::pending::<()>().await;
         };
         // Without waiting inside, so that it cannot be overtaken by switching off.
         let firewall = async {
@@ -541,24 +547,79 @@ async fn host_relay(book: &Arc<Book>, running: &watch::Sender<Option<u16>>) {
     }
 }
 
-/// Adds the forwarded port on our public address, and follows that address when it changes. iroh does this by
-/// itself only behind a NAT that uses another port for every destination.
-async fn advertise_public_ip(endpoint: &Endpoint, port: u16) {
-    let mut reports = endpoint.net_report();
-    let mut current: Option<SocketAddr> = None;
-    loop {
-        let ip = reports.get().and_then(|report| report.global_v4).map(|a| *a.ip());
-        if let Some(address) = ip.map(|ip| SocketAddr::from((ip, port)))
-            && current != Some(address)
-        {
-            if let Some(old) = current.replace(address) {
-                endpoint.remove_external_addr(&old).await;
+/// Adds an address that can change, and follows it. iroh finds a forwarded port by itself only behind a NAT that uses
+/// another port for every destination.
+async fn advertise(endpoint: &Endpoint, external: &External) {
+    let mut announced = None;
+    match external {
+        External::At(_) => {}
+        External::Public(port) => {
+            let mut reports = endpoint.net_report();
+            loop {
+                let ip = reports.get().and_then(|report| report.global_v4).map(|a| *a.ip());
+                if let Some(ip) = ip {
+                    announce(endpoint, &mut announced, Some(SocketAddrV4::new(ip, *port))).await;
+                }
+                if reports.updated().await.is_err() {
+                    return;
+                }
             }
-            endpoint.add_external_addr(address).await;
-            info!("reachable at the public address, port {port}");
         }
-        if reports.updated().await.is_err() {
-            return std::future::pending().await;
+        External::File(file) => loop {
+            announce(endpoint, &mut announced, address_in(file).await).await;
+            tokio::time::sleep(LOOK).await;
+        },
+    }
+}
+
+async fn announce(endpoint: &Endpoint, announced: &mut Option<SocketAddrV4>, address: Option<SocketAddrV4>) {
+    if *announced == address {
+        return;
+    }
+    if let Some(old) = announced.take() {
+        endpoint.remove_external_addr(&old.into()).await;
+    }
+    if let Some(new) = address {
+        endpoint.add_external_addr(new.into()).await;
+        info!("reachable from outside, port {}", new.port());
+    } else {
+        info!("no longer reachable from outside");
+    }
+    *announced = address;
+}
+
+/// `None` also where nobody has written it yet, or something else stands there.
+async fn address_in(file: &Path) -> Option<SocketAddrV4> {
+    let mut text = String::new();
+    let file = tokio::fs::File::open(file).await.ok()?;
+    file.take(LONGEST).read_to_string(&mut text).await.ok()?;
+    text.trim().parse().ok().filter(|a: &SocketAddrV4| a.port() != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_an_address_and_nothing_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("address");
+        assert_eq!(address_in(&file).await, None);
+        for (text, expected) in [
+            ("8.8.8.8:5\n", Some("8.8.8.8:5")),
+            ("8.8.8.8:0", None),
+            ("8.8.8.8", None),
+            ("", None),
+            ("[::1]:5", None),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(
+                address_in(&file).await,
+                expected.map(|a| a.parse().unwrap()),
+                "{text:?}"
+            );
         }
+        std::fs::write(&file, "8.8.8.8:5".repeat(1000)).unwrap();
+        assert_eq!(address_in(&file).await, None);
     }
 }

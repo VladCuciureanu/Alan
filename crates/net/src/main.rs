@@ -1,6 +1,11 @@
 //! The command line, for servers, tests and the owner. Friends use the app.
 
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use alan_core::{Id, documents::ShortName, filter::Port, text};
 use alan_net::{
@@ -163,8 +168,8 @@ struct PortOptions {
     /// UDP port; any if left out
     #[arg(long, default_value_t = 0)]
     port: u16,
-    /// Addresses under which others reach --port, through a router or on this PC, separated by commas: auto, <ip> or
-    /// <ip>:<port>
+    /// Addresses under which others reach --port, through a router or on this PC, separated by commas: auto, <ip>,
+    /// <ip>:<port>, or file:<path> for one that alan-port writes there
     #[arg(long, value_delimiter = ',')]
     external: Vec<String>,
 }
@@ -175,19 +180,22 @@ impl PortOptions {
     }
 
     fn address(&self, text: &str) -> Result<External> {
+        if let Some(file) = text.strip_prefix("file:") {
+            ensure!(!file.is_empty(), "--external file: needs a path");
+            return Ok(External::File(file.into()));
+        }
         let (ip, port) = match text.split_once(':') {
             Some((ip, port)) => (ip, port.parse().context("--external has a wrong port")?),
             None => (text, self.port),
         };
         ensure!(port != 0, "--external needs a port: add --port");
-        let ip = match ip {
-            "auto" => None,
-            ip => Some(
-                ip.parse::<Ipv4Addr>()
-                    .context("--external takes auto or an IPv4 address")?,
-            ),
-        };
-        Ok(External { ip, port })
+        if ip == "auto" {
+            return Ok(External::Public(port));
+        }
+        let ip: Ipv4Addr = ip
+            .parse()
+            .context("--external takes auto, file: or an IPv4 address")?;
+        Ok(External::At(SocketAddrV4::new(ip, port)))
     }
 }
 
