@@ -2,6 +2,8 @@
 	admin unix//run/caddy/caddy.sock
 	auto_https off
 	persist_config off
+	# By default `handle`, `handle_path` and `route` come first, and a site that uses them would skip the refusals in (site).
+	order error first
 	servers {
 		protocols h1 h2
 		# The name in the TLS handshake and the one in the request must be the same.
@@ -17,7 +19,7 @@
 	bind 127.0.0.1
 	# Upgrades other than WebSockets, and CONNECT, could open a tunnel past the rules here.
 	@tunnel `method("CONNECT", "TRACE") || (header({"Upgrade": "*"}) && !header_regexp("Upgrade", "(?i)^websocket$"))`
-	respond @tunnel 400
+	error @tunnel 400
 	@websocket header_regexp Upgrade (?i)^websocket$
 	request_header @websocket Upgrade websocket
 	request_header -HTTP2-Settings
