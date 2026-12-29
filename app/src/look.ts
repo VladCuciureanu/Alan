@@ -53,17 +53,32 @@ export function tint(color: string): { hue: number; strength: number } | null {
   return { hue: Math.round((hue + 360) % 360), strength: Math.round(Math.min(1.25, Math.hypot(x, y) / 0.12) * 100) / 100 }
 }
 
-async function readAccent() {
+/** The top and the bottom of the program's icon, in the window's color. White on both stays readable. */
+export function iconColors() {
+  const style = getComputedStyle(root)
+  const [hue, strength] = ['--h', '--c'].map((name) => style.getPropertyValue(name).trim() || '0')
+  const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 })
+  const paint = canvas.getContext('2d', { willReadFrequently: true })!
+  return [`oklch(0.62 ${0.13 * Number(strength)} ${hue})`, `oklch(0.43 ${0.1 * Number(strength)} ${hue})`].map((color) => {
+    paint.fillStyle = color
+    paint.fillRect(0, 0, 1, 1)
+    return [...paint.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+  })
+}
+
+async function readAccent(changed: () => void) {
   const found = tint((await backend.accent().catch(() => null)) ?? '')
   if (!found) return
   root.style.setProperty('--system-h', String(found.hue))
   root.style.setProperty('--system-c', String(found.strength))
+  changed()
 }
 
-export function startLook() {
+/** `changed`: the system has told its color. */
+export function startLook(changed: () => void) {
   apply()
   night.addEventListener('change', apply)
   // The user may have come from the system's settings
-  window.addEventListener('focus', () => void readAccent())
-  void readAccent()
+  window.addEventListener('focus', () => void readAccent(changed))
+  void readAccent(changed)
 }

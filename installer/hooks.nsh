@@ -133,6 +133,8 @@ FunctionEnd
   WriteRegStr HKLM "Software\Classes\alan" "" "URL:Alan"
   WriteRegStr HKLM "Software\Classes\alan" "URL Protocol" ""
   WriteRegStr HKLM "Software\Classes\alan\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+  ; SHCNE_ASSOCCHANGED: Windows otherwise goes on showing the icon of an older version.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

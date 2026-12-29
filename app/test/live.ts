@@ -19,6 +19,17 @@ public static bool Shown(uint pid){bool seen=false;EnumWindows((h,l)=>{uint p;Ge
   return execFileSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() === 'True'
 }
 
+/** The color near the top of the icon that Windows shows for the program's window, and the icon as a picture. */
+function windowIcon(pid: number, picture: string) {
+  const script = `Add-Type -AssemblyName System.Drawing;Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class I{public delegate bool P(IntPtr h,IntPtr l);
+[DllImport("user32.dll")]public static extern bool EnumWindows(P p,IntPtr l);[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")]public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);
+public static IntPtr Of(uint pid){IntPtr icon=IntPtr.Zero;EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);var s=new StringBuilder(9);GetWindowText(h,s,9);if(p==pid&&s.ToString()=="Alan")icon=SendMessage(h,0x7F,IntPtr.Zero,IntPtr.Zero);return true;},IntPtr.Zero);return icon;}}'
+$b=[Drawing.Icon]::FromHandle([I]::Of(${pid})).ToBitmap();$b.Save('${picture}');$c=$b.GetPixel($b.Width/2,$b.Height/8);"$($c.R) $($c.G) $($c.B)"`
+  const answer = execFileSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  return answer.trim().split(' ').map(Number) as [number, number, number]
+}
+
 const program = `${target}/debug/alan-app.exe`
 
 // Without a service
@@ -92,6 +103,16 @@ try {
   const accent = await page.evaluate(() => (window as unknown as { __TAURI_INTERNALS__: { invoke: (name: string) => Promise<string | null> } }).__TAURI_INTERNALS__.invoke('accent'))
   assert.match(accent ?? '', /^#[\da-f]{6}$/)
   console.log(`ok      knows the system's color: ${accent}`)
+
+  windowIcon(app.pid!, `${target}/icon-system.png`)
+  await page.getByRole('button', { name: 'System', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Settings…' }).click()
+  await page.getByRole('radio', { name: 'Cherry' }).check()
+  await wait(500)
+  const [red, green, blue] = windowIcon(app.pid!, `${target}/icon-cherry.png`)
+  assert.ok(red > green + 60 && red > blue + 60, `${red} ${green} ${blue}`)
+  await page.getByRole('button', { name: 'Back' }).click()
+  console.log('ok      the icon in the taskbar has the color of the window')
 
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] })
   assert.deepEqual(problems, [])

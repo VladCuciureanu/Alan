@@ -10,6 +10,8 @@ export interface Tray {
   power: string | null
   quit: string
   on: boolean
+  /** Of the icon: its top and its bottom, each as red, green and blue. */
+  colors: number[][]
 }
 
 interface Backend {

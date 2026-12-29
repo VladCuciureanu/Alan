@@ -1,3 +1,4 @@
+import { iconColors } from './look.ts'
 import { backend } from './backend.ts'
 import { app, connect, go, openDialog, people, wish, wished, closeDialog } from './app.ts'
 import { createDialog, hostDialog, hostRooms, joinDialog } from './dialogs.ts'
@@ -110,7 +111,7 @@ const quit = () => void backend.titleBar('quit')
 export const pressPower = () => press(app.state ? wished('power', app.state.power) : 'off')
 
 let told = ''
-/** The menu next to the clock speaks the language of the window and knows whether Alan is on. */
+/** The menu next to the clock speaks the language of the window and knows whether Alan is on. The icons have its color. */
 export function tellTray() {
   const power = powerNow()
   const texts = {
@@ -119,6 +120,7 @@ export function tellTray() {
     power: app.state && !app.failure && power !== 'stopping' ? t(power === 'off' ? 'switchOn' : 'switchOff') : null,
     quit: t('quit'),
     on: power === 'on',
+    colors: iconColors(),
   }
   if (told === JSON.stringify(texts)) return
   told = JSON.stringify(texts)

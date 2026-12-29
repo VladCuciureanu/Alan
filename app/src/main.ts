@@ -3,6 +3,7 @@ import { adminPage } from './admin-page.ts'
 import { joinDialog, joinForm } from './dialogs.ts'
 import { type Child, clean, h } from './dom.ts'
 import { casing, closing, head, powerNow, pressPower, tellTray } from './head.ts'
+import { tellEdges } from './edges.ts'
 import { startLook } from './look.ts'
 import { menuIsOpen } from './menu.ts'
 import { button, hintText } from './parts.ts'
@@ -55,10 +56,12 @@ function page(): Child {
 function whole(): Child {
   document.documentElement.dataset.power = powerNow()
   tellTray()
+  // Once the new page is there
+  requestAnimationFrame(tellEdges)
   return welcome() ?? [casing(), head(), h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: app.state && app.page.at !== 'rooms' ? 'sheet' : '' }, page()))]
 }
 
-startLook()
+startLook(tellTray)
 start(whole, { invite: (code) => joinDialog(code), closing, press: pressPower })
 
 document.addEventListener('keydown', (event) => {
