@@ -117,7 +117,7 @@ impl World {
             alan: Some(self.alan.id()),
             address_key: Some(address_key().id()),
             port: fixed,
-            external: None,
+            external: vec![],
             endpoint: Box::new(move || {
                 let builder = Endpoint::builder(presets::Minimal)
                     .clear_ip_transports()

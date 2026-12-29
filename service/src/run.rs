@@ -124,7 +124,7 @@ fn common() -> Options {
         alan: None,
         address_key: None,
         port: 0,
-        external: None,
+        external: vec![],
         endpoint: Box::new(|| Endpoint::builder(presets::N0)),
         relays: true,
         adapter: Box::new(adapter::open),
