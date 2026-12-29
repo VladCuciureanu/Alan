@@ -2,7 +2,7 @@
 # Closes the network, then starts the two programs of the gateway, each as a user of its own without any right.
 # Arguments go to `alan gateway`. If one program ends, the container ends, and Docker starts it again.
 #
-#   GAME_HOST, GAME_PORTS   TCP ports that are passed on, such as 11000,11011-11013.
+#   GAME_HOST, GAME_PORTS   ports that are passed on, such as 11000,11011-11013. They are TCP; 47624/udp is UDP.
 #                           11100=11000: players use 11100, the game has 11000
 #   BACKENDS                <host>:<port>, separated by commas: the web servers that the proxy uses
 #   ALLOW_LOCAL             tcp:<IPv4>:<port> or udp:..., separated by commas: exceptions to the closed addresses
@@ -13,27 +13,29 @@ address_file=/run/alan/address
 wrong() { echo "guard: wrong $1" >&2; exit 1; }
 is_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535)); }
 
-# <user> <host> <port> of everything that this gateway may reach on the game's network
+# <user> <host> <protocol> <port> of everything that this gateway may reach on the game's network
 targets=()
 # The proxy listens inside this container only: players reach it through Alan, which limits connections per player.
 forward=(--forward tcp:443=127.0.0.1:8443 --forward tcp:80=127.0.0.1:8080)
 ranges=${GAME_PORTS:-} backends=${BACKENDS:-} exceptions=${ALLOW_LOCAL:-}
 for range in ${ranges//,/ }; do
+    protocol=tcp
+    [[ $range =~ ^(.*)/(tcp|udp)$ ]] && range=${BASH_REMATCH[1]} protocol=${BASH_REMATCH[2]}
     if [[ $range == *=* ]]; then
         is_port "${range%=*}" && is_port "${range#*=}" || wrong GAME_PORTS
-        forward+=(--forward "tcp:${range%=*}=$GAME_HOST:${range#*=}")
-        targets+=("$alan $GAME_HOST ${range#*=}")
+        forward+=(--forward "$protocol:${range%=*}=$GAME_HOST:${range#*=}")
+        targets+=("$alan $GAME_HOST $protocol ${range#*=}")
         continue
     fi
     is_port "${range%-*}" && is_port "${range#*-}" || wrong GAME_PORTS
     for port in $(seq "${range%-*}" "${range#*-}"); do
-        forward+=(--forward "tcp:$port=$GAME_HOST:$port")
-        targets+=("$alan $GAME_HOST $port")
+        forward+=(--forward "$protocol:$port=$GAME_HOST:$port")
+        targets+=("$alan $GAME_HOST $protocol $port")
     done
 done
 for backend in ${backends//,/ }; do
     is_port "${backend##*:}" || wrong BACKENDS
-    targets+=("$proxy ${backend%:*} ${backend##*:}")
+    targets+=("$proxy ${backend%:*} tcp ${backend##*:}")
 done
 is_port "${ALAN_PORT:-}" || wrong ALAN_PORT
 local_rules=
@@ -52,8 +54,8 @@ table inet guard {
     counter injected {}
     counter closed {}
     counter rest {}
-    # The game's containers: who may reach which address and port
-    set game { type uid . ipv4_addr . inet_service; }
+    # The game's containers: who may reach which address, by TCP or UDP, and port
+    set game { type uid . ipv4_addr . inet_proto . inet_service; }
 
     # Whoever holds the adapter can write any packet into it. One with a foreign sender would make the kernel take a
     # later connection to that address for an answer, and let it out.
@@ -72,8 +74,10 @@ table inet guard {
         type filter hook output priority filter; policy drop;
         oifname "lo" accept
         oifname != "alan" ip daddr 10.213.0.0/16 counter name closed drop
+        # UDP has no end that the kernel sees, so each datagram is checked: the game's address may be another's by now
+        oifname != { "lo", "alan", "$internet" } meta skuid $alan meta l4proto udp meta skuid . ip daddr . meta l4proto . th dport != @game counter name closed drop
         ct state established,related accept
-        meta skuid . ip daddr . tcp dport @game accept
+        meta skuid . ip daddr . meta l4proto . th dport @game accept
         $local_rules
         # This PC, the home network, Docker's networks, Tailscale, and everything else that is not the internet
         ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
@@ -107,14 +111,14 @@ set_address() {
 # Containers change their address when they are made again. Only direct neighbours on the game's network count.
 game=
 follow_game() {
-    local target uid host port ip route found=
+    local target uid host protocol port ip route found=
     for target in "${targets[@]}"; do
         # Names that nobody has yet take seconds each, and `alan` gives up when its address takes 10.
         set_address
-        read -r uid host port <<< "$target"
+        read -r uid host protocol port <<< "$target"
         for ip in $(timeout 3 getent ahostsv4 "$host" | cut -d' ' -f1 | sort -u); do
             route=$(ip -4 route get "$ip") || continue
-            [[ $route == local* || $route == *" via "* || $route == *" dev $internet "* ]] || found+="$uid . $ip . $port, "
+            [[ $route == local* || $route == *" via "* || $route == *" dev $internet "* ]] || found+="$uid . $ip . $protocol . $port, "
         done
     done
     [ "$found" != "$game" ] || return 0

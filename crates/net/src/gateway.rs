@@ -220,8 +220,12 @@ async fn serve_client(
     loop {
         tokio::select! {
             datagram = datagrams.recv() => match datagram {
-                // The server may be about to start.
-                Some(datagram) => drop(upstream.send(&datagram).await),
+                Some(datagram) => match upstream.send(&datagram).await {
+                    // The server has another address by now, which the next datagram looks up.
+                    Err(e) if is_gone(&e) => return Err(e),
+                    // It may be about to start.
+                    _ => {}
+                },
                 None => return Ok(()),
             },
             answer = upstream.recv(&mut buffer) => match answer {
@@ -232,6 +236,14 @@ async fn serve_client(
             () = tokio::time::sleep(UDP_IDLE) => return Ok(()),
         }
     }
+}
+
+fn is_gone(error: &io::Error) -> bool {
+    use io::ErrorKind::{HostUnreachable, NetworkUnreachable, PermissionDenied};
+    matches!(
+        error.kind(),
+        HostUnreachable | NetworkUnreachable | PermissionDenied
+    )
 }
 
 #[cfg(test)]

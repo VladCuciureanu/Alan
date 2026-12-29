@@ -4,6 +4,11 @@ client.py echo IP PORT...                 what each game port answers
 client.py http IP SNI|- REQUEST           one TLS request, sent as it is; SNI "plain" is port 80 without TLS
 client.py cert IP SNI                     serial number of the certificate
 client.py hold IP PORT COUNT [SECONDS]    opens connections and tells how many are served
+client.py udp IP PORT SIZE...              one player's datagrams of these sizes: how many came back unchanged
+client.py stream IP PORT SIZE COUNT RATE   many at an even pace: how many came back unchanged
+client.py players IP PORT COUNT [SECONDS]  sockets that send in turn: how many are served, by how many ports, and answers
+                                          that went to another
+client.py later IP PORT                    what the server sends without being asked
 client.py ws IP HOST PATH ORIGIN SECONDS  a WebSocket that asks once a second, and how many answers came
 client.py h2 IP HOST PROTOCOL              CONNECT with a protocol over HTTP/2 (RFC 8441): is it offered, and the answer
 """
@@ -51,6 +56,50 @@ elif what == "hold":
         except OSError: pass
     print(served, flush=True)
     time.sleep(float(rest[2]) if len(rest) > 2 else 0)
+elif what in ("udp", "stream", "players", "later"):
+    def player():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4_000_000)
+        s.connect((ip, int(rest[0]))); s.settimeout(3)
+        return s
+
+    def answer(s):
+        """The port of the gateway, as the server saw it, and what came back."""
+        try: port, _, data = s.recv(65535).partition(b" ")
+        except OSError: return None, None
+        return port, data
+
+    s = player()
+    if what == "udp":
+        good = []
+        for size in map(int, rest[1:]):
+            data = os.urandom(size); s.send(data)
+            if answer(s)[1] == data: good.append(size)
+        print(*good)
+    elif what == "stream":
+        import threading
+        size, count, rate = map(int, rest[1:])
+        s.settimeout(15)  # the server may be exchanged meanwhile
+        sent = {n: struct.pack("!I", n) + os.urandom(size - 4) for n in range(count)}
+        def send():
+            start = time.time()
+            for n, data in sent.items():
+                time.sleep(max(0, start + n / rate - time.time())); s.send(data)
+        threading.Thread(target=send, daemon=True).start()
+        good = 0
+        while good < count and (data := answer(s)[1]) is not None: good += sent.get(struct.unpack("!I", data[:4])[0]) == data
+        print(good)
+    elif what == "players":
+        all_ = [player() for _ in range(int(rest[1]))]
+        for i, p in enumerate(all_): p.send(b"%d" % i); time.sleep(0.01)
+        for p in all_: p.settimeout(1)
+        got = [(i, *answer(p)) for i, p in enumerate(all_)]
+        served = [(i, port, data) for i, port, data in got if data is not None]
+        print(len(served), len({port for _, port, _ in served}), sum(data != b"%d" % i for i, _, data in served), flush=True)
+        time.sleep(float(rest[2]) if len(rest) > 2 else 0)
+    else:
+        s.send(b"later")
+        print(*[(answer(s)[1] or b"nothing").decode() for _ in range(3)], sep=", ")
 elif what == "ws":
     host, path, origin, seconds = rest
     s = tls(host, trust=True)
