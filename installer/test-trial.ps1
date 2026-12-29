@@ -14,7 +14,7 @@ Containers, networks and volumes start with alan-trial-; others are left alone.
 -Rehearse <pipe>        without admin rights: a service without adapter that answers there; no data goes through Alan
 #>
 param(
-    [string] $Installer = (Join-Path (Split-Path $PSScriptRoot) 'Alan_0.3.1_x64-setup.exe'),
+    [string] $Installer = (Join-Path (Split-Path $PSScriptRoot) 'Alan_0.3.2_x64-setup.exe'),
     [string] $TestRoot = (Join-Path (Split-Path $PSScriptRoot) 'root.crt'),
     [int] $Port = 8793,
     [string] $Log = (Join-Path (Split-Path $PSScriptRoot) ("trial-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))),

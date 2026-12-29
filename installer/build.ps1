@@ -57,6 +57,10 @@ try {
     $env:CARGO_TARGET_DIR = $target
     Push-Location $repo
     Invoke-Program 'cargo' { cargo build --release -p alan-service }
+    # A new Windows does not have it, and the service would not start there.
+    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$target\release\alan-service.exe")) -match '(?i)(vcruntime|msvcp)\d+[_\d]*\.dll') {
+        throw "alan-service.exe needs $($Matches[0])"
+    }
     Copy-Item "$target\release\alan-service.exe" $files
 
     $resources = @{}
