@@ -49,6 +49,13 @@ New-Item -ItemType Directory -Force $files, $Out | Out-Null
 Copy-Item "$PSScriptRoot\old-roots.txt" $files
 if ($RootCertificate) { Copy-Item -LiteralPath $RootCertificate "$files\root.crt" }
 
+# Beside the first and the last page. The installer has no other decoration, because decorated ones look like malware.
+# panel.png is panel.svg at twice its size, for screens with scaling; the installer takes only BMP.
+Add-Type -AssemblyName System.Drawing
+$panel = [Drawing.Image]::FromFile("$PSScriptRoot\panel.png")
+$panel.Save("$target\panel.bmp", [Drawing.Imaging.ImageFormat]::Bmp)
+$panel.Dispose()
+
 $before = $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:CARGO_TARGET_DIR
 try {
     $env:ALAN_CONTROL = $Control
@@ -77,6 +84,8 @@ try {
                     installMode = 'perMachine'
                     installerIcon = "$repo\app\src-tauri\icons\icon.ico".Replace('\', '/')
                     uninstallerIcon = "$repo\app\src-tauri\icons\icon.ico".Replace('\', '/')
+                    sidebarImage = "$target\panel.bmp".Replace('\', '/')
+                    customLanguageFiles = @{ English = "$PSScriptRoot\english.nsh".Replace('\', '/') }
                     installerHooks = "$PSScriptRoot\hooks.nsh".Replace('\', '/')
                 }
             }
