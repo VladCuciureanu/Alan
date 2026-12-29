@@ -60,7 +60,7 @@ pub struct Options {
     pub address_key: Option<Id>,
     /// UDP port, 0 for any.
     pub port: u16,
-    pub external: Option<External>,
+    pub external: Vec<External>,
     /// iroh's settings without key and relays. Tests use one without the internet.
     pub endpoint: Box<dyn Fn() -> Builder + Send + Sync>,
     pub relays: bool,
@@ -303,8 +303,10 @@ impl Daemon {
             let any = (Ipv4Addr::UNSPECIFIED, options.port);
             builder = builder.bind_addr(any).map_err(|e| no_internet(e.into()))?;
         }
-        if let Some(External { ip: Some(ip), port }) = options.external {
-            builder = builder.external_addr((ip, port).into());
+        for External { ip, port } in &options.external {
+            if let Some(ip) = ip {
+                builder = builder.external_addr((*ip, *port).into());
+            }
         }
         let mut relays = None;
         if options.relays {
@@ -357,9 +359,9 @@ impl Daemon {
             }
         };
         let external = async {
-            match options.external {
-                Some(External { ip: None, port }) => advertise_public_ip(&endpoint, port).await,
-                _ => std::future::pending().await,
+            match options.external.iter().find(|e| e.ip.is_none()) {
+                Some(public) => advertise_public_ip(&endpoint, public.port).await,
+                None => std::future::pending().await,
             }
         };
         // Without waiting inside, so that it cannot be overtaken by switching off.

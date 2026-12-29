@@ -109,6 +109,8 @@ game=
 follow_game() {
     local target uid host port ip route found=
     for target in "${targets[@]}"; do
+        # Names that nobody has yet take seconds each, and `alan` gives up when its address takes 10.
+        set_address
         read -r uid host port <<< "$target"
         for ip in $(timeout 3 getent ahostsv4 "$host" | cut -d' ' -f1 | sort -u); do
             route=$(ip -4 route get "$ip") || continue

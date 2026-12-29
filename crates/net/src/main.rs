@@ -163,19 +163,21 @@ struct PortOptions {
     /// UDP port; any if left out
     #[arg(long, default_value_t = 0)]
     port: u16,
-    /// Address under which others reach --port through a router: auto, <ip> or <ip>:<port>
-    #[arg(long)]
-    external: Option<String>,
+    /// Addresses under which others reach --port, through a router or on this PC, separated by commas: auto, <ip> or
+    /// <ip>:<port>
+    #[arg(long, value_delimiter = ',')]
+    external: Vec<String>,
 }
 
 impl PortOptions {
-    fn external(&self) -> Result<Option<External>> {
-        let Some(text) = &self.external else {
-            return Ok(None);
-        };
+    fn external(&self) -> Result<Vec<External>> {
+        self.external.iter().map(|text| self.address(text)).collect()
+    }
+
+    fn address(&self, text: &str) -> Result<External> {
         let (ip, port) = match text.split_once(':') {
             Some((ip, port)) => (ip, port.parse().context("--external has a wrong port")?),
-            None => (text.as_str(), self.port),
+            None => (text, self.port),
         };
         ensure!(port != 0, "--external needs a port: add --port");
         let ip = match ip {
@@ -185,7 +187,7 @@ impl PortOptions {
                     .context("--external takes auto or an IPv4 address")?,
             ),
         };
-        Ok(Some(External { ip, port }))
+        Ok(External { ip, port })
     }
 }
 
@@ -197,7 +199,11 @@ fn options(device: Device, port: Option<PortOptions>, persistent: bool) -> Resul
         control: device.control,
         alan: device.alan.or(built_in(BUILT_FOR)?),
         address_key: device.address_key.or(built_in(ADDRESS_KEY)?),
-        external: port.as_ref().map(PortOptions::external).transpose()?.flatten(),
+        external: port
+            .as_ref()
+            .map(PortOptions::external)
+            .transpose()?
+            .unwrap_or_default(),
         port: port.map_or(0, |p| p.port),
         endpoint: Box::new(|| Endpoint::builder(presets::N0)),
         relays: true,
