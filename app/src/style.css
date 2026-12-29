@@ -1,54 +1,57 @@
-@import '@fontsource-variable/familjen-grotesk';
-
-/* The wall of an old stairwell: plaster above, oil paint below, and a round switch. */
+/* A small window in the manner of the LAN tools of old: address on top, rooms as a list below. */
 :root {
   color-scheme: light dark;
-  --plaster: #d9e1dd;
-  --plaster-edge: #c6d0cb;
-  --page: #f6f8f6;
+  font-size: 87.5%;
+  --page: #ffffff;
   --raised: #ffffff;
-  --ink: #17211c;
-  --soft: #51605a;
-  --line: #d3dbd6;
-  --field: #7d8c85;
-  --paint: #2b5f4d;
-  --paint-deep: #214a3c;
-  --on-paint: #f1f7f3;
-  --knob: #2b2320;
-  --lamp: #f0a323;
-  --lamp-text: #8a5200;
-  --wash: rgb(255 190 80 / 0.55);
-  --bad: #a42d1c;
-  --note: #fff7df;
+  --bar: #eef1f5;
+  --head-top: #f8fafc;
+  --head-low: #d3dce7;
+  --room-top: #f3f6fa;
+  --room-low: #e2e8f0;
+  --ink: #18212b;
+  --soft: #4f5d6c;
+  --line: #ccd5df;
+  --field: #76869a;
+  --accent: #1c64ab;
+  --on-accent: #ffffff;
+  --pick: #dcebfb;
+  --here: #23841f;
+  --detour: #935900;
+  --away: #6b7989;
+  --bad: #b3261e;
+  --note: #fff6d6;
   --note-ink: #3b2f14;
   --focus: #0a5bd3;
-  --shadow: rgb(20 40 30 / 0.22);
+  --shadow: rgb(20 35 60 / 0.25);
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --plaster: #25302b;
-    --plaster-edge: #1a231f;
-    --page: #141a17;
-    --raised: #1f2823;
-    --ink: #e7eeea;
-    --soft: #a2b1a9;
-    --line: #2f3b35;
-    --field: #73837b;
-    --paint: #2a5a4a;
-    --paint-deep: #17372c;
-    --knob: #96a49c;
-    --lamp: #ffb945;
-    --lamp-text: #ffc766;
-    --wash: rgb(255 176 64 / 0.3);
-    --bad: #ff917c;
+    --page: #171b20;
+    --raised: #232931;
+    --bar: #20262d;
+    --head-top: #333d49;
+    --head-low: #20272f;
+    --room-top: #2b333d;
+    --room-low: #242b33;
+    --ink: #e8edf3;
+    --soft: #a9b5c3;
+    --line: #37414d;
+    --field: #7b8a9b;
+    --accent: #7db8f2;
+    --on-accent: #0c1c2d;
+    --pick: #253a50;
+    --here: #6fd465;
+    --detour: #f3b64f;
+    --away: #8896a6;
+    --bad: #ff978b;
     --note: #3a321d;
     --note-ink: #f8ecc9;
     --focus: #9cc5ff;
-    --shadow: rgb(0 0 0 / 0.5);
+    --shadow: rgb(0 0 0 / 0.55);
   }
 }
 
@@ -67,8 +70,8 @@ body {
 body {
   background: var(--page);
   color: var(--ink);
-  font: 400 1rem/1.45 'Familjen Grotesk Variable', system-ui, sans-serif;
-  accent-color: var(--paint);
+  font: 400 1rem/1.4 'Segoe UI', system-ui, sans-serif;
+  accent-color: var(--accent);
   scrollbar-color: var(--field) transparent;
 }
 
@@ -88,7 +91,7 @@ ul {
 }
 
 h1 {
-  font-size: 1.6rem;
+  font-size: 1.35rem;
   line-height: 1.2;
   letter-spacing: -0.01em;
   text-wrap: balance;
@@ -142,10 +145,10 @@ button {
   align-items: center;
   justify-content: center;
   gap: 0.4rem;
-  min-height: 2.5rem;
-  padding: 0.35rem 1rem;
-  border: 1.5px solid var(--field);
-  border-radius: 0.6rem;
+  min-height: 2.15rem;
+  padding: 0.25rem 0.9rem;
+  border: 1px solid var(--field);
+  border-radius: 0.3rem;
   background: var(--raised);
   color: inherit;
   font: inherit;
@@ -169,8 +172,8 @@ button[aria-disabled='true'] {
 
 button.primary {
   border-color: transparent;
-  background: var(--paint);
-  color: var(--on-paint);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 button.danger {
@@ -189,12 +192,8 @@ button.quiet.danger {
 }
 
 button.round {
-  width: 2.5rem;
+  width: 2.15rem;
   padding: 0;
-}
-
-button.open {
-  border-color: var(--paint);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -205,7 +204,7 @@ button.open {
     background: color-mix(in srgb, var(--ink) 8%, transparent);
   }
   button.primary:hover:not(:disabled, [aria-disabled='true']) {
-    background: color-mix(in srgb, var(--paint) 88%, #fff);
+    background: color-mix(in srgb, var(--accent) 88%, #fff);
   }
   button.danger:not(.quiet):hover:not(:disabled) {
     background: color-mix(in srgb, var(--bad) 88%, var(--ink));
@@ -216,10 +215,10 @@ input:not([type='checkbox'], [type='radio']),
 select,
 textarea {
   width: 100%;
-  min-height: 2.5rem;
+  min-height: 2.15rem;
   padding: 0.45rem 0.7rem;
-  border: 1.5px solid var(--field);
-  border-radius: 0.6rem;
+  border: 1px solid var(--field);
+  border-radius: 0.3rem;
   background: var(--raised);
   color: inherit;
   font: inherit;
@@ -276,7 +275,7 @@ legend {
 
 .found {
   padding-left: 0.8rem;
-  border-left: 4px solid var(--paint);
+  border-left: 4px solid var(--accent);
 }
 
 form,
@@ -338,17 +337,16 @@ fieldset {
   gap: 0.6rem;
 }
 
-/* A small toggle: the big switch's little sibling */
 .toggle {
   appearance: none;
   position: relative;
   flex: none;
-  width: 3rem;
-  height: 1.75rem;
+  width: 2.5rem;
+  height: 1.4rem;
   margin: 0;
-  border: 1.5px solid var(--field);
+  border: 1px solid var(--field);
   border-radius: 1rem;
-  background: var(--plaster-edge);
+  background: var(--bar);
   cursor: pointer;
   transition: background-color 160ms ease;
 }
@@ -356,275 +354,210 @@ fieldset {
 .toggle::before {
   content: '';
   position: absolute;
-  inset: 0.15rem auto 0.15rem 0.17rem;
+  inset: 0.14rem auto 0.14rem 0.16rem;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: var(--knob);
-  box-shadow: 0 1px 2px var(--shadow);
-  transition:
-    transform 180ms var(--ease-out),
-    background-color 160ms ease;
+  background: var(--field);
+  transition: transform 180ms var(--ease-out);
 }
 
 .toggle:checked {
-  border-color: var(--paint);
-  background: var(--paint);
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 .toggle:checked::before {
-  background: var(--lamp);
-  transform: translateX(1.25rem);
+  background: var(--on-accent);
+  transform: translateX(1.08rem);
 }
 
 /* The window */
 
 #app {
   display: grid;
-  grid-template-columns: clamp(19rem, 38vw, 25rem) minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   height: 100%;
 }
 
-.wall {
-  position: relative;
-  display: grid;
-  grid-template-rows: 1fr auto;
-  min-height: 0;
-  overflow: hidden auto;
-  background: linear-gradient(var(--plaster), var(--plaster-edge));
+#app:has(> .greeting) {
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
-.light {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at 50% 36%, var(--wash), transparent 68%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 260ms ease;
-}
-
-[data-look='on'] .light {
-  opacity: 1;
-  transition: opacity 500ms var(--ease-out);
-}
-
-.middle {
-  position: relative;
+.menuBar {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1.6rem;
-  padding: 2rem 1.5rem;
+  background: var(--bar);
 }
 
-.status {
+.menuBar button {
+  min-height: 1.9rem;
+  padding: 0.1rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 400;
+}
+
+.menuBar button:active {
+  transform: none;
+}
+
+.menuBar button:hover {
+  background: var(--pick) !important;
+}
+
+.head {
   display: grid;
-  gap: 0.4rem;
-  justify-items: center;
-  min-height: 6.2rem;
-  align-content: start;
-  text-align: center;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.4rem 0.9rem;
+  max-height: 60vh;
+  padding: 0.8rem 0.9rem;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+  background: linear-gradient(var(--head-top), var(--head-low));
+}
+
+.greeting {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 1.4rem;
 }
 
 .title {
-  font-size: 1.7rem;
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: -0.015em;
+  font-size: 1.6rem;
+  font-weight: 600;
+  line-height: 1.2;
 }
 
-.wall .hint {
-  max-width: 30ch;
+.head .hint {
   color: inherit;
 }
 
-.dado {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem;
-  min-height: 4.25rem;
-  padding: 0.75rem 1rem;
-  border-top: 5px solid var(--paint-deep);
-  background: var(--paint);
-  color: var(--on-paint);
-  --focus: #fff;
+.self {
+  min-width: 0;
+}
+
+.address {
+  display: block;
+  min-height: 0;
+  margin-left: -0.25rem;
+  padding: 0 0.25rem;
+  border: 0;
+  background: none;
+  font-size: 1.55rem;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-look='off'] .address,
+[data-look='problem'] .address {
+  color: var(--soft);
 }
 
 .me {
-  flex: 1 1 3rem;
-  min-width: 0;
-  padding-left: 0.25rem;
   overflow: hidden;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dado button {
-  border-color: transparent;
-  background: none;
-  padding-inline: 0.7rem;
+.status {
+  min-height: 2.8em;
+  font-size: 0.93rem;
 }
 
-.dado button[aria-pressed='true'] {
-  background: var(--paint-deep);
+.status strong {
+  font-weight: 600;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .dado button:hover:not(:disabled) {
-    background: var(--paint-deep);
-  }
+[data-look='on'] .status strong {
+  color: color-mix(in srgb, var(--here) 80%, var(--ink));
 }
 
-/* The switch: a ceramic plate, and a Bakelite cap that stays down while it is on */
+/* The power button: gray glass, and blue light from inside while it is on */
 
 .power {
   position: relative;
   flex: none;
-  width: 13.5rem;
-  height: 13.5rem;
+  align-self: start;
+  width: 4.9rem;
+  height: 4.9rem;
   padding: 0;
-  border: 0;
+  border: 1px solid #5c6978;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 25%, #ffffff, #e9ebe6 60%, #cfd4ce);
+  background: radial-gradient(circle at 50% 18%, #b9c4d0, #7f8d9d 48%, #5c6978);
   box-shadow:
-    0 1px 1px #fff inset,
-    0 0.9rem 1.6rem -0.5rem var(--shadow),
-    0 2px 4px var(--shadow);
+    0 0 0 0.24rem #f7f9fb,
+    0 0 0 calc(0.24rem + 1px) #8b99a9,
+    0 0.35rem 0.6rem var(--shadow);
+  color: #ffffff;
+  font-size: 2.3rem;
+  overflow: hidden;
 }
 
 .power[aria-disabled='true'] {
   opacity: 1;
 }
 
-.power:active:not([aria-disabled='true']) {
-  transform: none;
-}
-
 .power:focus-visible {
-  outline-width: 4px;
   outline-offset: 5px;
 }
 
-@media (prefers-color-scheme: dark) {
-  .power {
-    background: radial-gradient(circle at 35% 25%, #d9dcd6, #bfc5be 60%, #a2aaa2);
-    box-shadow:
-      0 1px 1px #eef0ec inset,
-      0 0.9rem 1.6rem -0.5rem var(--shadow);
-  }
+.power .icon {
+  position: relative;
+  stroke-width: 2.4;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.45));
 }
 
-/* The gap around the cap, where the lamp shines through */
-.ring,
-.ring::after {
+.lit {
   position: absolute;
-  inset: 1.35rem;
-  border-radius: 50%;
+  inset: 0;
+  background: radial-gradient(circle at 50% 85%, #6fd0ff, #1f86dd 45%, #0d539f);
+  opacity: 0;
+  transition: opacity 200ms ease;
 }
 
-.ring {
-  background: #4b4540;
-  box-shadow: 0 2px 5px rgb(0 0 0 / 0.5) inset;
-}
-
-.ring::after {
+/* The gloss on the upper half */
+.power::after {
   content: '';
-  inset: 0;
-  background: #ffb93f;
-  box-shadow: 0 0 1.6rem 0.2rem rgb(255 176 50 / 0.75);
-  opacity: 0;
-  transition: opacity 200ms ease;
-}
-
-.cap {
   position: absolute;
-  inset: 2.05rem;
-  display: grid;
-  place-items: center;
+  inset: 4% 12% 52%;
   border-radius: 50%;
-  background: linear-gradient(160deg, #4d413b, #251d1a 70%);
-  color: #cfc4bc;
-  font-size: 3.6rem;
-  box-shadow:
-    0 2px 2px rgb(255 255 255 / 0.25) inset,
-    0 0.45rem 0.7rem rgb(0 0 0 / 0.45);
-  transition: transform 120ms var(--ease-out);
+  background: linear-gradient(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.05));
 }
 
-/* Pressed in: the light falls the other way round */
-.sheen {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: linear-gradient(160deg, #1d1614, #3b302b);
-  box-shadow: 0 0.35rem 0.8rem rgb(0 0 0 / 0.7) inset;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.cap .icon {
-  position: relative;
-  grid-area: 1 / 1;
-}
-
-.glow {
-  position: relative;
-  grid-area: 1 / 1;
-  display: grid;
-  color: #ffc75e;
-  opacity: 0;
-  transition: opacity 200ms ease;
-}
-
-[data-look='on'] .cap,
-[data-look='starting'] .cap {
-  transform: scale(0.965);
-}
-
-.power:active:not([aria-disabled='true']) .cap {
-  transform: scale(0.94);
-}
-
-[data-look='on'] :is(.sheen, .glow),
-[data-look='starting'] .sheen,
-[data-look='on'] .ring::after {
+[data-look='on'] .lit {
   opacity: 1;
 }
 
-[data-look='starting'] .ring::after {
-  animation: warm-up 900ms ease-in-out infinite alternate;
+[data-look='starting'] .lit {
+  animation: warm-up 800ms ease-in-out infinite alternate;
 }
 
 @keyframes warm-up {
   from {
-    opacity: 0.12;
+    opacity: 0.1;
   }
   to {
-    opacity: 0.7;
+    opacity: 0.85;
   }
 }
 
-[data-look='problem'] .ring::after {
-  background: #e2523b;
-  box-shadow: none;
+[data-look='problem'] .lit {
+  background: radial-gradient(circle at 50% 85%, #ff9c8a, #c9402c 45%, #8c2216);
   opacity: 1;
 }
 
 .note {
   display: grid;
-  gap: 0.5rem;
-  width: 100%;
-  max-width: 21rem;
-  margin-top: 0.4rem;
-  padding: 0.8rem 1rem;
-  border-radius: 0.25rem;
+  grid-column: 1 / -1;
+  gap: 0.4rem;
+  justify-items: start;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--note-ink) 30%, transparent);
+  border-radius: 0.3rem;
   background: var(--note);
   color: var(--note-ink);
-  box-shadow: 0 0.3rem 0.8rem -0.2rem var(--shadow);
-  text-align: left;
 }
 
 .note .small {
@@ -634,100 +567,323 @@ fieldset {
 summary {
   width: fit-content;
   padding: 0.2rem 0;
-  border-radius: 0.25rem;
   cursor: pointer;
 }
 
-/* The page beside the wall */
+/* The menus */
+
+#menu {
+  inset: auto;
+  min-width: 11rem;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100dvh - 8px);
+  margin: 0;
+  padding: 0.25rem;
+  overflow: auto;
+  border: 1px solid var(--field);
+  border-radius: 0.35rem;
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 0.4rem 1.2rem var(--shadow);
+}
+
+#menu button {
+  display: flex;
+  justify-content: start;
+  width: 100%;
+  min-height: 1.95rem;
+  padding: 0.15rem 0.9rem 0.15rem 0.3rem;
+  border: 0;
+  border-radius: 0.2rem;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+}
+
+#menu button:active {
+  transform: none;
+}
+
+#menu button:focus,
+#menu button:hover {
+  outline: none;
+  background: var(--pick) !important;
+}
+
+#menu .strong {
+  font-weight: 700;
+}
+
+#menu .danger {
+  color: var(--bad);
+}
+
+#menu hr {
+  margin: 0.25rem 0.3rem;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.tick {
+  display: grid;
+  flex: none;
+  width: 1.25rem;
+}
+
+/* The page below */
 
 #page {
   position: relative;
   min-width: 0;
   overflow: auto;
-  scrollbar-gutter: stable;
 }
 
 .sheet {
-  max-width: 50rem;
-  margin-inline: auto;
-  padding: 1.75rem clamp(1rem, 3vw, 2.25rem) 2.5rem;
+  max-width: 46rem;
+  padding: 0.9rem 1rem 2rem;
 }
 
 .empty {
   display: grid;
-  gap: 1rem;
-  padding-block: 3rem;
+  gap: 0.7rem;
+  padding: 1.6rem 1.2rem;
 }
 
-.plate {
-  display: inline-block;
-  max-width: 100%;
-  padding: 0.3rem 0.8rem 0.35rem;
-  border: 2px solid var(--on-paint);
-  border-radius: 0.45rem;
-  background: var(--paint);
-  box-shadow: 0 0 0 2px var(--paint);
-  color: var(--on-paint);
-  font-size: 1.15rem;
-  font-weight: 700;
-  line-height: 1.25;
+.empty h1 {
+  font-size: 1.35rem;
+}
+
+button.tall {
+  justify-content: start;
+  min-height: 3.4rem;
+  font-size: 1.1rem;
+}
+
+button.link {
+  gap: 0.3rem;
+  min-height: 1.75rem;
+  padding: 0 0.25rem;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-weight: 400;
+  text-align: left;
   overflow-wrap: anywhere;
 }
 
-.plate.big {
-  padding: 0.5rem 1.6rem 0.6rem;
-  font-size: 3rem;
+button.link:hover:not(:disabled) {
+  background: none !important;
+  text-decoration: underline;
 }
 
-.room {
-  display: grid;
-  gap: 1rem;
-  padding-block: 1.5rem;
-  border-bottom: 1px solid var(--line);
-}
-
-.room:first-of-type {
-  padding-top: 0.2rem;
+.link .icon {
+  width: 1em;
+  height: 1em;
 }
 
 .room > header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(var(--room-top), var(--room-low));
 }
 
-.room > header .plate {
+.room h2 {
+  flex: 1;
   min-width: 0;
-  margin: 2px;
+  font-size: 1rem;
 }
 
-.room[data-open='false'] .plate {
-  background: var(--soft);
-  box-shadow: 0 0 0 2px var(--soft);
-  color: var(--page);
-  border-color: var(--page);
+.fold {
+  justify-content: start;
+  gap: 0.45rem;
+  width: 100%;
+  min-height: 2.15rem;
+  padding: 0 0.4rem 0 0.35rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 700;
 }
 
-/* A room that is switched on while Alan is off: ready, but no light */
-.room[data-open='false'] .toggle:checked {
-  border-color: var(--soft);
-  background: var(--soft);
+.fold:active {
+  transform: none !important;
 }
 
-.room[data-open='false'] .toggle:checked::before {
-  background: var(--page);
+.fold:hover,
+.more:hover {
+  background: var(--pick) !important;
+}
+
+.fold:focus-visible,
+.more:focus-visible {
+  outline-offset: -3px;
+}
+
+.fold .icon {
+  width: 1em;
+  height: 1em;
+  color: var(--soft);
+  transition: transform 140ms var(--ease-out);
+}
+
+.fold[aria-expanded='true'] .icon {
+  transform: rotate(90deg);
+}
+
+.lamp {
+  flex: none;
+  width: 0.65rem;
+  height: 0.65rem;
+  border: 1.5px solid var(--away);
+  border-radius: 50%;
+}
+
+.room[data-open='true'] .lamp {
+  border-color: var(--here);
+  background: var(--here);
 }
 
 .count {
-  flex: 1 0 auto;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.more {
+  width: 2rem;
+  min-height: 2.15rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
   color: var(--soft);
 }
 
-.room > .actions {
-  margin-top: 0.1rem;
+.body {
+  padding: 0.35rem 0 0.7rem;
 }
 
-.games li,
+.body[hidden] {
+  display: none;
+}
+
+.body > p {
+  padding: 0.35rem 0.9rem 0.35rem 1.7rem;
+}
+
+.body > button {
+  margin: 0.2rem 0 0 1.45rem;
+}
+
+.group h3 {
+  margin: 0;
+  padding: 0.3rem 0.9rem 0.05rem 1.7rem;
+  color: var(--soft);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.95rem;
+  padding-left: 1.7rem;
+}
+
+.row .more {
+  min-height: 1.95rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row:hover {
+    background: var(--pick);
+  }
+
+  .row:not(:hover) .more:not(:focus-visible) {
+    opacity: 0;
+  }
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member:not(.here) .name {
+  color: var(--soft);
+}
+
+.ip {
+  min-width: 6.9rem;
+  color: var(--soft);
+  font-size: 0.93rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.path {
+  color: var(--soft);
+  font-size: 0.93rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.path.relayed {
+  color: var(--detour);
+}
+
+/* A person or a machine: filled and colored while it is there */
+.kind {
+  display: grid;
+  flex: none;
+  color: var(--away);
+}
+
+.kind .icon {
+  stroke-width: 1.8;
+}
+
+.kind.here {
+  color: var(--here);
+}
+
+.kind.relayed {
+  color: var(--detour);
+}
+
+.kind:not(.away) .icon {
+  fill: currentColor;
+}
+
+.thing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.5rem;
+  padding: 0 0.9rem 0 3.2rem;
+}
+
+.thing strong {
+  font-weight: 600;
+}
+
+.thing .link:first-child {
+  margin-left: -0.25rem;
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
 .rows li {
   display: flex;
   flex-wrap: wrap;
@@ -736,7 +892,6 @@ summary {
   padding-block: 0.55rem;
 }
 
-.games li + li,
 .rows li + li {
   border-top: 1px solid var(--line);
 }
@@ -746,65 +901,6 @@ summary {
   flex: 1 1 8rem;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.people {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
-  gap: 0.15rem 2rem;
-}
-
-.people li {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-width: 0;
-  min-height: 2rem;
-}
-
-.name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lamp {
-  flex: none;
-  width: 0.7rem;
-  height: 0.7rem;
-  border: 2px solid var(--lamp-text);
-  border-radius: 50%;
-  background: var(--lamp);
-}
-
-.lamp.out {
-  border-color: var(--field);
-  background: none;
-}
-
-.path {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: var(--soft);
-  font-size: 0.9rem;
-}
-
-.path.relayed {
-  color: var(--lamp-text);
-}
-
-.ms {
-  min-width: 3.6rem;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.fold {
-  justify-self: start;
-  margin-left: -1rem;
 }
 
 .rows.stacked li {
@@ -820,15 +916,6 @@ summary {
 
 .tools:empty {
   display: none;
-}
-
-.away summary {
-  color: var(--soft);
-}
-
-.more {
-  padding-top: 1.25rem;
-  margin-left: -1rem;
 }
 
 .pageHead {
@@ -922,18 +1009,12 @@ td:last-child {
 }
 
 .welcome {
-  display: grid;
-  align-content: center;
-  min-height: 100%;
+  padding-top: 1.4rem;
 }
 
 .welcome > div {
   display: grid;
-  gap: 1.5rem;
-}
-
-.greeting .middle {
-  text-align: center;
+  gap: 1.2rem;
 }
 
 /* Dialogs */
@@ -941,9 +1022,9 @@ td:last-child {
 dialog {
   width: min(31rem, calc(100vw - 1.5rem));
   max-height: calc(100dvh - 1.5rem);
-  padding: 1.6rem;
+  padding: 1.2rem;
   border: 0;
-  border-radius: 1rem;
+  border-radius: 0.5rem;
   background: var(--page);
   color: var(--ink);
   box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 0.4);
@@ -982,8 +1063,8 @@ dialog > div {
 .code {
   display: block;
   padding: 0.9rem 1rem;
-  border: 1.5px dashed var(--field);
-  border-radius: 0.6rem;
+  border: 1px dashed var(--field);
+  border-radius: 0.3rem;
   background: var(--raised);
   font-size: 1.1rem;
   line-height: 1.6;
@@ -1002,7 +1083,7 @@ dialog > div {
   margin: 0;
   padding: 0.7rem 1.1rem;
   border: 0;
-  border-radius: 0.6rem;
+  border-radius: 0.3rem;
   background: var(--ink);
   color: var(--page);
   font-weight: 600;
@@ -1023,135 +1104,28 @@ dialog > div {
   background: var(--bad);
 }
 
-/* A narrow window: the wall lies on top */
+/* Little height, for example on a strongly enlarged screen: everything scrolls */
 
-@media (max-width: 30rem), (max-width: 46rem) and (min-height: 34.01rem) {
+@media (max-height: 26rem) {
   #app {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
-    height: auto;
-    min-height: 100%;
-    align-content: start;
+    display: block;
+    overflow: auto;
   }
 
   #page {
     overflow: visible;
   }
 
-  .wall {
-    overflow: hidden;
-  }
-
-  .middle {
-    gap: 1rem;
-    padding-block: 1.25rem;
-  }
-
-  .status {
-    min-height: 4.6rem;
-  }
-
-  .dado {
-    min-height: 0;
-    padding-block: 0.4rem;
-  }
-
-  .room > header {
-    flex-wrap: wrap;
+  .head {
+    max-height: none;
   }
 }
 
-/* Little height, for example on a strongly enlarged screen: a smaller switch, and people still in view */
+/* No room for both: the name matters more */
 
-@media (max-width: 46rem), (max-height: 34rem) {
-  .power {
-    width: 10rem;
-    height: 10rem;
-  }
-
-  .ring {
-    inset: 1rem;
-  }
-
-  .cap {
-    inset: 1.55rem;
-    font-size: 2.7rem;
-  }
-}
-
-@media (max-height: 34rem) {
-  .middle {
-    gap: 0.8rem;
-    padding: 1rem;
-  }
-
-  .title {
-    font-size: 1.4rem;
-  }
-
-  .status {
-    min-height: 0;
-  }
-
-  .dado {
-    min-height: 0;
-    padding: 0.4rem 0.75rem;
-  }
-}
-
-@media (min-width: 30.01rem) and (max-width: 46rem) and (max-height: 34rem) {
-  #app {
-    grid-template-columns: 15rem minmax(0, 1fr);
-  }
-
-  .power {
-    width: 8rem;
-    height: 8rem;
-  }
-
-  .cap {
-    inset: 1.5rem;
-    font-size: 2rem;
-  }
-
-  .me {
-    flex-basis: 100%;
-  }
-
-  .dado button {
-    padding-inline: 0.25rem;
-  }
-
-  .sheet {
-    padding: 1rem;
-  }
-}
-
-@media (max-width: 30rem) and (max-height: 42rem) {
-  .wall:not(.greeting) .middle {
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-content: start;
-  }
-
-  .wall:not(.greeting) .status {
-    flex: 1 1 9rem;
-    justify-items: start;
-    text-align: left;
-  }
-
-  .wall .status:has(.note) {
-    flex-basis: 100%;
-  }
-
-  .power {
-    width: 7.5rem;
-    height: 7.5rem;
-  }
-
-  .cap {
-    inset: 1.45rem;
-    font-size: 1.9rem;
+@media (max-width: 21rem) {
+  .ip {
+    display: none;
   }
 }
 
@@ -1162,7 +1136,7 @@ dialog > div {
     transition-property: opacity, background-color !important;
   }
 
-  [data-look='starting'] .ring::after {
+  [data-look='starting'] .lit {
     animation: none;
     opacity: 0.45;
   }
@@ -1177,12 +1151,11 @@ dialog > div {
 @media (forced-colors: active) {
   .toggle,
   .lamp,
-  .ring::after {
+  .lit {
     forced-color-adjust: none;
   }
 
   .power,
-  .plate,
   .note,
   #toast {
     border: 2px solid CanvasText;
@@ -1190,5 +1163,5 @@ dialog > div {
 }
 
 .help.lead {
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.2rem;
 }

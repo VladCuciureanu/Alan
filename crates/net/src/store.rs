@@ -91,6 +91,9 @@ pub struct Settings {
     pub find_lan_games: bool,
     #[serde(default)]
     pub relay_host: Option<RelayHost>,
+    /// Joins rooms as a machine, not as somebody's PC.
+    #[serde(default)]
+    pub machine: bool,
     /// Whether `rooms.json` must exist.
     #[serde(default)]
     pub registered: bool,
@@ -153,6 +156,7 @@ impl Store {
             lan_room: LanRoom::Automatic,
             find_lan_games: false,
             relay_host: None,
+            machine: false,
             registered: rooms.is_some(),
         });
         Ok(Loaded {

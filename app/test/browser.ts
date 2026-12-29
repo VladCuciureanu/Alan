@@ -41,7 +41,7 @@ export async function open() {
     stopService,
     async page(look: Look = {}): Promise<Page> {
       const context = await browser.newContext({
-        viewport: { width: look.width ?? 980, height: look.height ?? 700 },
+        viewport: { width: look.width ?? 380, height: look.height ?? 680 },
         deviceScaleFactor: look.scale ?? 1,
         colorScheme: look.dark ? 'dark' : 'light',
         reducedMotion: look.reduced ? 'reduce' : 'no-preference',
@@ -78,7 +78,14 @@ export async function checkAccess(page: Page, name: string) {
     const { violations } = await (window as unknown as { axe: typeof axe }).axe.run()
     return violations.flatMap((one) => one.nodes.map((node) => `${one.id}: ${node.target} ${node.any[0]?.message ?? ''}`))
   })
-  problems.push(...found.map((text) => `${name}: ${text}`))
+  // An open menu lies on top of everything and belongs to no part of the page
+  problems.push(...found.filter((text) => !text.startsWith('region: #menu')).map((text) => `${name}: ${text}`))
+}
+
+/** Opens a menu by the name of its button, and chooses something in it. */
+export async function choose(page: Page, menu: string, item: string) {
+  await page.getByRole('button', { name: menu, exact: true }).first().click()
+  await page.locator('#menu').getByText(item, { exact: true }).click()
 }
 
 /** A complete invite; the stand-in refuses codes that end in 1, 2 and 3. */

@@ -101,6 +101,13 @@ pub struct Member {
     /// The only members that this one talks to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<Id>>,
+    /// A server or the like, not somebody's PC. Only for display.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub machine: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +138,9 @@ pub struct Join {
     pub ip_sig: String,
     /// By the device, over `joining_text`, so that nobody can enter another device.
     pub device_sig: String,
+    /// As in `Member`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub machine: bool,
 }
 
 impl Payload for Registry {
@@ -258,6 +268,7 @@ impl Join {
             ip: address.ip,
             ip_sig: address.ip_sig.clone(),
             device_sig: HEXLOWER.encode(&signature),
+            machine: false,
         }
     }
 }

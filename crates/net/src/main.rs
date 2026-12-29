@@ -391,7 +391,8 @@ async fn gateway(
     forwards: Vec<Forward>,
     label: String,
 ) -> Result<()> {
-    daemon.keeper()?;
+    let keeper = daemon.keeper()?;
+    keeper.book.change_settings(|s| s.machine = true)?;
     daemon.start();
     if let Some(name) = name {
         daemon.handle(Request::SetName { name }, OURSELVES).await?;

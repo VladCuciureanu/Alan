@@ -9,6 +9,7 @@ import { cpSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Page } from 'playwright-core'
+import { choose } from './browser.ts'
 import { data, freePort, look, run, stop, target, tidy, wait } from './program.ts'
 
 const alan = `${target}/debug/alan.exe`
@@ -125,7 +126,7 @@ try {
     await picture(page, 'one-adapter-failed')
     ok('says that the adapter failed, and is off again')
 
-    await button(page, 'Settings of pod-vechi').click()
+    await choose(page, 'Menu of pod-vechi', 'Room settings…')
     await page.selectOption('#rule-invite', 'members')
     await wait(2500)
     assert.equal(await page.inputValue('#rule-invite'), 'members')
@@ -160,7 +161,7 @@ try {
     await picture(page, 'two-needs-an-invite')
     ok('without a room, the switch says what is missing')
 
-    await button(page, 'Paste an invite').click()
+    await button(page, 'Join a room').click()
     await page.fill('#invite', lost)
     await button(page, 'Join').click()
     await see(page, 'This invite no longer works')
@@ -177,15 +178,18 @@ try {
     // Rights need an entry in the member list, which only somebody who runs the room can write. While the power is off,
     // no news arrives; joining again fetches it.
     const room: string = ask('two', { do: 'hello', protocol: 1 }).state.rooms[0].id
-    assert.equal(await button(page, 'Invite a friend').count(), 0)
+    await button(page, 'Menu of podul-nou').click()
+    await page.locator('#menu').getByText('Room settings…').waitFor()
+    assert.equal(await page.locator('#menu').getByText('Invite a friend…').count(), 0)
+    await page.keyboard.press('Escape')
     assert.equal(ask('one', { do: 'set_name_entry', room, name: 'map', device: null }).ok, true)
-    await button(page, 'Paste an invite').click()
+    await choose(page, 'Room', 'Join a room…')
     await page.fill('#invite', link)
     await see(page, 'You’re already in this room: podul-nou')
     await button(page, 'Join').click()
-    await button(page, 'Invite a friend').waitFor()
 
-    await button(page, 'Settings of podul-nou').click()
+    await choose(page, 'Menu of podul-nou', 'Room settings…')
+    await button(page, 'Invite a friend').waitFor()
     await button(page, 'Leave the room').waitFor()
     await page.locator('.rows li', { hasText: 'Vlad' }).getByText('· owns the room').waitFor()
     await button(page, 'Invite a friend').click()
@@ -205,16 +209,20 @@ try {
   })
 
   await withWindow('one', async (page) => {
-    await button(page, 'Settings of podul-nou').click()
+    await choose(page, 'Menu of podul-nou', 'Room settings…')
     await makeLink(page, '')
     await button(page, 'Remove Maria').waitFor()
     await picture(page, 'one-members')
-    await page.locator('.rows li', { hasText: 'Maria' }).getByRole('switch').click()
+    await page.getByRole('switch', { name: 'Maria helps run the room' }).click()
     await page.locator('.rows li', { hasText: 'Maria' }).getByText(/· helps run it/).waitFor()
+    await page.getByRole('switch', { name: 'Maria is a machine' }).click()
+    await page.locator('.part', { has: page.getByRole('heading', { name: 'Machines' }) }).getByText('Maria', { exact: true }).waitFor()
+    await page.getByRole('switch', { name: 'Maria is a machine' }).click()
+    await page.getByRole('heading', { name: 'Machines' }).waitFor({ state: 'detached' })
     await page.keyboard.press('Escape')
-    ok('sees who joined, and lets her help')
+    ok('sees who joined, lets her help, and marks a machine')
 
-    await button(page, 'Administration').click()
+    await choose(page, 'System', 'Administration…')
     await page.waitForSelector('table')
     await see(page, 'podul-nou')
     await picture(page, 'one-admin')
@@ -225,7 +233,7 @@ try {
     await button(page, 'Ban Maria').waitFor()
     ok('the admin overview, creators and bans')
 
-    await button(page, 'Settings').click()
+    await choose(page, 'System', 'Settings…')
     await page.getByRole('switch', { name: 'Find LAN games' }).click()
     await wait(2500)
     assert.equal(ask('one', { do: 'hello', protocol: 1 }).state.find_lan_games, await page.getByRole('switch', { name: 'Find LAN games' }).isChecked())

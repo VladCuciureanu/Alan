@@ -91,6 +91,11 @@ pub enum Request {
         device: Id,
         only: Option<Vec<Id>>,
     },
+    SetMachine {
+        room: Id,
+        device: Id,
+        machine: bool,
+    },
     SetNameEntry {
         room: Id,
         name: String,
@@ -275,6 +280,17 @@ impl Daemon {
                 };
                 keeper.change(&room, set).await?;
             }
+            Request::SetMachine {
+                room,
+                device,
+                machine,
+            } => {
+                keeper.known(&room)?;
+                let set = |r: &Rooms, s: &Secret, now| {
+                    r.set_machine(&room, s, &device, machine, now).map(|d| vec![d])
+                };
+                keeper.change(&room, set).await?;
+            }
             Request::SetNameEntry { room, name, device } => {
                 keeper.known(&room)?;
                 let set = |r: &Rooms, s: &Secret, now| {
@@ -331,7 +347,8 @@ impl Daemon {
         let address = book
             .address()
             .ok_or(Failure::new("control_down", "no address yet"))?;
-        let join = code.join(book.device(), &book.settings().name, &address)?;
+        let settings = book.settings();
+        let join = code.join(book.device(), &settings.name, &address, settings.machine)?;
         let view = keeper.note(keeper.control.join(&join).await)?;
         let room = code.room;
         book.update(|rooms| {

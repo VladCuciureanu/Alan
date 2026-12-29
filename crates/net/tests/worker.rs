@@ -127,6 +127,17 @@ async fn the_life_of_a_room() {
         !two.sees(&three) && one.sees(&three)
     })
     .await;
+    let machine = json!({"do": "set_machine", "room": home, "device": three.id, "machine": true});
+    assert_eq!(code(two.ask(machine.clone()).await), "not_allowed");
+    one.ask(machine).await.unwrap();
+    until(5, "three is a machine", || {
+        let state = two.state();
+        let members = state["rooms"][0]["members"].as_array().unwrap();
+        members
+            .iter()
+            .any(|m| m["id"] == json!(three.id) && m["machine"] == true)
+    })
+    .await;
     one.ask(json!({"do": "remove_member", "room": home, "device": two.id}))
         .await
         .unwrap();
@@ -244,7 +255,7 @@ async fn a_join_past_the_service_stops_no_change() {
     let place = address(&other.id(), Ipv4Addr::new(10, 213, 9, 9));
     let join = InviteCode::parse(&bad)
         .unwrap()
-        .join(&other, "x", &place)
+        .join(&other, "x", &place, false)
         .unwrap();
     let (_endpoint, connection) = dial(&world, &other, &one).await;
     let mut stream = connection.open_uni().await.unwrap();

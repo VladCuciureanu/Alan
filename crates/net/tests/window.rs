@@ -63,6 +63,11 @@ fn every_request_of_the_window_is_understood() {
             device: id(),
             only: None,
         },
+        Asked::SetMachine {
+            room: id(),
+            device: id(),
+            machine: true,
+        },
         Asked::SetNameEntry {
             room: id(),
             name: "game".into(),
@@ -145,7 +150,7 @@ async fn the_state_has_every_field() {
         json!({"invite": "admins", "remove": "admins", "names_by": "admins"})
     );
     let member = [
-        "admin", "id", "ip", "name", "online", "only", "owner", "path", "rtt_ms",
+        "admin", "id", "ip", "machine", "name", "online", "only", "owner", "path", "rtt_ms",
     ];
     assert_eq!(keys(&room["members"][0]), member);
     assert_eq!(room["members"][0]["owner"], true);

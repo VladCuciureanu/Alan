@@ -41,12 +41,16 @@ pub struct RulesChange {
 }
 
 impl InviteCode {
-    /// The document with which the owner of this code joins.
-    pub fn join(&self, device: &Secret, display_name: &str, address: &Address) -> Result<Envelope> {
-        sign(
-            Join::new(self.room, self.key.id(), device, display_name, address),
-            &self.key,
-        )
+    /// The document with which the owner of this code joins, as somebody's PC or as a machine.
+    pub fn join(
+        &self,
+        device: &Secret,
+        display_name: &str,
+        address: &Address,
+        machine: bool,
+    ) -> Result<Envelope> {
+        let join = Join::new(self.room, self.key.id(), device, display_name, address);
+        sign(Join { machine, ..join }, &self.key)
     }
 }
 
@@ -60,6 +64,7 @@ impl Rooms {
             ip: self.ip(),
             ip_sig: self.address().ip_sig.clone(),
             only: None,
+            machine: false,
         };
         let new = NewRoom {
             id,
@@ -263,6 +268,22 @@ impl Rooms {
         })
     }
 
+    /// Says whether a member is a machine or somebody's PC.
+    pub fn set_machine(
+        &self,
+        room: &Id,
+        signer: &Secret,
+        device: &Id,
+        machine: bool,
+        now: u64,
+    ) -> Result<Envelope> {
+        self.next_members(room, signer, now, |list| {
+            let member = list.members.iter_mut().find(|m| m.id == *device);
+            member.ok_or(Refused::NotAMember)?.machine = machine;
+            Ok(())
+        })
+    }
+
     /// Points `<name>.<room>.alan` to a member, or removes the name.
     pub fn set_name_entry(
         &self,
@@ -367,6 +388,7 @@ impl Rooms {
                 ip: join.ip,
                 ip_sig: join.ip_sig,
                 only: None,
+                machine: join.machine,
             });
         }
         // Also the invites of those who joined twice.

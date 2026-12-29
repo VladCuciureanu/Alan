@@ -1,5 +1,5 @@
 /**
- * node test/live.ts: the real program (a debug build with `--features custom-protocol`) with the stand-in service, on
+ * node test/live.ts: the real program (built as in program.ts) with the stand-in service, on
  * Windows. Opens windows for a few seconds.
  */
 import assert from 'node:assert/strict'
@@ -9,11 +9,12 @@ import { ended, look, run, stop, target, tidy, wait } from './program.ts'
 
 const program = `${target}/debug/alan-app.exe`
 
-// Without a service: nothing named Alan is installed
+// Without a service
 {
-  const app = run(program)
+  const app = run(program, `\\\\.\\pipe\\alan-nobody-${process.pid}`)
   const { browser, page } = await look(app)
-  await page.getByText('A part of Alan is missing on this PC.').waitFor()
+  // The second where Alan itself is installed
+  await page.getByText(/A part of Alan is missing on this PC|Alan’s background part didn’t start/).waitFor({ timeout: 20_000 })
   await browser.close()
   await stop(app)
   console.log('ok      says that the service is missing')

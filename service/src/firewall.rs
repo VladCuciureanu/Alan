@@ -305,6 +305,8 @@ mod tests {
     #[test]
     fn windows_accepts_the_rules() {
         with_com(|| {
+            // An installed Alan has rules of its own.
+            let before = ours(&policy()?)?;
             let some_adapter = std::process::Command::new("netsh")
                 .args(["interface", "ipv4", "show", "interfaces"])
                 .output()?;
@@ -352,8 +354,7 @@ mod tests {
             // An adapter that is not there is an error, and not a rule for all adapters.
             let nowhere = only("alan-no-such-adapter")?;
             assert!(build(&rules(&BTreeSet::new(), None)[0], &nowhere).is_err());
-            let found = ours(&policy()?)?;
-            assert!(found.is_empty(), "{found:?}");
+            assert_eq!(ours(&policy()?)?, before);
             Ok(())
         })
         .unwrap();

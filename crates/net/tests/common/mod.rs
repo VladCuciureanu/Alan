@@ -289,7 +289,12 @@ impl Owner {
             .invite(&self.room, &self.key, new_secret(), "", 3600, unix_now());
         let (invite, code) = invited.unwrap();
         let join = code
-            .join(device.book().device(), name, &device.book().address().unwrap())
+            .join(
+                device.book().device(),
+                name,
+                &device.book().address().unwrap(),
+                false,
+            )
             .unwrap();
         self.take(&invite);
         self.take(&join);

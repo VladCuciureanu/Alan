@@ -89,7 +89,7 @@ fn room(
         let online = peer.is_some() || (m.id == me && on && room.is_on());
         json!({
             "id": m.id, "name": m.name, "ip": m.ip, "admin": m.admin,
-            "owner": room.created_by() == Some(m.id), "only": m.only, "online": online,
+            "owner": room.created_by() == Some(m.id), "only": m.only, "machine": m.machine, "online": online,
             "path": peer.map_or("none", |p| p.path), "rtt_ms": peer.and_then(|p| p.rtt_ms),
         })
     });
