@@ -63,8 +63,7 @@ This puts one website into a room, without a project around it. A room with nobo
 2. **Room and invite.** Create a room in the app and copy an invite link.
 3. **Certificate.** Make one for `books.alan`, see "Certificates".
 4. **Settings.** Copy the folder `private` to a new one beside it, and in that `.env.example` to `.env`. Each copy has its own `LABEL`, `ALAN_PORT` and `GAME_NETWORK`.
-   `ALAN_CONTROL` is the address of the room's front desk, such as `https://desk.example.com`, and the invite goes to `ALAN_JOIN`. `ALAN_KEY` and
-   `ALAN_ADDRESS_KEY` come from an older version: nothing reads them any more, but they must not be empty yet, so write `unused`.
+   `ALAN_CONTROL` is the address of the room's front desk, such as `https://desk.example.com`, and the invite goes to `ALAN_JOIN`.
 5. **Router.** Forward the UDP port `ALAN_PORT` to this PC, same port outside and inside. Every gateway has its own. Without this it
    still works, but often through a relay and slower. The gateway finds and announces the home address by itself (`ALAN_EXTERNAL=auto`).
    A fixed address can stand there instead; several are separated by commas. With this PC's address at home, e.g. `auto,192.168.1.10`,

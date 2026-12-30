@@ -131,7 +131,7 @@ trap 'trap - TERM INT; kill $(jobs -p) 2> /dev/null; wait; exit 0' TERM INT
 as() { setpriv --reuid "$1" --regid "$1" --clear-groups --no-new-privs "${@:2}"; }
 as $alan alan gateway --state /state --address-file "$address_file" "${forward[@]}" "$@" &
 programs=($!)
-env -u ALAN_JOIN -u ALAN_KEY -u ALAN_ADDRESS_KEY -u ALAN_CONTROL XDG_CONFIG_HOME=/run/caddy XDG_DATA_HOME=/run/caddy \
+env -u ALAN_JOIN -u ALAN_CONTROL XDG_CONFIG_HOME=/run/caddy XDG_DATA_HOME=/run/caddy \
     setpriv --reuid $proxy --regid $proxy --clear-groups --no-new-privs bash /usr/local/bin/proxy.sh &
 programs+=($!)
 rounds=0

@@ -19,8 +19,6 @@ services:
     mem_limit: 512m
     environment:
       ALAN_CONTROL: ${ALAN_CONTROL:?see .env.example}
-      ALAN_KEY: ${ALAN_KEY:?see .env.example}
-      ALAN_ADDRESS_KEY: ${ALAN_ADDRESS_KEY:?see .env.example}
       ALAN_JOIN: ${ALAN_JOIN:-}
       ALAN_PORT: ${ALAN_PORT}
       ALLOW_LOCAL: ${ALLOW_LOCAL:-}
