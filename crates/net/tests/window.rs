@@ -117,7 +117,7 @@ async fn the_state_has_every_field() {
     let one = world.known(1);
     let owner = Owner::new(&one, &world.alan, "home", &[]);
     owner.give(&[&one]);
-    one.book().store.save_room_key(&owner.key).unwrap();
+    one.owns(&owner.key);
     one.host(&owner.room, "game", &[alan_core::filter::Port::Udp(3979)]);
     let hello = one.ask(json!({"do": "hello", "protocol": 1})).await.unwrap();
     let state = &hello["state"];

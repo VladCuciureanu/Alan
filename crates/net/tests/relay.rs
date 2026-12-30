@@ -58,7 +58,7 @@ async fn only_members_of_own_rooms_may_use_it_and_only_while_they_are() {
     let [one, two, three] = &devices;
     let mut own = Owner::new(one, &world.alan, "own", &[two]);
     own.give(&[one]);
-    one.book().store.save_room_key(&own.key).unwrap();
+    one.owns(&own.key);
     Owner::new(two, &world.alan, "other", &[one, three]).give(&[one]);
 
     let Relay { running, port, url } = relay();

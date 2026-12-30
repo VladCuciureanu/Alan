@@ -19,3 +19,4 @@ pub mod store;
 pub mod sync;
 mod tcp;
 pub mod util;
+pub mod vault;

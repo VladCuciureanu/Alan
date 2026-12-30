@@ -17,4 +17,4 @@ pub mod text;
 
 pub use builders::{NewRoom, RulesChange};
 pub use error::{Refused, Result};
-pub use keys::{Id, RootKeys, Secret};
+pub use keys::{Id, RootKeys, Secret, Signer};

@@ -1,5 +1,7 @@
 use std::fmt;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
 pub type Result<T, E = Refused> = std::result::Result<T, E>;
 
 macro_rules! refused {
@@ -11,6 +13,10 @@ macro_rules! refused {
         impl Refused {
             pub fn code(self) -> &'static str {
                 match self { $(Refused::$name => $code,)* }
+            }
+
+            pub fn from_code(code: &str) -> Option<Self> {
+                match code { $($code => Some(Refused::$name),)* _ => None }
             }
         }
 
@@ -63,6 +69,21 @@ refused! {
     Full "full" "the room is full",
     NeverOpen "never_open" "this port is never opened",
     Damaged "damaged" "the stored state is damaged",
+    NoKey "no_key" "the key cannot be used",
 }
 
 impl std::error::Error for Refused {}
+
+/// As its code.
+impl Serialize for Refused {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.code())
+    }
+}
+
+impl<'de> Deserialize<'de> for Refused {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(d)?;
+        Refused::from_code(&code).ok_or_else(|| D::Error::custom("not a reason"))
+    }
+}

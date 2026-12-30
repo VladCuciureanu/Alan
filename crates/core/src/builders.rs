@@ -4,7 +4,7 @@
 //! Each is accepted by a copy of the state first, so what a builder returns is what other members accept.
 
 use crate::{
-    Id, Refused, Result, Secret,
+    Id, Refused, Result, Secret, Signer,
     addresses::Address,
     code::InviteCode,
     documents::{
@@ -56,7 +56,13 @@ impl InviteCode {
 
 impl Rooms {
     /// A room with this device as its only member. The room key is new and random, and must be kept.
-    pub fn new_room(&self, room_key: &Secret, name: &str, display_name: &str, now: u64) -> Result<NewRoom> {
+    pub fn new_room(
+        &self,
+        room_key: &dyn Signer,
+        name: &str,
+        display_name: &str,
+        now: u64,
+    ) -> Result<NewRoom> {
         let id = room_key.id();
         let me = Member {
             id: self.me(),
@@ -112,7 +118,12 @@ impl Rooms {
     }
 
     /// Joins are written into the member list first, as a change of rules can end the invites they came with.
-    pub fn change_rules(&self, room_key: &Secret, change: RulesChange, now: u64) -> Result<Vec<Envelope>> {
+    pub fn change_rules(
+        &self,
+        room_key: &dyn Signer,
+        change: RulesChange,
+        now: u64,
+    ) -> Result<Vec<Envelope>> {
         let room = self.known(&room_key.id())?;
         let mut rules = room.rules().ok_or(Refused::MissingRules)?.clone();
         rules.version = room.seen_rules() + 1;
@@ -131,7 +142,7 @@ impl Rooms {
     }
 
     /// For a new PC in place of the one that created the room.
-    pub fn change_creator(&self, room_key: &Secret, device: Id, now: u64) -> Result<Envelope> {
+    pub fn change_creator(&self, room_key: &dyn Signer, device: Id, now: u64) -> Result<Envelope> {
         let room = self.known(&room_key.id())?;
         let doc = RoomDoc {
             room: room.id(),
@@ -145,7 +156,7 @@ impl Rooms {
     pub fn invite(
         &self,
         room: &Id,
-        signer: &Secret,
+        signer: &dyn Signer,
         invite_key: Secret,
         label: &str,
         valid_for: u64,
@@ -170,7 +181,7 @@ impl Rooms {
     }
 
     /// Writes joins into the member list and closes their invites; `None` if there are none.
-    pub fn merge_joins(&self, room: &Id, signer: &Secret, now: u64) -> Result<Option<Envelope>> {
+    pub fn merge_joins(&self, room: &Id, signer: &dyn Signer, now: u64) -> Result<Option<Envelope>> {
         match self.known(room)?.joined().next() {
             Some(_) => {}
             None => return Ok(None),
@@ -188,12 +199,12 @@ impl Rooms {
         expires.is_some_and(|e| e < now.saturating_add(LIST_VALIDITY / 2))
     }
 
-    pub fn renew(&self, room: &Id, signer: &Secret, now: u64) -> Result<Envelope> {
+    pub fn renew(&self, room: &Id, signer: &dyn Signer, now: u64) -> Result<Envelope> {
         self.next_members(room, signer, now, |_| Ok(()))
     }
 
     /// Removes a device. The room key can also remove an admin, which takes new rules as well.
-    pub fn remove(&self, room: &Id, signer: &Secret, device: &Id, now: u64) -> Result<Vec<Envelope>> {
+    pub fn remove(&self, room: &Id, signer: &dyn Signer, device: &Id, now: u64) -> Result<Vec<Envelope>> {
         let known = self.known(room)?;
         self.allowed(known, signer, Right::Remove)?;
         if known.created_by() == Some(*device) {
@@ -229,7 +240,7 @@ impl Rooms {
     }
 
     /// Lets a removed device accept an invite again.
-    pub fn readmit(&self, room: &Id, signer: &Secret, device: &Id, now: u64) -> Result<Envelope> {
+    pub fn readmit(&self, room: &Id, signer: &dyn Signer, device: &Id, now: u64) -> Result<Envelope> {
         self.allowed(self.known(room)?, signer, Right::Remove)?;
         self.next_members(room, signer, now, |list| {
             list.removed.retain(|id| id != device);
@@ -238,7 +249,7 @@ impl Rooms {
     }
 
     /// Cancels an invite. Whoever has joined with it and is not written into the list yet is not let in either.
-    pub fn close_invite(&self, room: &Id, signer: &Secret, invite: &Id, now: u64) -> Result<Envelope> {
+    pub fn close_invite(&self, room: &Id, signer: &dyn Signer, invite: &Id, now: u64) -> Result<Envelope> {
         let refused = |j: &Join| j.invite == *invite;
         let envelope = self.build_members(self.known(room)?, signer, now, refused, |list| {
             if !list.closed_invites.contains(invite) {
@@ -253,7 +264,7 @@ impl Rooms {
     pub fn set_only(
         &self,
         room: &Id,
-        signer: &Secret,
+        signer: &dyn Signer,
         device: &Id,
         only: Option<Vec<Id>>,
         now: u64,
@@ -272,7 +283,7 @@ impl Rooms {
     pub fn set_machine(
         &self,
         room: &Id,
-        signer: &Secret,
+        signer: &dyn Signer,
         device: &Id,
         machine: bool,
         now: u64,
@@ -288,7 +299,7 @@ impl Rooms {
     pub fn set_name_entry(
         &self,
         room: &Id,
-        signer: &Secret,
+        signer: &dyn Signer,
         name: &str,
         device: Option<Id>,
         now: u64,
@@ -310,7 +321,7 @@ impl Rooms {
         self.room(room).ok_or(Refused::UnknownRoom)
     }
 
-    fn allowed(&self, room: &Room, signer: &Secret, right: Right) -> Result<()> {
+    fn allowed(&self, room: &Room, signer: &dyn Signer, right: Right) -> Result<()> {
         let allowed = self.may(room, &signer.id(), right);
         allowed.then_some(()).ok_or(Refused::NotAllowed)
     }
@@ -318,7 +329,7 @@ impl Rooms {
     fn next_members(
         &self,
         room: &Id,
-        signer: &Secret,
+        signer: &dyn Signer,
         now: u64,
         change: impl Fn(&mut Members) -> Result<()>,
     ) -> Result<Envelope> {
@@ -331,7 +342,7 @@ impl Rooms {
     fn build_members(
         &self,
         room: &Room,
-        signer: &Secret,
+        signer: &dyn Signer,
         now: u64,
         refused: impl Fn(&Join) -> bool,
         change: impl Fn(&mut Members) -> Result<()>,
@@ -428,6 +439,6 @@ impl Rooms {
     }
 }
 
-fn sign<T: Payload>(content: T, key: &Secret) -> Result<Envelope> {
+fn sign<T: Payload>(content: T, key: &dyn Signer) -> Result<Envelope> {
     Ok(Signed::new(content, key)?.into_envelope())
 }

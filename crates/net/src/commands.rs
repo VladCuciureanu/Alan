@@ -3,10 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use alan_core::{
-    Id, Refused, RulesChange, Secret,
-    code::{InviteCode, encode_backup},
-    documents::{self, Registry, ShortName, Who},
-    envelope::Signed,
+    Id, Refused, RulesChange, Signer,
+    code::InviteCode,
+    documents::{self, ShortName, Who},
     filter::Port,
     rooms::{LanRoom, Right, Rooms},
     text,
@@ -22,6 +21,7 @@ use crate::{
     store::RelayHost,
     sync::Keeper,
     util::{new_secret, random_ms, unix_now},
+    vault::{RegistryChange, RoomKey},
 };
 
 const PROTOCOL: u32 = 1;
@@ -153,6 +153,31 @@ impl Request {
         serde_json::from_value(request).map_err(|e| bad(&e.to_string()))
     }
 
+    /// What the Alan key signs for it, if it does.
+    pub fn registry_change(&self) -> Answer<Option<RegistryChange>> {
+        Ok(Some(match self {
+            Request::AdminCreators { device, allowed } => RegistryChange::Creator {
+                device: *device,
+                allowed: *allowed,
+            },
+            Request::AdminBan { device, banned } => RegistryChange::Ban {
+                device: *device,
+                banned: *banned,
+            },
+            Request::AdminNames { name, device, room } => {
+                text::check_name(name)?;
+                let to = match (device, room) {
+                    (Some(id), Some(room)) => Some(ShortName { id: *id, room: *room }),
+                    (None, _) => None,
+                    _ => return Err(bad("a name needs a room")),
+                };
+                let name = name.clone();
+                RegistryChange::Name { name, to }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     /// Whether the Alan key signs something for it.
     fn needs_admin(&self) -> bool {
         matches!(
@@ -178,7 +203,7 @@ impl Daemon {
                 let state: Value = serde_json::from_str(&self.states().borrow()).unwrap_or_default();
                 return Ok(json!({
                     "version": env!("CARGO_PKG_VERSION"),
-                    "admin": book.is_some_and(|b| matches!(b.store.alan_key(), Ok(Some(_)))),
+                    "admin": book.is_some_and(|b| matches!(b.vault.has_alan_key(), Ok(true))),
                     "state": state,
                 }));
             }
@@ -201,7 +226,7 @@ impl Daemon {
             Request::Join { code } => return self.join(&code).await.map(|room| json!({"room": room})),
             Request::Leave { room } => {
                 book.update(|rooms| rooms.leave(&room))?;
-                book.store.delete_room_key(&room)?;
+                book.vault.delete_room_key(&room)?;
             }
             Request::SwitchRoom { room, on } => book.update(|rooms| rooms.switch(&room, on))?,
             Request::LanRoom { room } => {
@@ -248,7 +273,7 @@ impl Daemon {
                     return Err(bad("an invite is valid for at least an hour"));
                 }
                 let (key, valid) = (new_secret(), u64::from(hours) * 3600);
-                let invite = |rooms: &Rooms, signer: &Secret, now| {
+                let invite = |rooms: &Rooms, signer: &dyn Signer, now| {
                     rooms
                         .invite(&room, signer, key.clone(), &label, valid, now)
                         .map(|(doc, _)| vec![doc])
@@ -275,7 +300,7 @@ impl Daemon {
             }
             Request::SetOnly { room, device, only } => {
                 keeper.known(&room)?;
-                let set = |r: &Rooms, s: &Secret, now| {
+                let set = |r: &Rooms, s: &dyn Signer, now| {
                     r.set_only(&room, s, &device, only.clone(), now).map(|d| vec![d])
                 };
                 keeper.change(&room, set).await?;
@@ -286,14 +311,14 @@ impl Daemon {
                 machine,
             } => {
                 keeper.known(&room)?;
-                let set = |r: &Rooms, s: &Secret, now| {
+                let set = |r: &Rooms, s: &dyn Signer, now| {
                     r.set_machine(&room, s, &device, machine, now).map(|d| vec![d])
                 };
                 keeper.change(&room, set).await?;
             }
             Request::SetNameEntry { room, name, device } => {
                 keeper.known(&room)?;
-                let set = |r: &Rooms, s: &Secret, now| {
+                let set = |r: &Rooms, s: &dyn Signer, now| {
                     r.set_name_entry(&room, s, &name, device, now).map(|d| vec![d])
                 };
                 keeper.change(&room, set).await?;
@@ -302,32 +327,14 @@ impl Daemon {
                 keeper.known(&room)?;
                 keeper.note(keeper.control.delete_room(&room).await)?;
                 book.update(|rooms| rooms.leave(&room))?;
-                book.store.delete_room_key(&room)?;
+                book.vault.delete_room_key(&room)?;
             }
             Request::RelayHost { on, url } => keeper.set_relay_host(RelayHost { on, url }).await?,
             Request::AdminOverview {} => return self.overview().await,
-            Request::AdminCreators { device, allowed } => {
-                self.change_registry(|r| set(&mut r.creators, device, allowed))
-                    .await?;
-            }
-            Request::AdminBan { device, banned } => {
-                self.change_registry(|r| set(&mut r.banned, device, banned))
-                    .await?;
-            }
-            Request::AdminNames { name, device, room } => {
-                text::check_name(&name)?;
-                let entry = match (device, room) {
-                    (Some(id), Some(room)) => Some(ShortName { id, room }),
-                    (None, _) => None,
-                    _ => return Err(bad("a name needs a room")),
-                };
-                let change = |r: &mut Registry| {
-                    match entry {
-                        Some(entry) => r.names.insert(name.clone(), entry),
-                        None => r.names.remove(&name),
-                    };
-                };
-                self.change_registry(change).await?;
+            Request::AdminCreators { .. } | Request::AdminBan { .. } | Request::AdminNames { .. } => {
+                if let Some(change) = request.registry_change()? {
+                    self.change_registry(&change).await?;
+                }
             }
         }
         Ok(json!({}))
@@ -377,17 +384,26 @@ impl Daemon {
         let keeper = self.keeper()?;
         let book = &keeper.book;
         text::check_name(name)?;
-        let key = new_secret();
         let rooms = book.snapshot().ok_or(Refused::UnknownRoom)?;
-        let new = rooms.new_room(&key, name, &book.settings().name, unix_now())?;
         // Before the room exists: without its key nobody could ever change it.
-        book.store.save_room_key(&key)?;
+        let (room, backup) = book.vault.create_room_key()?;
+        let key = RoomKey {
+            vault: book.vault.clone(),
+            room,
+        };
+        let new = match rooms.new_room(&key, name, &book.settings().name, unix_now()) {
+            Ok(new) => new,
+            Err(e) => {
+                book.vault.delete_room_key(&room)?;
+                return Err(e.into());
+            }
+        };
         let created = keeper
             .control
             .create_room(&new.room, &new.rules, &new.members)
             .await;
         if let Err(e) = keeper.note(created) {
-            book.store.delete_room_key(&new.id)?;
+            book.vault.delete_room_key(&new.id)?;
             return Err(e.into());
         }
         book.update(|rooms| {
@@ -400,17 +416,18 @@ impl Daemon {
         if let Some(relay) = book.settings().relay_host.filter(|r| r.on) {
             keeper.offer_relay(&new.id, None, Some(&relay.url)).await?;
         }
-        Ok(json!({"room": new.id, "backup": encode_backup(&key)}))
+        Ok(json!({"room": new.id, "backup": backup}))
     }
 
-    fn alan_key(&self) -> Answer<Secret> {
-        let key = self.keeper()?.book.store.alan_key()?;
-        key.ok_or(Failure::new("not_allowed", "the Alan key is not on this device"))
+    fn needs_alan_key(&self) -> Answer<()> {
+        let here = self.keeper()?.book.vault.has_alan_key()?;
+        here.then_some(())
+            .ok_or(Failure::new("not_allowed", "the Alan key is not on this device"))
     }
 
-    /// Signs and publishes the next registry, on top of the newest one.
-    pub async fn change_registry(&self, change: impl Fn(&mut Registry)) -> Answer<()> {
-        let key = self.alan_key()?;
+    /// Has the next registry signed, on top of the newest one, and publishes it.
+    pub async fn change_registry(&self, change: &RegistryChange) -> Answer<()> {
+        self.needs_alan_key()?;
         self.ensure_address().await?;
         let keeper = self.keeper()?;
         let mut result = Err(ControlError::Conflict(None));
@@ -420,19 +437,8 @@ impl Daemon {
                 keeper.book.take(stored, None, From::ControlService);
             }
             let known = keeper.book.snapshot();
-            let known = known
-                .as_ref()
-                .and_then(|r| r.registry())
-                .map(|r| r.content().clone());
-            let mut registry = known.unwrap_or(Registry {
-                version: 0,
-                creators: vec![],
-                banned: vec![],
-                names: BTreeMap::new(),
-            });
-            change(&mut registry);
-            registry.version += 1;
-            let signed = Signed::new(registry, &key)?.into_envelope();
+            let known = known.as_ref().and_then(|r| r.registry()).map(|r| r.envelope());
+            let signed = keeper.book.vault.sign_registry(change, known)?;
             result = keeper.note(keeper.control.put_registry(&signed).await);
             match &result {
                 Ok(()) => {
@@ -447,7 +453,7 @@ impl Daemon {
     }
 
     async fn overview(&self) -> Answer {
-        self.alan_key()?;
+        self.needs_alan_key()?;
         let keeper = self.keeper()?;
         let mut rooms = keeper.note(keeper.control.admin("rooms").await)?;
         let mut devices = keeper.note(keeper.control.admin("devices").await)?;
@@ -494,13 +500,6 @@ impl Daemon {
     }
 }
 
-fn set(ids: &mut Vec<Id>, id: Id, present: bool) {
-    ids.retain(|i| *i != id);
-    if present {
-        ids.push(id);
-    }
-}
-
 impl Keeper {
     fn known(&self, room: &Id) -> Answer<()> {
         let known = self.book.with_room(room, |_, _| ());
@@ -509,10 +508,10 @@ impl Keeper {
 
     async fn change_rules(&self, room: &Id, change: RulesChange) -> Answer<()> {
         self.known(room)?;
-        if self.book.signer(room).id() != *room {
+        if !self.book.owns(room) {
             return Err(Refused::NotAllowed.into());
         }
-        let build = |rooms: &Rooms, key: &Secret, now| rooms.change_rules(key, change.clone(), now);
+        let build = |rooms: &Rooms, key: &dyn Signer, now| rooms.change_rules(key, change.clone(), now);
         Ok(self.change(room, build).await?)
     }
 
@@ -523,7 +522,7 @@ impl Keeper {
             result => result?,
         }
         if self.book.may(room, Right::SignMembers) {
-            let close = |rooms: &Rooms, signer: &Secret, now| {
+            let close = |rooms: &Rooms, signer: &dyn Signer, now| {
                 rooms.close_invite(room, signer, invite, now).map(|d| vec![d])
             };
             return Ok(self.change(room, close).await?);
@@ -539,7 +538,7 @@ impl Keeper {
         }
         let old = self.book.settings().relay_host;
         for room in self.book.room_ids() {
-            if self.book.signer(&room).id() == room {
+            if self.book.owns(&room) {
                 let old = old.as_ref().map(|r| r.url.as_str());
                 self.offer_relay(&room, old, new.on.then_some(&new.url)).await?;
             }

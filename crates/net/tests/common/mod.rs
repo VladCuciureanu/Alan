@@ -24,6 +24,7 @@ use alan_net::{
     node::ALPN,
     store::{KeyFiles, KeyStore},
     util::{endpoint_id, endpoint_key, new_secret, unix_now},
+    vault::{LocalVault, name_of_room_key},
 };
 use etherparse::PacketBuilder;
 use iroh::{
@@ -110,9 +111,9 @@ impl World {
         let ends = Ends::default();
         let firewall = FakeFirewall::default();
         let (lookup, of_adapter) = (self.lookup.clone(), ends.clone());
+        let keys = Arc::new(KeyFiles(folder.path().into()));
         let daemon = Daemon::new(Options {
-            keys: Arc::new(KeyFiles(folder.path().into())),
-            folder: folder.path().into(),
+            vault: Arc::new(LocalVault::open(folder.path(), keys).unwrap()),
             control: self.control.clone(),
             alan: Some(self.alan.id()),
             address_key: Some(address_key().id()),
@@ -169,6 +170,12 @@ impl Device {
 
     pub fn ip(&self) -> Ipv4Addr {
         self.book().ip().unwrap()
+    }
+
+    /// Puts the key of a room on this device.
+    pub fn owns(&self, key: &Secret) {
+        let keys = KeyFiles(self.folder.path().into());
+        keys.write(&name_of_room_key(&key.id()), key).unwrap();
     }
 
     pub fn accept(&self, documents: &[Envelope]) {
@@ -330,7 +337,8 @@ pub fn free_port() -> u16 {
     loop {
         let n = NEXT.fetch_add(1, Relaxed);
         assert!(n < 100, "no free port");
-        let port = (Ipv4Addr::UNSPECIFIED, first + n);
+        // Not on all addresses: Windows' firewall would ask about it.
+        let port = (Ipv4Addr::LOCALHOST, first + n);
         if UdpSocket::bind(port).is_ok() && TcpListener::bind(port).is_ok() {
             return first + n;
         }
