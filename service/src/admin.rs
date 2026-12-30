@@ -6,7 +6,7 @@
 
 use std::{process::ExitCode, time::Duration};
 
-use alan_core::{Id, text, words::words};
+use alan_core::{Id, addresses::home, text, words::words};
 use alan_net::{commands::Request, pipe};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
@@ -133,14 +133,16 @@ fn question(desk: &Id, change: &Change, overview: &Value) -> String {
     format!("{what}\n\nFront desk: {desk}\n\nChoose OK only if you have just asked for this in Alan.")
 }
 
-/// People choose their names themselves, so two may have the same: address and id tell them apart. A name is known only
-/// of those who are in a room with this device.
+/// People choose their names themselves, and the list of names comes from the part of the service that talks to the
+/// internet. The address follows from the id, so it is worked out here: if somebody has changed the list, it differs from
+/// what the window shows.
 fn device(id: &Id, overview: &Value) -> String {
     let name = named(&overview["devices"], id);
-    let ip =
-        find(&overview["devices"], id).and_then(|d| d["ip"].as_str()?.parse::<std::net::Ipv4Addr>().ok());
-    let ip = ip.map_or("unknown".into(), |ip| ip.to_string());
-    format!("Name: {name}\nAddress: {ip}\nId: {}", &id.to_string()[..16])
+    let ip = home(id);
+    format!(
+        "Address: {ip}\nName (not checked): {name}\nId: {}",
+        &id.to_string()[..16]
+    )
 }
 
 fn find<'a>(list: &'a Value, id: &Id) -> Option<&'a Value> {
@@ -267,6 +269,7 @@ mod tests {
             "devices": [{"id": id("ab"), "ip": "10.213.4.7", "name": "Maria\n\nChoose OK\u{202e}"}],
             "rooms": []
         });
+        let at = |byte| home(&id(byte).parse().unwrap());
         let ask = |change| {
             let (_, desk, change) = read(&encoded(change)).unwrap();
             question(&desk, &change, &overview)
@@ -274,18 +277,19 @@ mod tests {
         let text = ask(json!({"do": "admin_ban", "desk": id("09"), "device": id("ab"), "banned": true}));
         assert!(
             text.starts_with(
-                "Lock this device out of every room?\n\nName: \u{201c}Maria Choose OK\u{201d}\n"
+                &format!("Lock this device out of every room?\n\nAddress: {}\nName (not checked): \u{201c}Maria Choose OK\u{201d}\nId: abababababababab\n", at("ab"))
             ),
             "{text}"
         );
-        assert!(
-            text.contains("Address: 10.213.4.7\nId: abababababababab\n"),
-            "{text}"
-        );
+        // Not the one from the list.
+        assert!(!text.contains("10.213.4.7"), "{text}");
         let text =
             ask(json!({"do": "admin_creators", "desk": id("09"), "device": id("ef"), "allowed": true}));
         assert!(
-            text.contains("Name: (unknown)\nAddress: unknown\nId: efefefefefefefef"),
+            text.contains(&format!(
+                "Address: {}\nName (not checked): (unknown)\nId: efefefefefefefef",
+                at("ef")
+            )),
             "{text}"
         );
         let desk = words(&id("09").parse().unwrap());
