@@ -13,4 +13,5 @@ need admin rights.
 5. Install Alan from the VM's Downloads folder and join a room with an invite.
 6. `remove.ps1` removes the VM. Remove the device from the room as well.
 
-`helper.ps1` lets other programs use the VM through `ask.ps1` while its window is open.
+`helper.ps1` lets other programs use the VM through `ask.ps1` while its window is open. `install-helper.ps1`, run once, lets them open that window
+themselves with `schtasks /run /tn "Alan VM helper"`; `install-helper.ps1 -Remove` takes that back.

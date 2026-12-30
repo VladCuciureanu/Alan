@@ -1,6 +1,6 @@
 <#
 Lets programs of the signed-in user use the test VM "alan-friend" while this window is open. It needs admin rights,
-because Hyper-V does. What it takes orders for:
+because Hyper-V does; install-helper.ps1 gives them once and for all. It starts the VM. What it takes orders for:
 
     screen          a picture of the VM's screen
     text, key       typing in the VM
@@ -17,7 +17,7 @@ $name = 'alan-friend'
 $me = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $Rehearse) {
     if (-not ([Security.Principal.WindowsPrincipal]$me).IsInRole('Administrators')) { throw 'needs admin rights' }
-    [void](Get-VM -Name $name)
+    if ((Get-VM -Name $name).State -ne 'Running') { Start-VM -Name $name }
 }
 $move = [scriptblock]::Create([IO.File]::ReadAllText("$PSScriptRoot\outside.ps1"))
 Add-Type -AssemblyName System.Drawing
