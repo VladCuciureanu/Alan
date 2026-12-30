@@ -86,6 +86,11 @@ pub fn prepare(path: &Path, trusted: &Trusted) -> Result<()> {
     Ok(())
 }
 
+/// Whether nobody else can write to it. False if there is none.
+pub fn is_safe(path: &Path, trusted: &Trusted) -> bool {
+    look_at(path, trusted).is_ok_and(|found| found == Found::Ours)
+}
+
 /// Deletes the folder if it is ours.
 pub fn delete(path: &Path, trusted: &Trusted) -> Result<()> {
     match look_at(path, trusted)? {

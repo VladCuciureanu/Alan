@@ -180,7 +180,7 @@ fn the_network_works() {
     works(&["interfaces"]);
 }
 
-/// Asks Alan's real control service, and connects to iroh's free relays.
+/// Asks a front desk, and connects to iroh's free relays.
 #[test]
 #[ignore = "needs the internet"]
 fn the_internet_works() {

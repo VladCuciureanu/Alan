@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
 use alan_core::{
     Refused,
@@ -841,5 +841,83 @@ async fn an_owner_key_signs_only_for_admins() {
             };
             assert_eq!(answer["error"], expected, "{request} {admin}");
         }
+    }
+}
+
+/// What a browser does: one PC's authority, a name, and the other device's site. `None` if it refuses.
+async fn browse(player: &Device, server: &Device, name: &str) -> Option<String> {
+    let mut roots = rustls::RootCertStore::empty();
+    let root = std::fs::read_to_string(player.folder.path().join("authority.crt")).unwrap();
+    roots
+        .add(alan_pki::Cert::from_pem(&root).unwrap().0.into())
+        .unwrap();
+    let provider = iroh_relay::tls::default_provider();
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let (here, there) = tokio::io::duplex(64 * 1024);
+    let of_site = server
+        .site
+        .config(server.book(), server.address_of(player))
+        .await
+        .expect("a certificate");
+    let serving = async {
+        let mut stream = tokio_rustls::TlsAcceptor::from(of_site)
+            .accept(there)
+            .await
+            .ok()?;
+        stream.write_all(b"welcome").await.ok()?;
+        stream.shutdown().await.ok()
+    };
+    let asking = async {
+        let name = name.to_string().try_into().unwrap();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let mut stream = connector.connect(name, here).await.ok()?;
+        let mut text = String::new();
+        stream.read_to_string(&mut text).await.ok()?;
+        Some(text)
+    };
+    tokio::join!(serving, asking).1
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_player_certifies_the_sites_of_the_others() {
+    let world = World::new(NOWHERE);
+    let (server, one, two) = (world.known(), world.known(), world.known());
+    let mut room = Owner::new(&server, "treehouse", &[&one, &two]);
+    room.give(&[&server, &one, &two]);
+    for device in [&server, &one, &two] {
+        device.on().await;
+    }
+    connected(&[&server, &one, &two]).await;
+    for player in [&one, &two] {
+        let names = player.book().names_of(&server.id);
+        assert!(!names.is_empty());
+        for name in &names {
+            assert_eq!(browse(player, &server, name).await.as_deref(), Some("welcome"));
+        }
+        assert_eq!(browse(player, &server, "other.treehouse.alan").await, None);
+        // The name of the other player leads elsewhere.
+        let others = player
+            .book()
+            .names_of(if player.id == one.id { &two.id } else { &one.id });
+        assert_eq!(browse(player, &server, &others[0]).await, None);
+    }
+    // One's certificate is nothing to the other.
+    let config = server.site.config(server.book(), Ipv4Addr::new(10, 213, 9, 9));
+    assert!(config.await.is_none());
+
+    // A new name is in the certificate a moment later.
+    room.names(&server, "shop");
+    room.give(&[&server, &one]);
+    let site = "shop.treehouse.alan".to_string();
+    let has = || one.book().names_of(&server.id).contains(&site);
+    until(5, "the new name", has).await;
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while browse(&one, &server, &site).await.is_none() {
+        assert!(std::time::Instant::now() < end, "no certificate for the new name");
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

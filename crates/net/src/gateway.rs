@@ -12,16 +12,18 @@ use std::{
 };
 
 use alan_core::filter::{NEVER_OPEN, Port};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream, UdpSocket},
     sync::mpsc,
     time::timeout,
 };
+use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-use crate::util::lock;
+use crate::{book::Book, https::Site, util::lock};
 
 const CONNECT: Duration = Duration::from_secs(10);
 const UDP_IDLE: Duration = Duration::from_secs(120);
@@ -30,12 +32,13 @@ const MAX_CONNECTIONS: usize = 512;
 const MAX_PER_PLAYER: usize = 64;
 const MAX_DATAGRAM: usize = 65_535;
 
-/// `<proto>:<port>=<host>:<port>`
+/// `<proto>:<port>=<host>:<port>`, where `https` as protocol takes connections by TLS and passes on what is in them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forward {
     pub port: Port,
     /// A name is looked up for every connection: containers change their address.
     pub to: String,
+    pub https: bool,
 }
 
 /// `tcp:<port>`, `udp:<port>` or `ping`.
@@ -61,19 +64,28 @@ impl FromStr for Forward {
         let (port, to) = text
             .split_once('=')
             .context("a forward is <proto>:<port>=<host>:<port>")?;
-        let port = parse_port(port)?;
+        let https = port.strip_prefix("https:");
+        let port = match https {
+            Some(number) => parse_port(&format!("tcp:{number}"))?,
+            None => parse_port(port)?,
+        };
         ensure!(port != Port::Ping, "a ping cannot be forwarded");
         let target = to.rsplit_once(':');
         let good =
             target.is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p != 0));
         ensure!(good, "{to:?} is not <host>:<port>");
-        Ok(Forward { port, to: to.into() })
+        Ok(Forward {
+            port,
+            to: to.into(),
+            https: https.is_some(),
+        })
     }
 }
 
 impl fmt::Display for Forward {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?} to {}", self.port, self.to)
+        let https = if self.https { " (https)" } else { "" };
+        write!(f, "{:?}{https} to {}", self.port, self.to)
     }
 }
 
@@ -109,21 +121,29 @@ impl Drop for Place {
 }
 
 /// Passes on for as long as it is polled, or until the port cannot be used. The adapter must be there.
-pub async fn forward(rule: &Forward, ip: Ipv4Addr, adapter: Option<&str>) -> Result<()> {
+/// `site`: needed for `https`.
+pub async fn forward(
+    rule: &Forward,
+    ip: Ipv4Addr,
+    adapter: Option<&str>,
+    site: Option<(Arc<Site>, Arc<Book>)>,
+) -> Result<()> {
+    let site = site.filter(|_| rule.https);
+    ensure!(site.is_some() == rule.https, "there is no key for {rule}");
     let result = match rule.port {
-        Port::Tcp(port) => forward_tcp(ip, port, &rule.to).await,
+        Port::Tcp(port) => forward_tcp(ip, port, &rule.to, site).await,
         Port::Udp(port) => forward_udp(ip, port, &rule.to, adapter).await,
         Port::Ping => Ok(()),
     };
     result.with_context(|| format!("cannot forward {rule}"))
 }
 
-async fn forward_tcp(ip: Ipv4Addr, port: u16, to: &str) -> Result<()> {
+async fn forward_tcp(ip: Ipv4Addr, port: u16, to: &str, site: Option<(Arc<Site>, Arc<Book>)>) -> Result<()> {
     let listener = TcpListener::bind((ip, port)).await?;
     info!("forwarding TCP port {port} to {to}");
     let players = Arc::new(Players::default());
     loop {
-        let (mut from_player, player) = match listener.accept().await {
+        let (from_player, player) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(e) => {
                 warn!("TCP port {port}: {e}");
@@ -134,13 +154,22 @@ async fn forward_tcp(ip: Ipv4Addr, port: u16, to: &str) -> Result<()> {
         let Some(place) = players.enter(player.ip()) else {
             continue;
         };
-        let to = to.to_string();
+        let (to, site) = (to.to_string(), site.clone());
         tokio::spawn(async move {
             let result = async {
-                let mut server = timeout(CONNECT, TcpStream::connect(&to)).await??;
                 from_player.set_nodelay(true)?;
-                server.set_nodelay(true)?;
-                tokio::io::copy_bidirectional(&mut from_player, &mut server).await
+                match site {
+                    Some((site, book)) => {
+                        let IpAddr::V4(ip) = player.ip() else {
+                            bail!("not an address of a member");
+                        };
+                        let config = site.config(&book, ip).await;
+                        let config = config.context("this player's Alan has certified nothing")?;
+                        let taken = TlsAcceptor::from(config).accept(from_player);
+                        pass_on(timeout(CONNECT, taken).await??, &to).await
+                    }
+                    None => pass_on(from_player, &to).await,
+                }
             };
             if let Err(e) = result.await {
                 debug!("connection to {to}: {e}");
@@ -148,6 +177,13 @@ async fn forward_tcp(ip: Ipv4Addr, port: u16, to: &str) -> Result<()> {
             drop(place);
         });
     }
+}
+
+async fn pass_on(mut player: impl AsyncRead + AsyncWrite + Unpin, to: &str) -> Result<()> {
+    let mut server = timeout(CONNECT, TcpStream::connect(to)).await??;
+    server.set_nodelay(true)?;
+    tokio::io::copy_bidirectional(&mut player, &mut server).await?;
+    Ok(())
 }
 
 /// Broadcasts reach only a socket that is not bound to one address. Bound to the adapter instead, it still sees
@@ -258,6 +294,9 @@ mod tests {
     fn rules_are_read() {
         let rule: Forward = "udp:3979=openttd:3979".parse().unwrap();
         assert_eq!((rule.port, rule.to.as_str()), (Port::Udp(3979), "openttd:3979"));
+        assert!(!rule.https);
+        let rule: Forward = "https:443=127.0.0.1:8443".parse().unwrap();
+        assert!(rule.https && rule.port == Port::Tcp(443));
         for bad in [
             "udp:3979",
             "udp:0=a:1",
@@ -266,6 +305,8 @@ mod tests {
             "tcp:80=a",
             "tcp:80=:80",
             "x:80=a:80",
+            "https:=a:80",
+            "https:445=a:80",
         ] {
             assert!(bad.parse::<Forward>().is_err(), "{bad}");
         }
@@ -303,14 +344,16 @@ mod tests {
             Forward {
                 port: Port::Tcp(free),
                 to: to_tcp.to_string(),
+                https: false,
             },
             Forward {
                 port: Port::Udp(free_udp),
                 to: to_udp.to_string(),
+                https: false,
             },
         ];
         for rule in rules {
-            tokio::spawn(async move { forward(&rule, HERE, None).await });
+            tokio::spawn(async move { forward(&rule, HERE, None, None).await });
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
 

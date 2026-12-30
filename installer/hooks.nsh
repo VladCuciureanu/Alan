@@ -11,11 +11,7 @@
 !endif
 
 ; Short, but it names everything that stays on the system. A certificate must never come unannounced.
-!if /FileExists "${__FILEDIR__}\..\target\installer\files\root.crt"
-  !define ALAN_ADDS "a Windows service, a network driver, and a certificate that is valid only for .alan addresses. Uninstalling Alan removes the service and the certificate."
-!else
-  !define ALAN_ADDS "a Windows service and a network driver. Uninstalling Alan removes the service."
-!endif
+!define ALAN_ADDS "a Windows service, a network driver, and a certificate that this PC makes for itself and that is valid only for .alan addresses. Uninstalling Alan removes the service and the certificate."
 !define MUI_WELCOMEPAGE_TEXT "This will install Alan, a private network for friends, on your computer.$\r$\n$\r$\nSetup also adds ${ALAN_ADDS}$\r$\n$\r$\nClick Next to continue."
 
 ; Always in Program Files: the service runs with full rights, so nobody else may write to its folder.
@@ -158,8 +154,6 @@ FunctionEnd
   !insertmacro ALAN_IS_FREE "${MAINBINARYNAME}.exe"
   !insertmacro ALAN_IS_FREE "alan-service.exe"
   !insertmacro ALAN_IS_FREE "wintun.dll"
-  !insertmacro ALAN_IS_FREE "old-roots.txt"
-  !insertmacro ALAN_IS_FREE "root.crt"
   ${If} $2 != ""
     DetailPrint "$INSTDIR\$2 is in use"
     MessageBox MB_ICONSTOP "Another program uses $INSTDIR\$2, so it cannot be replaced. Close that program or restart Windows, and try again." /SD IDOK

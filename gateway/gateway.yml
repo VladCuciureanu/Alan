@@ -18,7 +18,8 @@ services:
     pids_limit: 200
     mem_limit: 512m
     environment:
-      ALAN_CONTROL: ${ALAN_CONTROL:?see .env.example}
+      # Only for a front desk on this PC, in tests. Invites name all others.
+      ALAN_CONTROL: ${ALAN_CONTROL:-}
       ALAN_JOIN: ${ALAN_JOIN:-}
       ALAN_PORT: ${ALAN_PORT}
       ALLOW_LOCAL: ${ALLOW_LOCAL:-}

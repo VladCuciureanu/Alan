@@ -1,13 +1,21 @@
 {
-	admin unix//run/caddy/caddy.sock
+	admin off
 	auto_https off
 	persist_config off
 	# By default `handle`, `handle_path` and `route` come first, and a site that uses them would skip the refusals in (site).
 	order error first
 	servers {
-		protocols h1 h2
-		# The name in the TLS handshake and the one in the request must be the same.
-		strict_sni_host on
+		protocols h1
+		timeouts {
+			read_header 10s
+			idle 5m
+		}
+	}
+	# What arrives here came by https, which `alan` has ended just before. It is `alan` who is trusted, not the player: (site)
+	# replaces what a player says about this.
+	servers 127.0.0.1:8443 {
+		protocols h1
+		trusted_proxies static 127.0.0.1/32
 		timeouts {
 			read_header 10s
 			idle 5m
@@ -23,12 +31,9 @@
 	@websocket header_regexp Upgrade (?i)^websocket$
 	request_header @websocket Upgrade websocket
 	request_header -HTTP2-Settings
-	tls /proxy/tls/server.pem /proxy/tls/server.pem
-}
-
-(backend) {
-	# Without this, a renewed certificate would cut off everybody who is playing in a browser.
-	stream_close_delay 24h
+	request_header -X-Forwarded-For
+	request_header -X-Forwarded-Host
+	request_header X-Forwarded-Proto https
 }
 
 # Any other name, or none: the connection is closed without an answer.
@@ -37,7 +42,7 @@ http://:8080 {
 	abort
 }
 
-https://:8443 {
-	import site
+http://:8443 {
+	bind 127.0.0.1
 	abort
 }

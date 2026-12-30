@@ -1,13 +1,12 @@
 # Alan: contract between the parts
 
-`PLAN.md` says what is built and why. This file fixes the interfaces, so that the parts can be built separately. Whoever
-needs a change here says so in their report; nobody changes a format silently.
+This file fixes the interfaces between the parts. Whoever changes a format changes it here as well.
 
-## Layout and owners
+## Layout
 
     crates/core/     alan-core: documents, room state, packet filter, name answers. No I/O, no clock, no async
     crates/net/      alan-net: iroh node, sync, relays, adapter, client of the front desk, daemon library, `alan` command line
-    crates/pki/      alan-pki: certificate authority tool
+    crates/pki/      alan-pki: the certificate authority that every Alan has of his own
     service/         Windows service around alan-net
     app/             Tauri window
     gateway/         container files
@@ -25,7 +24,7 @@ decoded payload bytes. Check the signature before parsing the payload. The envel
 refused. A document is at most 256 KiB. Times are Unix seconds. Verification must reject small-order and non-canonical keys
 (`verify_strict` in ed25519-dalek).
 
-Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent, read by the Worker's tests.
+Shared test vectors: `crates/core/tests/vectors.json`, written by the tests of `crates/core` and read by the Worker's.
 
 ## Format and later additions
 
@@ -193,6 +192,9 @@ the relay in use while it is connected to it. So a connection that has been rela
 that both can use is closed with code 2 and dialled again at once through that relay: by the lower id, or by the only one that
 is not at home there. Never while it is direct, and not again for 1 minute, then 2, up to 15. Without an owner's relay, each
 returns to the nearest public one, and connections follow after their timeout (15 s).
+
+**For https:** `{"site": key}` shows the public key of the websites at the sender (SPKI, base64), and `{"certificate": [certificate, ...]}` answers it with a
+chain for them, the site's own first (DER, base64). See "Certificates".
 
 A relay that a device runs serves only the members of rooms whose key is on that device; `alan relay` serves those of all its
 rooms. Who is removed is put out at once. Strangers get a place at the door for seconds only (512, of these 128 per source).
@@ -443,7 +445,7 @@ It is two processes of the same program:
 |---|---|---|
 | Runs as | SYSTEM | LocalService without privileges, low integrity, only the groups Everyone, Users and Restricted; in a job that ends with the first part and allows no other program, on an empty desktop of its own (`sandbox.rs`) |
 | Does | the adapter, the name rule, the firewall, files and keys, the pipe `alan` and who there is an administrator | rooms, friends, relays, the front desks, the name server's answers |
-| Has | owner keys and the keys of rooms | the device key, in memory only: iroh needs it to connect |
+| Has | owner keys, the keys of rooms, and the key of this PC's certificate authority | the device key, in memory only: iroh needs it to connect |
 
 They talk over pipes that the internet part inherits; it has no name to open. It can ask for what the enum `Ask` in `guard.rs` lists.
 The part with rights checks each request again, because the other part may have been taken over:
@@ -454,6 +456,7 @@ The part with rights checks each request again, because the other part may have 
 - The adapter gets only the home address of the device key.
 - Packets enter Windows only from 10.213.0.0/16 and only to this device's address, multicast or broadcast.
 - Never-open ports stay closed, for hosted games and for a relay.
+- It certifies websites, but only names of two parts below `.alan`, and only for this PC. See "Certificates".
 - What it logs is marked `[internet]`, and limited to 1 MiB for each run.
 
 The backup codes of new rooms and owner keys pass through the internet part once, when they are made, and again when somebody enters one. If either part ends, the other does too.
@@ -478,25 +481,23 @@ A name server answers inside the adapter at `10.213.0.53`, UDP and TCP port 53, 
 
 ## Certificates
 
-`alan-pki` creates a root (ECDSA P-256, 10 years) and an intermediate (2 years, path length 0). Both carry critical name
-constraints: DNS `alan` only, no IP addresses, email and URI names only at the reserved domain `invalid` (a name type that is
-not mentioned would be unrestricted). Both are for servers only. It issues server certificates of 90 days for
-`<site>.<room>.alan` and nothing else. `server.pem` holds key, certificate and intermediate, so a
-renewal is one replaced file; mount its folder, not the file. The root key is written once to a file that the user moves to
-a password manager.
+Every Alan has an authority of his own (`crates/pki`), and only his PC trusts it. On Windows it belongs to the PC, for all accounts:
 
-There is no revocation: if the root or intermediate key is stolen, the installer and updater must be able to add a new
-root and remove the old one.
+- The installer makes it and adds the root to Windows' trusted roots. Each start of the service repairs that. Uninstalling removes both.
+- Root and issuing certificate: ECDSA P-256, 10 years; the second cannot make further authorities. Both carry critical name constraints:
+  DNS `alan` only, no IP addresses, email and URI names only at the reserved domain `invalid` (a name type that is not mentioned would be
+  unrestricted). Both are for servers only.
+- The root's key is thrown away after its one signature. The issuing key is encrypted, and only the part with rights has it.
+- In the last year of the root, the next start makes a new one.
+- Other roots that an Alan made, or that an older installer brought, are removed. Such a root has the organization `Alan` and is limited
+  to `.alan`; no other is touched.
 
-## Rules for every agent
+**Where https ends.** A gateway with a website (`--forward https:<port>=<host>:<port>`) makes a key at its start and keeps it in memory. It
+shows the public half to each player, whose Alan certifies it for the names that lead to this gateway in the player's own
+book, up to 100, for 14 days, and again every day or when the names change. The gateway keeps one certificate for each player and answers a browser with that player's own.
+So the browser's encryption ends at the gateway, and the player's Alan reads nothing.
 
-- Work only in the folders you own under `C:\src\alan`. Everything else is read-only for you, other projects too.
-- No commits, pushes, publishing or deploying. No sign-ins. No AI attribution anywhere.
-- No admin rights, and no change to Windows' network, services, certificates, registry or startup. Such tests come later,
-  with the user.
-- Docker names start with `alan-<your part>-`; remove them when done. Never touch other containers.
-- Build with your own target folder: `CARGO_TARGET_DIR=C:/src/alan/target/<your part>`.
-- Never print a secret key. Test keys live in ignored folders.
-- Small, readable code with few comments. Tests for each rule here that concerns your part, also for what must be refused.
-- Commands end within about two minutes; longer ones run in the background.
-- Report under 500 words: what was run and seen, what failed, what is untested, and each deviation from this file.
+A member who shows a key gets certificates for its own names only, and only from those who share a room with it. The key cannot change
+within a connection. The part with rights checks again that the names are two parts below `.alan`.
+
+A gateway speaks HTTP/1.1 with the browser, and plain HTTP with the web server behind it.

@@ -1,7 +1,8 @@
 use anyhow::{Result, ensure};
 
 /// Accepts exactly what Alan's name server answers for: `<entry>.<room>.alan`.
-/// No wildcards: the few names of a server are listed one by one.
+/// No wildcards: the few names of a site are listed one by one. A part is at most as long as DNS allows, because a number may
+/// follow the 32 letters of a room.
 pub fn check(name: &str) -> Result<()> {
     let Some(labels) = name.strip_suffix(".alan") else {
         anyhow::bail!("{name:?} does not end in .alan");
@@ -13,13 +14,13 @@ pub fn check(name: &str) -> Result<()> {
     );
     for label in labels {
         ensure!(
-            (1..=32).contains(&label.len())
+            (1..=63).contains(&label.len())
                 && label
                     .bytes()
                     .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
                 && !label.starts_with('-')
                 && !label.ends_with('-'),
-            "{name:?}: each part needs 1 to 32 of a-z, 0-9 and -, with no - at its start or end"
+            "{name:?}: each part needs 1 to 63 of a-z, 0-9 and -, with no - at its start or end"
         );
         // "xn--" marks an encoded international name, which a browser may show as look-alike letters.
         ensure!(
@@ -45,7 +46,7 @@ mod tests {
 
     #[test]
     fn accepts_names_of_the_name_server() {
-        let long = format!("{0}.{0}.alan", "a".repeat(32));
+        let long = format!("{0}.{0}.alan", "a".repeat(63));
         for name in ["minecraft.treehouse.alan", "a-b.c--d.alan", "7.8.alan", &long] {
             check(name).unwrap();
         }
@@ -53,7 +54,7 @@ mod tests {
 
     #[test]
     fn refuses_everything_else() {
-        let long = format!("{}.alan", "a".repeat(33));
+        let long = format!("{}.b.alan", "a".repeat(64));
         for name in [
             "",
             "alan",

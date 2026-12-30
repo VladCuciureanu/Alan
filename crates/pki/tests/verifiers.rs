@@ -1,7 +1,7 @@
-//! Certificates against real verifiers. The bad ones are signed here directly with the tool's keys, past its
-//! checks: what counts is that browsers and libraries refuse them, even if a key was stolen.
+//! Certificates against real verifiers. The bad ones are signed here directly with the authority's key, past its
+//! checks: what counts is that browsers and libraries refuse them, even if the key was stolen.
 
-use alan_pki::{INTERMEDIATE, ROOT_CERT, ROOT_KEY, SERVER};
+use alan_pki::{Authority, SiteKey};
 use rcgen::*;
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject};
@@ -58,7 +58,7 @@ fn dns(name: &str) -> SanType {
     SanType::DnsName(name.try_into().unwrap())
 }
 
-/// Like a certificate of the tool, but with any names.
+/// Like a certificate of the authority, but with any names.
 fn leaf(sans: &[SanType]) -> CertificateParams {
     let mut p = CertificateParams::default();
     let now = OffsetDateTime::now_utc();
@@ -84,19 +84,6 @@ fn free_ca(name: &str) -> CertificateParams {
     p
 }
 
-fn certs(path: &Path) -> Vec<String> {
-    let blocks = pem::parse_many(std::fs::read(path).unwrap()).unwrap();
-    blocks
-        .iter()
-        .filter(|b| b.tag() == "CERTIFICATE")
-        .map(pem::encode)
-        .collect()
-}
-
-fn signer(cert: &str, key_file: &Path) -> Signer {
-    Issuer::from_ca_cert_pem(cert, alan_pki::read(key_file).unwrap().key.unwrap()).unwrap()
-}
-
 fn build(dir: &Path) -> Vec<Case> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).unwrap();
@@ -106,39 +93,27 @@ fn build(dir: &Path) -> Vec<Case> {
     };
     let now = OffsetDateTime::now_utc();
 
-    let ca = dir.join("ca");
-    alan_pki::init(&ca, now).unwrap();
-    let root = certs(&ca.join(ROOT_CERT)).concat();
-    let inter = certs(&ca.join(INTERMEDIATE)).concat();
-    let root_signer = signer(&root, &ca.join(ROOT_KEY));
-    let inter_signer = signer(&inter, &ca.join(INTERMEDIATE));
-
-    // From the tool itself.
-    let authority = alan_pki::load_intermediate(&ca, now).unwrap();
+    // From the authority itself.
+    let authority = Authority::create(now).unwrap();
+    let root = authority.root.pem();
     for (name, host) in [
         ("ok-name", "my-game.treehouse.alan"),
         ("ok-room", "minecraft.treehouse.alan"),
     ] {
-        let out = ca.join(name);
-        alan_pki::issue(&authority, &[host.into()], &out, now).unwrap();
-        let file = out.join(SERVER);
-        let key = alan_pki::read(&file).unwrap().key.unwrap().serialize_pem();
-        let [cert, chain] = &certs(&file)[..] else {
-            panic!()
-        };
-        b.add(name, host, true, &root, chain, cert, &key);
+        let site = SiteKey::new().unwrap();
+        let chain = authority.certify(&site.public(), &[host.into()], now).unwrap();
+        let key = pem::encode(&pem::Pem::new("PRIVATE KEY", site.private()));
+        let (cert, chain) = (chain[0].pem(), chain[1].pem());
+        b.add(name, host, true, &root, &chain, &cert, &key);
         if name == "ok-name" {
-            b.add(
-                "bad-other-host",
-                "other.treehouse.alan",
-                false,
-                &root,
-                chain,
-                cert,
-                &key,
-            );
+            let other = "other.treehouse.alan";
+            b.add("bad-other-host", other, false, &root, &chain, &cert, &key);
         }
     }
+    let secret = pem::parse_many(authority.secret_pem()).unwrap();
+    let inter = pem::encode(&secret[1]);
+    let inter_signer: Signer =
+        Issuer::from_ca_cert_pem(&inter, KeyPair::try_from(secret[0].contents()).unwrap()).unwrap();
 
     // The same bad names from an authority without limits are accepted: proof that the limits refuse them.
     let free_key = KeyPair::generate().unwrap();
@@ -273,29 +248,8 @@ fn build(dir: &Path) -> Vec<Case> {
         &free_root,
     );
 
-    // A stolen root key can create an intermediate without limits. The limits in the root itself still hold.
-    let domain = leaf(&[dns("example.com")]);
-    sub(
-        "ok-root-only",
-        "my-game.treehouse.alan",
-        &root_signer,
-        "",
-        &good,
-        true,
-        &root,
-    );
-    sub(
-        "bad-root-only",
-        "example.com",
-        &root_signer,
-        "",
-        &domain,
-        false,
-        &root,
-    );
     let mut code = leaf(&[]);
     code.extended_key_usages = vec![ExtendedKeyUsagePurpose::CodeSigning];
-    sub("bad-root-only-code", "-", &root_signer, "", &code, false, &root);
     signed("bad-code", "-", false, &code, &inter_signer, &root, &inter);
     signed(
         "control-code",
@@ -328,7 +282,7 @@ fn compare(cases: &[Case], output: &str, verifiers: &[&str]) {
         for case in cases {
             let skipped = match *verifier {
                 // OpenSSL does not look at the purposes of authorities when it checks code signatures.
-                "openssl" => matches!(case.name, "bad-code" | "bad-root-only-code"),
+                "openssl" => case.name == "bad-code",
                 "vfychain" => case.purpose == "code" || case.name == "bad-other-host",
                 "tstclnt" | "firefox" => case.purpose == "code" || case.host.contains(':'),
                 _ => false,

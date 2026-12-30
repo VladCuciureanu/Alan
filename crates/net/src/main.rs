@@ -15,7 +15,9 @@ use alan_net::{
     daemon::{Daemon, External, Options},
     firewall::NoFirewall,
     gateway::{Forward, forward, parse_port},
-    names::SystemNames,
+    https::{AuthorityFiles, Site},
+    names::{NoSystemNames, SystemNames},
+    node::Https,
     pipe,
     serve::{self, For},
     store::{KeyFiles, KeyStore},
@@ -84,7 +86,8 @@ enum Command {
         /// Ports of programs in this container: tcp:<port>, udp:<port>, ping
         #[arg(long, value_delimiter = ',', value_parser = parse_port)]
         host: Vec<Port>,
-        /// Ports of another container: <proto>:<port>=<host>:<port>
+        /// Ports of another container: <proto>:<port>=<host>:<port>. With https as protocol, the gateway speaks TLS with
+        /// the players, whose own PCs certify it, and plain HTTP with the container
         #[arg(long, value_delimiter = ',')]
         forward: Vec<Forward>,
         #[arg(long, default_value = "game server")]
@@ -166,11 +169,12 @@ fn vault(state: &std::path::Path) -> Result<LocalVault> {
     Ok(LocalVault::open(state, Arc::new(KeyFiles(state.into())))?)
 }
 
-fn options(device: Device, port: Option<PortOptions>, persistent: bool) -> Result<Options> {
+fn options(device: Device, port: Option<PortOptions>, persistent: bool, https: Https) -> Result<Options> {
     let vault = vault(&device.state)?;
     Ok(Options {
         vault: Arc::new(vault),
-        desk: device.control,
+        // Compose files pass on what is not set as an empty text.
+        desk: device.control.filter(|address| !address.is_empty()),
         external: port
             .as_ref()
             .map(PortOptions::external)
@@ -182,6 +186,7 @@ fn options(device: Device, port: Option<PortOptions>, persistent: bool) -> Resul
         adapter: Box::new(adapter::open),
         names: system_names(),
         firewall: Box::new(NoFirewall),
+        https,
         persistent,
     })
 }
@@ -197,7 +202,7 @@ fn system_names() -> Box<dyn SystemNames> {
 
 #[cfg(not(target_os = "linux"))]
 fn system_names() -> Box<dyn SystemNames> {
-    Box::new(alan_net::names::NoSystemNames)
+    Box::new(NoSystemNames)
 }
 
 #[tokio::main]
@@ -219,7 +224,11 @@ async fn main() -> Result<()> {
         } => {
             #[cfg(not(debug_assertions))]
             let all_are_admins = false;
-            let daemon = Daemon::new(options(device, Some(port), on)?)?;
+            let https = Https {
+                certifier: Some(Arc::new(AuthorityFiles(device.state.clone()))),
+                site: None,
+            };
+            let daemon = Daemon::new(options(device, Some(port), on, https)?)?;
             daemon.start();
             let switching_on = async {
                 if on {
@@ -252,14 +261,23 @@ async fn main() -> Result<()> {
             label,
             address_file,
         } => {
-            let mut options = options(device, Some(port), true)?;
+            let site = forward.iter().any(|f| f.https).then(Site::new).transpose()?;
+            let https = Https {
+                certifier: None,
+                site: site.clone(),
+            };
+            let mut options = options(device, Some(port), true, https)?;
+            // It looks nobody up, and its resolv.conf may be read-only.
+            options.names = Box::new(NoSystemNames);
             if let Some(file) = address_file {
                 options.adapter = Box::new(move |_, ip| adapter::open_existing(&file, ip));
             }
             let daemon = Daemon::new(options)?;
-            gateway(&daemon, &join, name, host, forward, label).await
+            gateway(&daemon, &join, name, host, forward, label, site).await
         }
-        Command::Relay { device, join, port } => relay(options(device, None, true)?, &join, port).await,
+        Command::Relay { device, join, port } => {
+            relay(options(device, None, true, Https::default())?, &join, port).await
+        }
         Command::Id { state } => {
             println!("{}", vault(&state)?.load()?.device.id());
             Ok(())
@@ -323,6 +341,7 @@ async fn gateway(
     mut ports: Vec<Port>,
     forwards: Vec<Forward>,
     label: String,
+    site: Option<Arc<Site>>,
 ) -> Result<()> {
     let keeper = daemon.keeper()?;
     keeper.book.change_settings(|s| s.machine = true)?;
@@ -350,7 +369,8 @@ async fn gateway(
             power.wait_for(|p| *p == "on").await?;
             let mut running = tokio::task::JoinSet::new();
             for rule in forwards.clone() {
-                running.spawn(async move { forward(&rule, ip, Some(adapter::NAME)).await });
+                let site = site.clone().map(|site| (site, book.clone()));
+                running.spawn(async move { forward(&rule, ip, Some(adapter::NAME), site).await });
             }
             tokio::select! {
                 Some(Ok(Err(e))) = running.join_next() => {
