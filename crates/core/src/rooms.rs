@@ -690,6 +690,41 @@ impl Rooms {
         all
     }
 
+    /// The address that each member has without anybody's doing, made from the own name, such as `vlad.treehouse`.
+    ///
+    /// The sites of a room come first, then its members in the order of the list. So nobody who joins can take the
+    /// address of somebody who is there.
+    pub fn own_names(&self) -> BTreeMap<Id, BTreeMap<Id, String>> {
+        let rooms = self.names_of_rooms(with_dash);
+        let sites = self.sites();
+        let of_room = |(room, room_name): (&Room, String)| {
+            let sites = &sites[&room.id()];
+            let mut used: BTreeSet<String> = sites.iter().map(|s| s.name.clone()).collect();
+            let listed = room.member_list().map_or(&[][..], |l| &l.members);
+            let listed = listed.iter().map(|m| (m.id, room.name_of(m)));
+            let joined = room.joined().map(|j| (j.id, room.name_in(j)));
+            let mut names: BTreeMap<Id, String> = BTreeMap::new();
+            for (id, name) in listed.chain(joined) {
+                let Some(slug) = name.and_then(|n| text::slug(&n)) else {
+                    continue;
+                };
+                if names.contains_key(&id) {
+                    continue;
+                }
+                let is_there = sites.iter().any(|s| s.device == id && s.name == slug);
+                let name = if is_there {
+                    slug
+                } else {
+                    text::first_unused(&slug, &used)
+                };
+                names.insert(id, format!("{name}.{room_name}"));
+                used.insert(name);
+            }
+            (room.id(), names)
+        };
+        self.rooms.iter().zip(rooms).map(of_room).collect()
+    }
+
     /// Who may talk to this device: through a room that is alive and switched on, whose current members both are,
     /// and where neither `only` forbids it.
     pub fn access(&self, now: u64) -> Access {

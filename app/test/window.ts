@@ -565,13 +565,13 @@ await test('everybody sees who owns a room and who helps, and nobody can touch t
     await page.keyboard.press('Escape')
     return all
   }
-  assert.deepEqual(await items('Vlad'), ['Copy 10.213.1.7', 'Details…'])
-  assert.deepEqual(await items('Andrei'), ['Copy 10.213.1.9', 'Details…', 'Remove from the room…'])
+  assert.deepEqual(await items('Vlad'), ['Copy vlad.treehouse.alan', 'Copy 10.213.1.7', 'Details…'])
+  assert.deepEqual(await items('Andrei'), ['Copy andrei.treehouse.alan', 'Copy 10.213.1.9', 'Details…', 'Remove from the room…'])
   assert.equal(await entry('Andrei').getByText('·').count(), 0)
   await page.keyboard.press('Escape')
   await settings(page, 'cousins')
   await entry('Dragoș').getByText('· Owner').waitFor()
-  assert.deepEqual((await items('Dragoș')).slice(1), ['Details…'])
+  assert.deepEqual((await items('Dragoș')).slice(2), ['Details…'])
 })
 
 await test('the end of an invite is the one that the service names', async () => {
@@ -844,6 +844,16 @@ await test('a double click opens the page of a machine', async () => {
   assert.equal((await opened).text(), 'open https://my-game.treehouse.alan/')
 })
 
+await test('a website without a given name opens under the name of its PC', async () => {
+  const page = await window.page({ on: true })
+  const opened = page.waitForEvent('console', (message) => message.text().startsWith('open '))
+  await button(page, 'Open old-laptop.my-things.alan in the browser').click()
+  assert.equal((await opened).text(), 'open http://old-laptop.my-things.alan/')
+  await choose(page, 'Menu of Andrei', 'Details…')
+  await button(page, 'Copy the address of Andrei: andrei.treehouse.alan').click()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'andrei.treehouse.alan')
+})
+
 await test('a folded room stays folded', async () => {
   const page = await window.page({ on: true })
   await button(page, 'treehouse').click()
@@ -858,7 +868,7 @@ await test('a member gets a short menu', async () => {
   const page = await window.page({ on: true })
   await roomMenu(page, 'cousins', 'Switch this room on')
   await page.getByText('Dragoș').click({ button: 'right' })
-  assert.deepEqual((await page.locator('#menu button').allInnerTexts()).map((text) => text.trim()).slice(1), ['Details…'])
+  assert.deepEqual((await page.locator('#menu button').allInnerTexts()).map((text) => text.trim()).slice(2), ['Details…'])
   await page.locator('#menu').getByText('Details…').click()
   await see(page, 'Owner')
   assert.equal(await page.locator('dialog select, dialog input').count(), 0)

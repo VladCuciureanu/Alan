@@ -113,6 +113,55 @@ fn a_later_room_of_the_same_name_takes_nothing_away() {
 }
 
 #[test]
+fn members_have_an_address_of_their_own_name() {
+    let given = |all: &[(u8, &str)], given: &[Site]| {
+        let mut list = members(1, &[]);
+        list.members = all.iter().map(|(n, name)| member_named(id(*n), name)).collect();
+        list.sites = sites(1, given);
+        rooms(1, list)
+    };
+    let shown = |r: &Rooms| -> Vec<(u8, String)> {
+        let own = &r.own_names()[&id(ROOM)];
+        let name = |n: u8| own.get(&id(n)).map(|name| (n, name.replace(".treehouse", "")));
+        (1..=9).filter_map(name).collect()
+    };
+    let is = |r: &Rooms, wanted: &[(u8, &str)]| {
+        let wanted: Vec<_> = wanted.iter().map(|(n, name)| (*n, name.to_string())).collect();
+        assert_eq!(shown(r), wanted);
+    };
+
+    let r = given(&[(1, "Vlad"), (2, "Ștefan Pop!"), (3, "李")], &[]);
+    is(&r, &[(1, "vlad"), (2, "stefan-pop")]);
+    let names = r.visible_names(NOW);
+    assert_eq!(ask(&names, "stefan-pop.treehouse.alan", 1), (0, Some(ip(2))));
+    assert_eq!(ask(&names, "vlad.treehouse.alan", 1), (0, Some(ip(1))));
+    assert_eq!(ask(&names, "vlad.alan", 1), NXDOMAIN);
+
+    // The order of the list decides, and whoever comes later changes nothing for the others.
+    let four = [(5, "vlad"), (1, "Vlad"), (2, "VLAD"), (3, "Vlad 2")];
+    is(
+        &given(&four[..3], &[]),
+        &[(1, "vlad-2"), (2, "vlad-3"), (5, "vlad")],
+    );
+    is(
+        &given(&four, &[]),
+        &[(1, "vlad-2"), (2, "vlad-3"), (3, "vlad-2-2"), (5, "vlad")],
+    );
+
+    // What somebody gave on purpose comes first.
+    let r = given(&[(1, "Vlad"), (2, "Map")], &[site("map", 1), site("vlad", 1)]);
+    is(&r, &[(1, "vlad"), (2, "map-2")]);
+    let names = r.visible_names(NOW);
+    assert_eq!(ask(&names, "map.treehouse.alan", 1), (0, Some(ip(1))));
+    assert_eq!(ask(&names, "map-2.treehouse.alan", 1), (0, Some(ip(2))));
+
+    // One label, however long
+    let long = "a".repeat(32);
+    let r = given(&[(1, &long), (2, &long)], &[]);
+    is(&r, &[(1, &long), (2, &("a".repeat(30) + "-2"))]);
+}
+
+#[test]
 fn hostile_queries() {
     let names = state().visible_names(NOW);
     let good = query("game.treehouse.alan", 1);

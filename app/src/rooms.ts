@@ -4,7 +4,7 @@ import { address } from './games.ts'
 import { mayCreate } from './desks.ts'
 import { createDialog, hostDialog, inviteDialog } from './dialogs.ts'
 import { joinDialog } from './join.ts'
-import { memberDialog, memberIcon, memberItems } from './member.ts'
+import { memberDialog, memberIcon, memberItems, pagesOf } from './member.ts'
 import { type Items, moreButton, openMenu } from './menu.ts'
 import type { Member, Room } from './model.ts'
 import { addButton, button, copy, hintText, icons } from './parts.ts'
@@ -111,7 +111,7 @@ function memberRow(room: Room, member: Member, open: boolean) {
   const who = clean(member.name)
   const mine = member.id === app.state!.me.id
   const relayed = member.path === 'relayed'
-  const pages = room.sites.filter((site) => site.device === member.id)
+  const pages = pagesOf(room, member)
   const visit = () => (pages[0] && open ? void openName(pages[0].full, pages[0].https) : memberDialog(room, member))
   const items = () => memberItems(room, member, open)
   return h(
@@ -143,7 +143,7 @@ function memberRow(room: Room, member: Member, open: boolean) {
 /** What a member offers: pages with a name, and games with an address. */
 function things(room: Room, member: Member, open: boolean) {
   const mine = member.id === app.state!.me.id
-  const pages = room.sites.filter((site) => site.device === member.id)
+  const pages = pagesOf(room, member)
   const WEB = [80, 443]
   const games = room.hosted.filter((game) => game.by === member.id && !(pages.length > 0 && game.ports[0] && WEB.includes(game.ports[0].port)))
   return [

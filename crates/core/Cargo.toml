@@ -14,5 +14,6 @@ serde_json.workspace = true
 hpke = { version = "0.15.3", default-features = false, features = ["alloc", "x25519", "aes"] }
 rand_core = "0.10"
 sha2 = "0.11"
+unicode-normalization = "0.1.26"
 unicode-security = "0.1.2"
 uuid = { version = "1", default-features = false, features = ["serde"] }

@@ -30,6 +30,11 @@ impl Rooms {
             peer.rooms.contains_key(room).then_some(peer.ip)
         };
         let mut names = BTreeMap::new();
+        for (room, own) in self.own_names() {
+            for (device, name) in own {
+                address(&device, &room).map(|ip| names.insert(name, ip));
+            }
+        }
         for (room, sites) in self.sites() {
             for site in sites {
                 if let Some(ip) = address(&site.device, &room) {

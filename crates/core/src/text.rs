@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, ops::RangeInclusive};
 
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use unicode_security::confusable_detection::skeleton;
 
 use crate::{Refused, Result};
@@ -83,6 +84,32 @@ pub fn clean_display_name(typed: &str) -> Option<String> {
     let short: String = words.join(" ").chars().take(MAX_NAME).collect();
     let name = short.trim_end().to_string();
     check_display_name(&name).is_ok().then_some(name)
+}
+
+/// What a display name becomes in an address: "Ștefan Pop" is `stefan-pop`. `None` if no Latin letter or digit is in it.
+pub fn slug(name: &str) -> Option<String> {
+    let plain: String = name.nfd().filter(|c| !is_combining_mark(*c)).collect();
+    let plain = plain.to_lowercase();
+    let words = plain.split(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    let slug = shortened(&words.join("-"), MAX_NAME);
+    (!slug.is_empty()).then_some(slug)
+}
+
+/// The first name of `slug`, `slug-2`, `slug-3` ... that is not in use.
+pub fn first_unused(slug: &str, used: &BTreeSet<String>) -> String {
+    let mut name = slug.to_string();
+    let mut n = 2;
+    while used.contains(&name) {
+        let end = format!("-{n}");
+        name = shortened(slug, MAX_NAME - end.len()) + &end;
+        n += 1;
+    }
+    name
+}
+
+fn shortened(slug: &str, max: usize) -> String {
+    slug[..slug.len().min(max)].trim_end_matches('-').to_string()
 }
 
 /// Two display names with the same result look alike to a person, or nearly.
