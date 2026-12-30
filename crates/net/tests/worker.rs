@@ -203,15 +203,15 @@ async fn the_life_of_a_room() {
     assert_eq!(two.state()["rooms"][0]["may"]["remove"], false);
 
     // Names, `only`, removal.
-    let entry = json!({"do": "set_site", "room": home, "name": "game", "device": three.id, "short": true});
+    let entry = json!({"do": "set_site", "room": home, "name": "game", "device": three.id});
     assert_eq!(code(two.ask(entry.clone()).await), "not_allowed");
     let site = one.ask(entry).await.unwrap()["site"].clone();
     let knows = |name: &str| two.book().names().iter().any(|(n, _)| n == name);
-    until(5, "the name is known", || knows("game.home") && knows("game")).await;
+    until(5, "the name is known", || knows("game.home")).await;
     let changed = json!({"do": "set_site", "room": home, "site": site, "name": "play", "device": three.id});
     one.ask(changed).await.unwrap();
     until(5, "the name has changed", || {
-        knows("play.home") && !knows("game.home") && !knows("play")
+        knows("play.home") && !knows("game.home")
     })
     .await;
     one.ask(json!({"do": "remove_site", "room": home, "site": site}))
@@ -521,9 +521,9 @@ async fn two_front_desks_at_once() {
     };
     assert_ne!(shown(&two.id), shown(&three.id));
 
-    // The same short name in both rooms: this device shows the longer form for both.
+    // The same name in both rooms
     for (by, room) in [(&one, &here), (&host, &there)] {
-        let site = json!({"do": "set_site", "room": room, "name": "map", "device": by.id, "short": true});
+        let site = json!({"do": "set_site", "room": room, "name": "map", "device": by.id});
         by.ask(site).await.unwrap();
     }
     let names = |d: &Device| {
@@ -535,11 +535,6 @@ async fn two_front_desks_at_once() {
     };
     until(5, "both are known", || {
         names(&one).iter().filter(|n| n.starts_with("map.")).count() == 2
-    })
-    .await;
-    assert!(!names(&one).contains(&"map".to_string()));
-    until(5, "elsewhere it is short", || {
-        names(&two).contains(&"map".to_string())
     })
     .await;
 
@@ -700,7 +695,7 @@ async fn the_front_desk_sees_no_name() {
     two.on().await;
     connected(&[&one, &two]).await;
     until(15, "two is listed", || listed(&one, &home) == 2).await;
-    let site = json!({"do": "set_site", "room": home, "name": "gnusite", "device": two.id, "short": true});
+    let site = json!({"do": "set_site", "room": home, "name": "gnusite", "device": two.id});
     one.ask(site).await.unwrap();
     let game =
         json!({"do": "host", "room": home, "label": "Lemurgame", "ports": [{"proto": "udp", "port": 3979}]});

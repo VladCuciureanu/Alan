@@ -175,9 +175,6 @@ pub struct Site {
     pub id: Uuid,
     pub name: String,
     pub device: Id,
-    /// Also has a name without the room in it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub short: bool,
     #[serde(flatten)]
     pub more: More,
 }

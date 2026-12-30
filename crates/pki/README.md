@@ -1,6 +1,6 @@
 # alan-pki
 
-Issues the certificates behind `https://my-game.alan`. Its authority can only vouch for names under `.alan`: the limit
+Issues the certificates behind `https://my-game.treehouse.alan`. Its authority can only vouch for names under `.alan`: the limit
 is part of the root certificate itself, so browsers refuse anything else, even if a key is stolen.
 
 Only whoever runs `https://` sites in Alan needs this, for friends who agree to trust the root. The public installer contains no root.
@@ -25,17 +25,17 @@ Keep the folder outside of any Git repository. Files with a key can be read by y
 3. Write the list of servers, for example `C:\alan-ca\servers.txt`. Folders may be relative to the list:
 
        # name[, name...] = folder for server.pem
-       my-game.alan = C:\gateways\my-game\tls
-       books.alan, library.private.alan = C:\gateways\books\tls
+       my-game.treehouse.alan = C:\gateways\my-game\tls
+       books.home.alan, library.home.alan = C:\gateways\books\tls
 
 4. Issue them all:
 
        target\release\alan-pki.exe renew-all --dir C:\alan-ca --list C:\alan-ca\servers.txt
 
-`issue --dir C:\alan-ca --name my-game.alan --out C:\gateways\my-game\tls` does the same for a single server, and always
+`issue --dir C:\alan-ca --name my-game.treehouse.alan --out C:\gateways\my-game\tls` does the same for a single server, and always
 replaces the `server.pem` there.
 
-Names are `<short>.alan` or `<entry>.<room>.alan`, in lower case. There are no wildcards: a server gets exactly the names
+Names are `<entry>.<room>.alan`, in lower case. There are no wildcards: a server gets exactly the names
 it needs. International names (`xn--`) are refused, because they can imitate others.
 
 **For the server:** give it `server.pem` as certificate and as key. In Docker, mount the folder and not the file, or the

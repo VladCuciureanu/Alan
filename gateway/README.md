@@ -7,7 +7,7 @@ list of things. It reaches only these, and offers players nothing else.
 copy, written so that a coding agent can follow it too. The folder `private` here is a finished gateway for one website, for example a book server of
 your own, see "One website".
 
-The examples use a made-up game, `my-game`. Its server listens on port 47624, and its website is `https://my-game.alan`.
+The examples use a made-up game, `my-game`. Its server listens on port 47624, and its website is `https://my-game.treehouse.alan`.
 
 `GAME_PORTS` lists what a game needs, separated by commas:
 
@@ -61,7 +61,7 @@ This puts one website into a room, without a project around it. A room with nobo
        docker network create --internal alan-books
 
 2. **Room and invite.** Create a room in the app and copy an invite link.
-3. **Certificate.** Make one for `books.alan`, see "Certificates".
+3. **Certificate.** Make one for `books.<room>.alan`, see "Certificates".
 4. **Settings.** Copy the folder `private` to a new one beside it, and in that `.env.example` to `.env`. Each copy has its own `LABEL`, `ALAN_PORT` and `GAME_NETWORK`.
    `ALAN_CONTROL` is the address of the room's front desk, such as `https://desk.example.com`, and the invite goes to `ALAN_JOIN`.
 5. **Router.** Forward the UDP port `ALAN_PORT` to this PC, same port outside and inside. Every gateway has its own. Without this it
@@ -75,7 +75,7 @@ This puts one website into a room, without a project around it. A room with nobo
 
 7. When the app shows the gateway in the room, empty `ALAN_JOIN` in `.env`. The invite is used up. The device's key is in the volume
    `alan-gateway-<LABEL>_state`: **do not delete it,** or the gateway gets a new address.
-8. **Name.** Add the name `books` in the room's settings, for the gateway's device, and tick "Also short".
+8. **Name.** Add the name `books` in the room's settings, for the gateway's device. It becomes `books.<room>.alan`.
 
 The gateway's address is the one that starts with `10.213.`:
 

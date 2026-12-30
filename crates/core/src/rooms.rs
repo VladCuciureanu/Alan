@@ -183,8 +183,6 @@ pub struct CurrentSite {
     pub name: String,
     /// Such as `map.treehouse`.
     pub full: String,
-    /// Such as `map`, unless another room here wants the same.
-    pub short: Option<String>,
 }
 
 /// Who may talk to this device now, and through which rooms.
@@ -676,28 +674,18 @@ impl Rooms {
     /// The names of all rooms, whether a room is on or not: a switch must not change what a name stands for.
     pub fn sites(&self) -> BTreeMap<Id, Vec<CurrentSite>> {
         let rooms = self.names_of_rooms(with_dash);
-        let mut wanted: BTreeMap<String, usize> = BTreeMap::new();
         let mut all = BTreeMap::new();
         for (room, room_name) in self.rooms.iter().zip(rooms) {
             let sites = room.sites();
             let names: Vec<String> = sites.iter().map(|s| s.name.clone()).collect();
-            let shown = sites.iter().zip(numbered(&names, with_dash)).map(|(site, name)| {
-                let short = site.short.then(|| name.clone());
-                short
-                    .iter()
-                    .for_each(|s| *wanted.entry(s.clone()).or_default() += 1);
-                CurrentSite {
-                    id: site.id,
-                    device: site.device,
-                    full: format!("{name}.{room_name}"),
-                    name,
-                    short,
-                }
+            let shown = sites.iter().zip(numbered(&names, with_dash));
+            let shown = shown.map(|(site, name)| CurrentSite {
+                id: site.id,
+                device: site.device,
+                full: format!("{name}.{room_name}"),
+                name,
             });
             all.insert(room.id, shown.collect::<Vec<_>>());
-        }
-        for site in all.values_mut().flatten() {
-            site.short.take_if(|s| wanted[s] > 1);
         }
         all
     }
@@ -930,12 +918,6 @@ impl Room {
         label
             .filter(|l| check_visible(l, MAX_LABEL).is_ok())
             .unwrap_or_default()
-    }
-
-    /// The sites that shall also have a name without the room in it.
-    pub fn wishes_short(&self) -> BTreeSet<Uuid> {
-        let sites = self.sites().into_iter().filter(|s| s.short);
-        sites.map(|s| s.id).collect()
     }
 
     /// For the front desk: which room, rules and members documents this device has, 0 for none.

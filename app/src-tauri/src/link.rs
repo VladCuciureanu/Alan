@@ -140,7 +140,7 @@ pub fn address_of(name: &str, https: bool) -> Option<String> {
             && !label.ends_with('-')
     };
     let scheme = if https { "https" } else { "http" };
-    (labels.len() <= 2 && labels.iter().all(good)).then(|| format!("{scheme}://{name}/"))
+    (labels.len() == 2 && labels.iter().all(good)).then(|| format!("{scheme}://{name}/"))
 }
 
 #[cfg(test)]
@@ -262,8 +262,8 @@ mod tests {
     #[test]
     fn only_names_under_alan_are_opened() {
         assert_eq!(
-            address_of("my-game.alan", true).as_deref(),
-            Some("https://my-game.alan/")
+            address_of("my-game.treehouse.alan", true).as_deref(),
+            Some("https://my-game.treehouse.alan/")
         );
         assert_eq!(
             address_of("minecraft.treehouse.alan", false).as_deref(),
@@ -274,14 +274,15 @@ mod tests {
             ".alan",
             "example.com",
             "alan.example.com",
-            "example.com/.alan",
-            "user@evil.alan",
-            "a:80.alan",
-            "a b.alan",
-            "x.alan/..",
-            "x.alan\n",
-            "-a.alan",
-            "A.alan",
+            "my-game.alan",
+            "example.com/.treehouse.alan",
+            "user@evil.b.alan",
+            "a:80.b.alan",
+            "a b.c.alan",
+            "x.b.alan/..",
+            "x.b.alan\n",
+            "-a.b.alan",
+            "A.b.alan",
             "a.b.c.alan",
             "a..alan",
             "file:///c:/x.alan",

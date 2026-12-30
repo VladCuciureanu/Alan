@@ -293,7 +293,6 @@ export const en = {
   noNames: 'None yet. A name like minecraft.{room}.alan leads to one PC.',
   nameRemoved: '{name} is removed.',
   leadsTo: 'Leads to',
-  alsoShort: 'Also short: {name}',
   leadsToPc: '{name}’s PC',
   leadsToMachine: 'the server {name}',
   add: 'Add',
