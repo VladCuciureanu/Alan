@@ -114,7 +114,9 @@ export function steps(place: Place) {
       }
       const answer = await ask<{ desk: string; backup?: string }>({ do: 'add_desk', code })
       desk = answer.desk
-      if (answer.backup) backupDialog(t('backupOwner'), answer.backup, place.back)
+      // Until then, the same link shows it again
+      const kept = () => void ask({ do: 'backup_kept', desk }).catch(() => {})
+      if (answer.backup) backupDialog(t('backupOwner'), answer.backup, () => (kept(), place.back()))
       await until(() => deskOf(desk))
       go_('done')
     }, says)
@@ -201,6 +203,7 @@ export function steps(place: Place) {
     body: () => h('div', { 'data-key': step }, bodies[step]()),
     /** Whether something new may take the place of what is there. */
     ready: () => !task.busy && step !== 'done',
+    asks: () => step === 'confirm',
     take(given: Given, byClick = false) {
       opened = byClick
       return read(given)
@@ -251,7 +254,8 @@ let starting = false
 /** What came with a link or a file, as soon as nothing else is open. Says whether it was taken. */
 export function offer(given: Given) {
   const open = shown()
-  if (open?.ready()) {
+  // Any web page can open a link, also while the click on "Join" is on its way: it waits until this question is answered
+  if (open?.ready() && (given.file || !open.asks())) {
     void open.take(given)
     return true
   }
