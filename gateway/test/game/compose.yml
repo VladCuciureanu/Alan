@@ -1,0 +1,22 @@
+# A gateway for test.py, put together as GUIDE-FOR-AGENTS.md says: a game's ports, and a website of two parts.
+name: alan-gw-game
+
+services:
+  gateway:
+    extends: {file: ../../gateway.yml, service: gateway}
+    command: [--name, my-game, --label, My Game, --port, "${ALAN_PORT}", --external, "${ALAN_EXTERNAL:-auto}"]
+    environment:
+      GAME_HOST: my-game-server
+      GAME_PORTS: 11011-11013,47624,11100=11000,47624/udp,47700=47625/udp
+      BACKENDS: my-game-website:3000,my-game-client:8080
+    volumes:
+      - state:/state
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [internet, game]
+
+networks:
+  internet:
+  game: {name: alan-gw-game-game, external: true}
+
+volumes:
+  state:

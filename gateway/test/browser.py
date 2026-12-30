@@ -1,4 +1,4 @@
-"""Opens a page in a real Firefox that trusts /pki/root.crt, runs a script there, and prints what it returns.
+"""Opens a page in a real Firefox that trusts /state/authority.crt, runs a script there, and prints what it returns.
 
 browser.py URL SCRIPT        the script ends with done(value)
 """
@@ -6,7 +6,7 @@ import json, socket, subprocess, sys, tempfile, time
 url, script = sys.argv[1:]
 profile = tempfile.mkdtemp()
 subprocess.run(["certutil", "-N", "-d", f"sql:{profile}", "--empty-password"], check=True)
-subprocess.run(["certutil", "-A", "-d", f"sql:{profile}", "-n", "root", "-t", "C,,", "-a", "-i", "/pki/root.crt"], check=True)
+subprocess.run(["certutil", "-A", "-d", f"sql:{profile}", "-n", "root", "-t", "C,,", "-a", "-i", "/state/authority.crt"], check=True)
 open(profile + "/user.js", "w").write('user_pref("network.trr.mode", 5);\n')
 firefox = subprocess.Popen(["firefox-esr", "--headless", "--no-remote", "--profile", profile, "--marionette"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
