@@ -101,7 +101,7 @@ export function steps(place: Place) {
     const { kind } = found!
     const says: Record<string, string> = Object.fromEntries(AWAY.map((one) => [one, t('deskAway')]))
     // What a device without a room hears about any invite that is used up, withdrawn or too old
-    if (kind === 'invite') says.not_allowed = t('inviteDead')
+    if (kind === 'invite') says.not_allowed = says.used = says.expired = t('inviteDead')
     await task.run(async () => {
       if (kind === 'invite' || kind === 'room_backup') {
         const { room = '' } = await ask<{ room?: string }>({ do: kind === 'invite' ? 'join' : 'restore_room', code })
