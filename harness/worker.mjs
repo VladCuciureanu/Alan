@@ -1,6 +1,8 @@
 // Runs a front desk on this PC for tests.
 //
-//     node worker.mjs [port]
+//     node worker.mjs [port] [address]
+//
+// The address is for the link, if something else stands in front of the port.
 //
 // Its data goes to harness/run/, which Git ignores, and starts empty. So does the link that makes somebody its owner:
 // harness/run/worker-<port>/setup-link. The key in it is public knowledge, 32 times the same byte.
@@ -9,7 +11,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { newSetup, setupLink, waitForDesk } from '../worker/scripts/link.mjs'
 
-const [port = '8791'] = process.argv.slice(2)
+const [port = '8791', address = `http://127.0.0.1:${port}`] = process.argv.slice(2)
 const folder = fileURLToPath(new URL('../worker/', import.meta.url))
 const data = fileURLToPath(new URL(`run/worker-${port}`, import.meta.url))
 if (!process.env.KEEP) rmSync(data, { recursive: true, force: true })
@@ -28,7 +30,6 @@ const child = spawn(
 )
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill())
 child.on('exit', (code) => process.exit(code ?? 1))
-const address = `http://127.0.0.1:${port}`
-const about = await waitForDesk(address, 60, setting)
+const about = await waitForDesk(`http://127.0.0.1:${port}`, 60, setting)
 if (about) writeFileSync(`${data}/setup-link`, setupLink(about.desk, secret, address))
 console.log(about ? `Setup link: ${data}/setup-link` : 'The front desk does not answer.')

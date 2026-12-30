@@ -4,9 +4,10 @@ WORKDIR /w
 COPY Cargo.toml Cargo.lock ./
 COPY crates/core crates/core
 COPY crates/net crates/net
+COPY crates/pki crates/pki
 COPY harness/evil harness/evil
 # The other members of the workspace are not needed here.
-RUN sed -i 's/^members = .*/members = ["crates\/core", "crates\/net"]/; s/^exclude = .*/exclude = ["harness"]/' Cargo.toml
+RUN sed -i 's/^members = .*/members = ["crates\/core", "crates\/net", "crates\/pki"]/; s/^exclude = .*/exclude = ["harness"]/' Cargo.toml
 # Cargo compares dates, and the cache is shared: without new dates, a program made from other sources would be kept.
 RUN --mount=type=cache,id=alan-net-cargo,target=/usr/local/cargo/registry \
     --mount=type=cache,id=alan-net-target,target=/target \

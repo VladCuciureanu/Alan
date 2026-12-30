@@ -1,4 +1,4 @@
-"""Alan in containers, with the control service running on this PC. Needs Docker, Node and Python 3.
+"""Alan in containers, with the front desk running on this PC. Needs Docker, Node and Python 3.
 
     python run.py                runs every step and removes everything again
     python run.py --as-built     with the images of the last run, whatever the sources say now
@@ -10,146 +10,26 @@ Containers: one (created the rooms), two (hosts OpenTTD), three (another room), 
 network of its own), attacker (a member without a filter), outsider (a stranger without a filter). Every name starts
 with alan-net-.
 """
-import base64, datetime, json, os, pathlib, re, shutil, subprocess, sys, time
+import datetime, json, re, shutil, subprocess, sys, time
 
-HERE = pathlib.Path(__file__).resolve().parent
+from lab import HERE, Lab, check, docker, end, report, until
+
 RUN = HERE / "run"
-PORT = 8792
-CONTROL = f"http://host.docker.internal:{PORT}"
 BROADCAST = "10.213.255.255"
-fails, worker, alan = [], None, ""
+(RUN / "caps").mkdir(parents=True, exist_ok=True)
+lab = Lab("alan-net", RUN, 8793, "lan", {})
+lab.tools = ["-v", f"{RUN / 'caps'}:/caps"]
+folder, logs, ask, want, state, room_of = lab.folder, lab.logs, lab.ask, lab.want, lab.state, lab.room_of
+tool, tool_ok, background, invite, switch_on = lab.tool, lab.tool_ok, lab.background, lab.invite, lab.switch_on
 
 
-def sh(*args, timeout=110, ok=True, quiet=True):
-    r = subprocess.run([str(a) for a in args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    if ok and r.returncode:
-        raise SystemExit(f"{' '.join(map(str, args))[:300]}\n{r.stdout}{r.stderr}")
-    return r.stdout.strip()
-
-
-def docker(*args, **k): return sh("docker", *args, **k)
-
-
-def check(what, good):
-    print(("PASS  " if good else "FAIL  ") + what, flush=True)
-    if not good: fails.append(what)
-    return good
-
-
-def until(seconds, condition):
-    """Seconds until it is true, or None."""
-    start = time.time()
-    while time.time() - start < seconds:
-        if condition(): return round(time.time() - start, 1) or 0.1
-        time.sleep(0.3)
-
-
-def folder(n):
-    f = RUN / "nodes" / n
-    f.mkdir(parents=True, exist_ok=True)
-    return f
-
-
-# The control service on this PC
-
-def start_worker(keep=False):
-    global worker
-    env = {**os.environ, "KEEP": "1" if keep else ""}
-    worker = subprocess.Popen(["node", str(HERE / "worker.mjs"), str(PORT), alan, admin], env=env,
-                              stdout=open(RUN / "worker.log", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    ready = until(60, lambda: "ok" in sh("curl", "-s", "-m", "2", f"http://127.0.0.1:{PORT}/v1/health", ok=False))
-    if not ready: raise SystemExit("the control service does not start: see run/worker.log")
-
-
-def stop_worker():
-    global worker
-    if worker is None: return
-    if os.name == "nt": sh("taskkill", "/T", "/F", "/PID", worker.pid, ok=False)
-    else: worker.terminate()
-    worker.wait()
-    worker = None
-
-
-# Containers
-
-def clean():
-    names = docker("ps", "-aq", "--filter", "name=^/alan-net-").split()
-    if names: docker("rm", "-f", *names)
-    for net in docker("network", "ls", "-q", "--filter", "name=^alan-net-").split(): docker("network", "rm", net, ok=False)
-
-
-def alan_once(n, *args): return docker("run", "--rm", "--name", f"alan-net-{n}-once", "-v", f"{folder(n)}:/state",
-                                      "alan-net-node", *args)
-
-
-BOX = ["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", "--sysctl", "net.ipv4.ip_forward=0"]
-
-
-def node(n, *args, entry="alan", extra=()):
-    docker("rm", "-f", f"alan-net-{n}-tools", f"alan-net-{n}", ok=False)
-    docker("run", "-d", "--name", f"alan-net-{n}", "--network", "alan-net-lan", *BOX, "-v", f"{folder(n)}:/state", *extra,
-           "--entrypoint", entry, "alan-net-node", *args)
-    docker("run", "-d", "--name", f"alan-net-{n}-tools", "--network", f"container:alan-net-{n}", "--cap-add", "NET_RAW",
-           "-v", f"{HERE / 'tools'}:/tools:ro", "-v", f"{RUN / 'caps'}:/caps", "alan-net-tools")
-
-
-def daemon(n, on=True):
-    fixed = ["--port", "4243"] if n == "one" else []
-    node(n, "daemon", "--state", "/state", "--control", CONTROL, *fixed)
-    if not until(15, lambda: "at /run" in logs(n)): raise SystemExit(logs(n))
-    if on: switch_on(n)
-
-
-def switch_on(n):
-    # The one that switches on must stay connected.
-    docker("exec", "-d", f"alan-net-{n}", "alan", "ctl", "--hold", '{"do":"on"}')
-    if not until(30, lambda: state(n)["power"] == "on"): raise SystemExit(f"{n} does not switch on\n{logs(n)}")
-
-
-def logs(n): return subprocess.run(["docker", "logs", f"alan-net-{n}"], capture_output=True, text=True, encoding="utf-8").stderr
-
-
-def ask(n, do, **fields):
-    out = docker("exec", f"alan-net-{n}", "alan", "ctl", json.dumps({"do": do, **fields}), ok=False)
-    return json.loads(out) if out else {"ok": False, "error": "no answer"}
-
-
-def want(n, do, **fields):
-    a = ask(n, do, **fields)
-    if not a["ok"]: raise SystemExit(f"{n}: {do}: {a}")
-    return a
-
-
-def state(n): return want(n, "hello", protocol=1)["state"]
-
-
-def tool(n, *args, **k): return docker("exec", f"alan-net-{n}-tools", *args, ok=False, **k)
-
-
-def tool_ok(n, *args): return subprocess.run(["docker", "exec", f"alan-net-{n}-tools", *args], capture_output=True, timeout=100).returncode == 0
-
-
-def background(n, *args): docker("exec", "-d", f"alan-net-{n}-tools", *args)
-
-
-def room_of(n, room): return next(r for r in state(n)["rooms"] if r["id"] == room)
+def daemon(n, on=True): lab.daemon(n, *(["--port", "4243"] if n == "one" else []), on=on)
 
 
 def online(n, room): return {m["name"]: m["path"] for m in room_of(n, room)["members"] if m["online"] and m["path"] != "none"}
 
 
 def dropped(n): return want(n, "stats")["dropped"]
-
-
-def join(n, link, name, on=True):
-    daemon(n, on=False)
-    want(n, "set_name", name=name)
-    a = want(n, "join", code=link)
-    if on: switch_on(n)
-    return a["room"]
-
-
-def invite(n, room): return want(n, "invite", room=room, label="", hours=24)["link"]
 
 
 def finds(n, game): return tool_ok(n, "python3", "/tools/discover.py", ip[n], "--bcast", BROADCAST, "--expect", ip[game])
@@ -202,44 +82,40 @@ def report(title): print(f"\n== {title}", flush=True)
 
 
 args = sys.argv[1:]
-clean()
+lab.clean()
 if args == ["clean"]: sys.exit()
 shutil.rmtree(RUN / "nodes", ignore_errors=True); shutil.rmtree(RUN / "caps", ignore_errors=True)
 (RUN / "caps").mkdir(parents=True); (RUN / "worker.log").write_text("")
 for image in () if "--as-built" in args else ("node", "tools", "openttd"):
-    print("building", image, flush=True)
-    docker("build", "-q", "-t", f"alan-net-{image}", "-f", HERE / f"images/{image}.Dockerfile", HERE.parent, timeout=1800)
+    lab.build(image, HERE / f"images/{image}.Dockerfile")
 ip = {}
 try:
     docker("network", "create", "alan-net-lan")
     docker("network", "create", "--internal", "alan-net-web")
-    alan = alan_once("one", "alan-key", "create", "--state", "/state")
-    admin = alan_once("one", "id", "--state", "/state")
-    start_worker()
+    setup = lab.start_desk()
 
     report("rooms and invites")
-    print(alan_once("one", "alan-key", "publish", "--state", "/state", "--control", CONTROL, "--creator", admin))
     daemon("one", on=False)
+    want("one", "add_desk", code=setup)
     want("one", "set_name", name="One")
     home, other = want("one", "create_room", name="home")["room"], want("one", "create_room", name="other")["room"]
     links = [invite("one", home) for _ in range(3)]
     link_three = invite("one", other)
     docker("stop", "-t", "3", "alan-net-one")
-    check("two joins while the creator is offline", join("two", links[0], "Two") == home)
-    check("so does the later attacker", join("attacker", links[1], "Attacker") == home)
+    check("two joins while the creator is offline", lab.join("two", links[0], "Two") == home)
+    check("so does the later attacker", lab.join("attacker", links[1], "Attacker") == home)
     check("they connect without the creator", until(40, lambda: "Attacker" in online("two", home) and "Two" in online("attacker", home)))
     daemon("one")
     check("the creator connects to both", until(40, lambda: len(online("one", home)) == 2))
     daemon("three", on=False)
     a = ask("three", "join", code=links[0])
     check(f"an invite works once ({a.get('error')})", not a["ok"])
-    check("a third joins another room", join("three", link_three, "Three") == other)
+    check("a third joins another room", lab.join("three", link_three, "Three") == other)
     check("two rooms at once with different members", until(40, lambda: list(online("one", other)) == ["Three"] and len(online("one", home)) == 2))
     print("paths seen by one:", online("one", home), online("one", other))
     ip = {n: state(n)["me"]["ip"] for n in ("one", "two", "three", "attacker")}
-    saved = lambda: json.dumps(json.loads((folder("three") / "rooms.json").read_text())["rooms"])
-    listed = lambda: base64.b64decode(json.loads(saved())[0]["members"]["payload"])
-    check("the creator has written the join into the list", until(20, lambda: b"Three" in listed()))
+    listed = lambda: next(m for m in room_of("three", other)["members"] if m["name"] == "Three")
+    check("everybody has an address in the room", listed()["full"] == "three.other.alan" and lab.look("one", "three.other.alan") == ip["three"])
 
     report("LAN discovery with the real game")
     docker("run", "-d", "--name", "alan-net-two-game", "--network", "container:alan-net-two", "alan-net-openttd")
@@ -258,27 +134,26 @@ try:
     report("gateway and names")
     docker("run", "-d", "--name", "alan-net-web-server", "--network", "alan-net-web", "nginx:alpine", "sh", "-c",
            'echo "Alan test page" > /usr/share/nginx/html/index.html; exec nginx -g "daemon off;"')
-    gateway = ["gateway", "--state", "/state", "--control", CONTROL, "--join", links[2], "--name", "web-server", "--port", "4242",
+    gateway = ["gateway", "--state", "/state", "--control", lab.control, "--join", links[2], "--name", "web-server", "--port", "4242",
                "--external", "auto", "--forward", "tcp:80=alan-net-web-server:80", "--label", "Web"]
-    node("gateway", *gateway)
+    lab.node("gateway", *gateway)
     docker("network", "connect", "alan-net-web", "alan-net-gateway")
     check("the gateway joins by itself", until(40, lambda: "web-server" in online("two", home)))
     m = next(m for m in room_of("one", home)["members"] if m["name"] == "web-server")
     ip["gateway"] = m["ip"]
     check("two opens the page through the gateway", until(15, lambda: page("two", m["ip"])))
-    want("one", "set_site", room=home, name="web", device=m["id"], short=False)
-    look = lambda n, name: docker("exec", f"alan-net-{n}", "getent", "ahostsv4", name, ok=False).split(" ")[0]
+    want("one", "set_site", room=home, name="web", device=m["id"])
+    look = lab.look
     check("web.home.alan is found by the system", until(10, lambda: look("two", "web.home.alan") == m["ip"]))
     check("ordinary names still work", look("two", "example.com") != "")
     check("the other room does not know the name", look("three", "web.home.alan") == "")
     dns = lambda n, *a: tool(n, "python3", "/tools/names.py", *a)
     check("the same answer by UDP and by TCP", dns("two", "web.home.alan") == dns("two", "web.home.alan", "tcp") == m["ip"])
     check("other domains are refused", dns("two", "example.com") == "error 5" and dns("two", "nope.alan") == "error 3")
-    want("one", "set_only", room=home, device=m["id"], only=[admin, state("two")["me"]["id"]])
+    want("one", "set_only", room=home, device=m["id"], only=[state(n)["me"]["id"] for n in ("one", "two")])
     check("`only` keeps the attacker from the gateway", until(5, lambda: "web-server" not in online("attacker", home)) and not page("attacker", m["ip"]))
     check("but not two", page("two", m["ip"]))
-    docker("restart", "-t", "3", "alan-net-gateway")
-    docker("restart", "-t", "0", "alan-net-gateway-tools")
+    lab.restart("gateway")
     check("a restarted gateway comes back without its invite", until(40, lambda: page("two", m["ip"])))
 
     report("own relays")
@@ -326,7 +201,7 @@ try:
                  and load("attacker", ip["two"], 10) > 100_000)
     check(f"they find each other through a public one within {took} s", took and took < 45)
     docker("start", "alan-net-one"); docker("restart", "-t", "0", "alan-net-one-tools")
-    until(15, lambda: ask("one", "hello", protocol=1)["ok"])
+    until(15, lambda: ask("one", "hello", protocol=2)["ok"])
     switch_on("one")
     took = until(120, lambda: own("two").get("own") and path("one", "Two"))
     check(f"and use the own one again {took} s after it is back", took and took < 45)
@@ -343,7 +218,7 @@ try:
     check("the open connection too", until(60, lambda: load("one", ip["two"], 10) > 100_000))
     as_root("two", "iptables", "-F")
     check("and it becomes direct again", until(90, lambda: path("one", "Two") == "direct"))
-    node("relay", "relay", "--state", "/state", "--control", CONTROL, "--join", invite("one", home))
+    lab.node("relay", "relay", "--state", "/state", "--control", lab.control, "--join", invite("one", home))
     check("a relay on its own joins and answers", until(30, lambda: tool("relay", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:3340/") == "200"))
     docker("rm", "-f", "alan-net-relay-tools", "alan-net-relay")
 
@@ -352,7 +227,7 @@ try:
     if "--relays" in args: raise SystemExit()
 
     report("a member without a filter")
-    evil = lambda: node("attacker", "/state", "/state/connected.json", entry="evil")
+    evil = lambda: lab.node("attacker", "/state", "/state/connected.json", entry="evil")
     connected = lambda n: json.loads((folder(n) / "connected.json").read_text() or "[]") if (folder(n) / "connected.json").exists() else []
     docker("rm", "-f", "alan-net-attacker-tools", "alan-net-attacker")
     evil()
@@ -392,7 +267,7 @@ try:
     ip["outsider"] = "10.213.66.66"
     refused = dropped("two").get("refused_connection", 0)
     capture(["one", "two"])
-    node("outsider", "/state", "/state/connected.json", "/state/own", ip["outsider"], entry="evil")
+    lab.node("outsider", "/state", "/state/connected.json", "/state/own", ip["outsider"], entry="evil")
     time.sleep(20)
     # The attacker, which refuses nobody, does not count.
     check(f"no honest device lets it in: {connected('outsider')}", not set(connected("outsider")) - {ip["attacker"]})
@@ -419,10 +294,10 @@ try:
     check(f"two answered it {len(times) - len(after)} times before, and for {max(after, default=0):.2f} s after the request", len(times) - len(after) > 40 and max(after, default=0) < 2)
     check("two still serves the others", finds("one", "two"))
 
-    report("the control service is away")
-    stop_worker()
+    report("the front desk is away")
+    lab.stop_desk()
     for n in ("one", "two"):
-        docker("restart", "-t", "3", f"alan-net-{n}"); docker("restart", "-t", "0", f"alan-net-{n}-tools")
+        lab.restart(n)
         switch_on(n)
     docker("restart", "-t", "0", "alan-net-two-game")
     check("known rooms connect after a restart", until(40, lambda: "Two" in online("one", home)))
@@ -435,13 +310,13 @@ try:
     docker("stop", "-t", "3", "alan-net-two")
     shutil.copy(folder("saved") / "rooms.json", folder("two") / "rooms.json")
     docker("start", "alan-net-two"); docker("restart", "-t", "0", "alan-net-two-tools"); docker("restart", "-t", "0", "alan-net-two-game")
-    until(10, lambda: ask("two", "hello", protocol=1)["ok"])
+    until(10, lambda: ask("two", "hello", protocol=2)["ok"])
     switch_on("two")
     names = lambda n: [m["name"] for m in room_of(n, home)["members"]]
     took = until(30, lambda: "Attacker" not in names("two"))
     check(f"two learns the newer list from another member, {took} s after the start", took)
-    start_worker(keep=True)
-    check("the problem disappears when the service is back", until(90, lambda: state("one")["problem"] is None))
+    lab.start_desk(keep=True)
+    check("the problem disappears when the front desk is back", until(90, lambda: state("one")["problem"] is None))
     docker("restart", "-t", "0", "alan-net-attacker")
     time.sleep(12)
     check("a restart does not help the removed member", not set(connected("attacker")) & {ip["one"], ip["two"]})
@@ -458,7 +333,6 @@ finally:
         for n in ("one", "two", "three", "gateway", "attacker"):
             try: (RUN / f"{n}.log").write_text(logs(n), encoding="utf-8")
             except Exception: pass
-        clean()
-    stop_worker()
-print(f"\n{len(fails)} failed" + "".join(f"\n  {f}" for f in fails))
-sys.exit(len(fails) > 0)
+        lab.clean()
+    lab.stop_desk()
+end()

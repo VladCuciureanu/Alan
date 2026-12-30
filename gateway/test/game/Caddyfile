@@ -1,0 +1,17 @@
+import /etc/caddy/common.caddy
+
+http://shop.home.alan:8080 {
+	bind 127.0.0.1
+	redir https://shop.home.alan{uri} 308
+}
+
+http://shop.home.alan:8443 {
+	import site
+	redir /play /play/ 308
+	handle_path /play/* {
+		reverse_proxy my-game-client:8080
+	}
+	handle {
+		reverse_proxy my-game-website:3000
+	}
+}

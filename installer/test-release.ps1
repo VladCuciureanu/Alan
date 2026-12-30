@@ -33,7 +33,7 @@ function Test-Refused([string] $what, [string] $why, [hashtable] $options) {
 function New-Installer([string] $folder, [string] $key, [string] $list = 'https://desk.example.com/updates.json', [string] $name = (Split-Path $Installer -Leaf)) {
     New-Item -ItemType Directory "$temp\$folder" | Out-Null
     Copy-Item -LiteralPath $Installer "$temp\$folder\$name"
-    $record = @{ sha256 = (Get-FileHash "$temp\$folder\$name").Hash; updateList = $list; updateKey = $key; public = $true }
+    $record = @{ sha256 = (Get-FileHash "$temp\$folder\$name").Hash; updateList = $list; updateKey = $key }
     [IO.File]::WriteAllText("$temp\$folder\$name.build.json", ($record | ConvertTo-Json))
     "$temp\$folder\$name"
 }
