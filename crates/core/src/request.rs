@@ -1,4 +1,4 @@
-//! The signature with which a device connects to a front desk.
+//! Signatures on requests to the control service.
 
 use data_encoding::HEXLOWER;
 use sha2::{Digest, Sha256};
@@ -26,7 +26,7 @@ pub fn sign(
     ]
 }
 
-/// Shows a front desk that `device` acts for whoever holds an invite.
+/// Shows the control service that a device it does not know holds an invite: `proof` in `POST /v1/device`.
 pub fn registration_proof(invite: &Secret, device: &Id) -> String {
     HEXLOWER.encode(&invite.sign(&registration_text(device)))
 }

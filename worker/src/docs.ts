@@ -1,10 +1,8 @@
-import { address, isHex, joiningMessage, prefixed, verify } from "./crypto";
+import { isHex, joiningMessage, prefixed, verify } from "./crypto";
 import { Refused } from "./errors";
 
 /** The signed documents, checked by the same rules as crates/core. */
 
-/** Every document says it. It rises only for what an older Alan must not ignore. */
-export const FORMAT = 3;
 /** Of an envelope as JSON without spaces. */
 export const MAX_ENVELOPE = 256 * 1024;
 export const MAX_MEMBERS = 250;
@@ -19,73 +17,61 @@ export interface Envelope {
 	sig: string;
 }
 
-interface Any {
-	format: number;
-}
-export interface Registry extends Any {
+export interface Registry {
 	version: number;
 	creators: string[];
 	banned: string[];
+	names: Record<string, { id: string; room: string }>;
 }
-export interface Room extends Any {
+export interface Room {
 	room: string;
 	version: number;
 	created_by: string;
 }
-export interface Rules extends Any {
+export interface Rules {
 	room: string;
 	version: number;
+	name: string;
 	admins: string[];
 	invite: Level;
 	remove: Exclude<Level, "members">;
 	names_by: Exclude<Level, "members">;
-	/** Sealed, like all that says what something is called: only members can read it. */
-	about: string;
+	relays: string[];
 }
 export interface Member {
 	id: string;
-	/** Sealed. */
 	name: string;
-	/** Which of the addresses that follow from the key counts in this room. */
-	ip_n: number;
-	/** The room's secret, for this device. */
-	lock: string;
+	ip: string;
+	/** Of the address key; checked in control.ts, which has it. */
+	ip_sig: string;
 	only?: string[];
 	/** A server or the like, not somebody's PC. Only for display. */
 	machine?: boolean;
 }
-export interface Members extends Any {
+export interface Members {
 	room: string;
 	version: number;
 	/** The version of the rules that it was made under. */
 	rules: number;
 	expires: number;
-	/** Names the room's secret without telling it. */
-	secret: string;
-	room_lock: string;
-	/** Sealed. */
-	older?: string;
 	members: Member[];
 	removed: string[];
 	closed_invites: string[];
-	/** Sealed. */
-	sites?: string;
+	names: Record<string, { id: string }>;
 }
-export interface Invite extends Any {
+export interface Invite {
 	room: string;
 	invite: string;
 	expires: number;
-	secret: string;
-	lock: string;
-	/** Sealed. */
-	label?: string;
+	label: string;
 }
-export interface Join extends Any {
+export interface Join {
 	room: string;
 	invite: string;
 	id: string;
-	/** Sealed. */
 	name: string;
+	ip: string;
+	ip_sig: string;
 	device_sig: string;
 	machine?: boolean;
 }
@@ -123,8 +109,10 @@ const signature: Check = (v) => form(isHex(v, 64));
 const text: Check = (v) => form(typeof v === "string");
 const whole: Check = (v) => form(Number.isInteger(v) && (v as number) >= 0);
 const yesNo: Check = (v) => form(typeof v === "boolean");
-const byte: Check = (v) => form(Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 255);
+const ip: Check = (v) => form(typeof v === "string" && IPV4.test(v));
 const who: Check = (v) => form(v === "owner" || v === "admins" || v === "members");
+const PART = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const IPV4 = new RegExp(`^${PART}\\.${PART}\\.${PART}\\.${PART}$`);
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
 	typeof v === "object" && v !== null && !Array.isArray(v);
@@ -133,12 +121,17 @@ const listOf =
 	(check: Check): Check =>
 	(v) =>
 		Array.isArray(v) ? v.forEach((entry) => check(entry)) : form(false);
+const mapOf =
+	(check: Check): Check =>
+	(v) =>
+		isObject(v) ? Object.values(v).forEach((entry) => check(entry)) : form(false);
 
-/** These fields; a name that ends in "?" may be left out. Others are what a later Alan has added. */
+/** Exactly these fields; a name that ends in "?" may be left out. */
 function shape(fields: Record<string, Check>): Check {
 	const known = new Map(Object.entries(fields).map(([k, c]) => [k.replace("?", ""), { c, optional: k.endsWith("?") }]));
 	return (v) => {
 		if (!isObject(v)) return form(false);
+		form(Object.keys(v).every((k) => known.has(k)));
 		for (const [k, { c, optional }] of known) {
 			if (Object.hasOwn(v, k)) c(v[k]);
 			else form(optional);
@@ -148,24 +141,30 @@ function shape(fields: Record<string, Check>): Check {
 
 const ids = listOf(id);
 const SHAPES: Record<Type, Check> = {
-	registry: shape({ version: whole, creators: ids, banned: ids }),
+	registry: shape({ version: whole, creators: ids, banned: ids, names: mapOf(shape({ id, room: id })) }),
 	room: shape({ room: id, version: whole, created_by: id }),
-	rules: shape({ room: id, version: whole, admins: ids, invite: who, remove: who, names_by: who, about: text }),
+	rules: shape({
+		room: id,
+		version: whole,
+		name: text,
+		admins: ids,
+		invite: who,
+		remove: who,
+		names_by: who,
+		relays: listOf(text),
+	}),
 	members: shape({
 		room: id,
 		version: whole,
 		rules: whole,
 		expires: whole,
-		secret: id,
-		room_lock: text,
-		"older?": text,
-		members: listOf(shape({ id, name: text, ip_n: byte, lock: text, "only?": ids, "machine?": yesNo })),
+		members: listOf(shape({ id, name: text, ip, ip_sig: signature, "only?": ids, "machine?": yesNo })),
 		removed: ids,
 		closed_invites: ids,
-		"sites?": text,
+		names: mapOf(shape({ id })),
 	}),
-	invite: shape({ room: id, invite: id, expires: whole, secret: id, lock: text, "label?": text }),
-	join: shape({ room: id, invite: id, id, name: text, device_sig: signature, "machine?": yesNo }),
+	invite: shape({ room: id, invite: id, expires: whole, label: text }),
+	join: shape({ room: id, invite: id, id, name: text, ip, ip_sig: signature, device_sig: signature, "machine?": yesNo }),
 };
 
 // ---- The content: the same checks, limits and order as in crates/core/src/documents.rs
@@ -174,36 +173,37 @@ const atMost = (list: { length: number }, max: number) => must(list.length <= ma
 const version = (v: number) => must(v >= 1 && v <= MAX_NUMBER, "bad_version");
 const time = (v: number) => must(v <= MAX_NUMBER, "bad_time");
 const signedBy = (expected: string, by: string) => must(expected === by, "wrong_signer");
+export const label = (v: string) => must(/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(v), "bad_name");
+
 function unique(list: string[]): Set<string> {
 	const set = new Set(list);
 	must(set.size === list.length, "duplicate");
 	return set;
 }
 
-// In front of the content: the start of the secret's id, a version and a nonce; behind it the seal.
-const HEAD = 8 + 8 + 12;
-const SEAL = 16;
-const LOCK = 32 + 32 + 16;
-const LONGEST = { about: 2048, name: 160, label: 288, relay: 288, sites: 32 * 1024, older: 32 * 1024 };
+// Control, invisible, text direction, private use, and every space but U+0020. The list of crates/core/src/text.rs.
+const HIDDEN = new RegExp(
+	"[\\0-\\x1f\\x7f-\\xa0\\xad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890\\u0891\\u08e2\\u115f\\u1160\\u1680\\u17b4\\u17b5" +
+		"\\u180b-\\u180f\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u2800\\u3000\\u3164\\ue000-\\uf8ff\\ufe00-\\ufe0f\\ufeff" +
+		"\\uffa0\\ufff0-\\uffff\\u{110bd}\\u{110cd}\\u{13430}-\\u{1343f}\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{10ffff}]",
+	"u",
+);
 
-/** All that can be said of a sealed text without the secret. `newest`: the highest version that it may be made for. */
-export function sealed(kind: keyof typeof LONGEST, v: string, newest: number) {
-	const good = () => {
-		if (v.length > Math.ceil((HEAD + LONGEST[kind] + SEAL) / 3) * 4) return false;
-		const bytes = decodeBase64(v);
-		const length = (bytes?.length ?? 0) - HEAD - SEAL;
-		if (!bytes || length <= 0 || length % 32 || length > LONGEST[kind]) return false;
-		const made = new DataView(bytes.buffer).getBigUint64(8);
-		return newest === 0 ? made === 0n : made >= 1n && made <= BigInt(newest);
-	};
-	must(good(), "bad_sealed");
+export function visible(v: string, max: number) {
+	const length = v.length <= 2 * max ? [...v].length : Infinity;
+	const good = length >= 1 && length <= max && !HIDDEN.test(v) && !/^ | $| {2}/.test(v);
+	must(good, "bad_display_name");
 }
-const lock = (v: string) => must(v.length < 200 && decodeBase64(v)?.length === LOCK, "bad_sealed");
 
-/** For the front desk's own setting; the rule of crates/core for relays. */
-export function isRelay(v: string): boolean {
+export function address(v: string) {
+	const [a, b, c, d] = v.split(".").map(Number);
+	const edge = (n: number) => n === 0 || n === 255;
+	must(a === 10 && b === 213 && !edge(c) && !edge(d), "bad_address");
+}
+
+export function relay(v: string) {
 	const match = /^https?:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?\/?$/.exec(v);
-	return !!match && Number(match[2]?.slice(1) ?? 443) <= 65535;
+	must(!!match && Number(match[2]?.slice(1) ?? 443) <= 65535, "bad_relay");
 }
 
 const CONTENT: { [T in Type]: (body: Payloads[T], by: string) => void } = {
@@ -211,6 +211,7 @@ const CONTENT: { [T in Type]: (body: Payloads[T], by: string) => void } = {
 		version(body.version);
 		unique(body.creators);
 		unique(body.banned);
+		Object.keys(body.names).forEach(label);
 	},
 	room(body, by) {
 		signedBy(body.room, by);
@@ -219,10 +220,13 @@ const CONTENT: { [T in Type]: (body: Payloads[T], by: string) => void } = {
 	rules(body, by) {
 		signedBy(body.room, by);
 		version(body.version);
+		label(body.name);
 		atMost(body.admins, 50);
 		unique(body.admins);
 		must(![body.remove, body.names_by].includes("members" as never), "bad_right");
-		sealed("about", body.about, body.version);
+		atMost(body.relays, 4);
+		unique(body.relays);
+		body.relays.forEach(relay);
 	},
 	members(body) {
 		version(body.version);
@@ -231,14 +235,13 @@ const CONTENT: { [T in Type]: (body: Payloads[T], by: string) => void } = {
 		atMost(body.members, MAX_MEMBERS);
 		atMost(body.removed, 500);
 		atMost(body.closed_invites, 1000);
-		lock(body.room_lock);
+		atMost(Object.keys(body.names), 100);
 		for (const m of body.members) {
-			sealed("name", m.name, body.version);
-			lock(m.lock);
+			visible(m.name, 32);
+			address(m.ip);
 		}
-		if (body.older !== undefined) sealed("older", body.older, body.version);
-		if (body.sites !== undefined) sealed("sites", body.sites, body.version);
 		const members = unique(body.members.map((m) => m.id));
+		unique(body.members.map((m) => m.ip));
 		unique(body.removed);
 		unique(body.closed_invites);
 		must(!body.removed.some((r) => members.has(r)), "contradiction");
@@ -246,15 +249,19 @@ const CONTENT: { [T in Type]: (body: Payloads[T], by: string) => void } = {
 			unique(m.only ?? []);
 			must(!m.only?.some((o) => o === m.id || !members.has(o)), "not_a_member");
 		}
+		for (const [name, entry] of Object.entries(body.names)) {
+			label(name);
+			must(members.has(entry.id), "not_a_member");
+		}
 	},
 	invite(body) {
 		time(body.expires);
-		lock(body.lock);
-		if (body.label !== undefined) sealed("label", body.label, 0);
+		if (body.label !== "") visible(body.label, 64);
 	},
 	join(body, by) {
 		signedBy(body.invite, by);
-		sealed("name", body.name, 0);
+		visible(body.name, 32);
+		address(body.ip);
 	},
 };
 
@@ -265,10 +272,7 @@ const countKeys = (v: unknown): number =>
 		? Object.values(v).reduce((sum: number, x) => sum + countKeys(x), Array.isArray(v) ? 0 : Object.keys(v).length)
 		: 0;
 
-const depth = (v: unknown): number =>
-	typeof v === "object" && v !== null ? 1 + Object.values(v).reduce((most: number, x) => Math.max(most, depth(x)), 0) : 0;
-
-/** JSON as crates/core reads it: no repeated keys, whole numbers up to 2^53-1, no half surrogates, not nested without end. */
+/** JSON as serde reads it: no repeated keys, whole numbers only, no half surrogates. */
 export function strictJson(bytes: Uint8Array, reason = "bad_payload"): unknown {
 	const form = (good: boolean) => must(good, reason);
 	let json: string;
@@ -286,9 +290,15 @@ export function strictJson(bytes: Uint8Array, reason = "bad_payload"): unknown {
 		if (colon) keys++;
 		return " ";
 	});
-	form(!/\d[.eE]|-/.test(rest) && keys === countKeys(value) && depth(value) < 128);
-	form((rest.match(/\d+/g) ?? []).every((n) => Number(n) <= MAX_NUMBER));
+	form(!/\d[.eE]|-/.test(rest) && keys === countKeys(value));
 	return value;
+}
+
+/** A request body with exactly these fields. */
+export function fieldsOf<K extends string>(bytes: Uint8Array, ...names: K[]): Record<K, unknown> {
+	const value = strictJson(bytes);
+	shape(Object.fromEntries(names.map((name) => [name, () => {}])))(value);
+	return value as Record<K, unknown>;
 }
 
 function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> | null {
@@ -319,16 +329,12 @@ export async function open<T extends Type>(type: T, value: unknown): Promise<Doc
 	const payload = decodeBase64(encoded) ?? refuse("bad_envelope");
 	must(await verify(by, sig, prefixed(`alan/v1/${type}\0`, payload)), "bad_signature");
 	const body = strictJson(payload);
-	const format = isObject(body) ? body.format : undefined;
-	form(typeof format === "number");
-	must(format === FORMAT, (format as number) < FORMAT ? "older_format" : "newer_format");
 	SHAPES[type](body);
 	CONTENT[type](body as Payloads[T], by);
 	if (type === "join") {
-		const { room, invite, id, device_sig } = body as Join;
-		must(await verify(id, device_sig, joiningMessage(room, invite, id)), "bad_signature");
+		const { room, invite, id, ip, device_sig } = body as Join;
+		must(await verify(id, device_sig, joiningMessage(room, invite, id, ip)), "bad_signature");
 	}
-	if (type === "members") unique(await Promise.all((body as Members).members.map((m) => address(m.id, m.ip_n))));
 	return { envelope: { type, payload: encoded, by, sig }, by, body: body as Payloads[T] };
 }
 

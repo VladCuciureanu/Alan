@@ -6,14 +6,12 @@ mod common;
 
 use alan_core::{
     Refused, Secret,
-    addresses::address,
+    addresses::Address,
     code::{InviteCode, encode_backup},
-    desk::{check_address, hello, open_hash, restore_proof},
-    documents::{FORMAT, Members, More, Registry, Rules, Who, check_relay},
+    documents::{Join, Members, NameEntry, Registry, Rules, ShortName, Who, check_address, check_relay},
     envelope::{Envelope, MAX_ENVELOPE, seal},
     request,
     rooms::Rooms,
-    sealed::Kind,
     text::{REFUSED_IN_DISPLAY_NAMES, check_display_name, check_name},
 };
 use common::*;
@@ -26,44 +24,41 @@ fn forge(kind: &str, payload: &Value, key: u8) -> Envelope {
 }
 
 fn registry() -> Registry {
+    let short = ShortName {
+        id: id(3),
+        room: id(ROOM),
+    };
     Registry {
-        format: FORMAT,
         version: 4,
         creators: vec![id(1)],
         banned: vec![id(9)],
-        more: More::new(),
+        names: [("mygame".to_string(), short)].into(),
     }
 }
 
 fn full_members() -> Members {
     let mut m = members(7, &[1, 2, 3]);
-    m.members[1] = member_named(id(2), "\u{218}tefan \u{1f3ae}");
     m.members[2].only = Some(vec![id(1)]);
     m.members[2].machine = true;
+    m.members[1].name = "Ștefan 🎮".into();
     m.removed = vec![id(8)];
     m.closed_invites = vec![id(0x21)];
-    m.sites = sites(6, &[site("minecraft", 3)]);
-    with_secret(m, 1)
-}
-
-/// So many lists in each other.
-fn nested(depth: usize) -> Value {
-    (1..depth).fold(json!([]), |inner, _| json!([inner]))
+    m.names = [("minecraft".to_string(), NameEntry { id: id(3) })].into();
+    m
 }
 
 fn valid() -> Vec<(&'static str, Envelope)> {
-    let mut later = full_members();
-    later
-        .more
-        .insert("colour".into(), json!({"a": [1, null, true, "x"]}));
-    later.members[0].more.insert("person".into(), json!("somebody"));
+    let mut rules = rules(3);
+    rules.relays = vec![
+        "http://relay.example:3340".into(),
+        "https://relay2.example/".into(),
+    ];
     vec![
         ("registry", sign(registry(), ALAN)),
         ("room", sign(room_doc(1), ROOM)),
-        ("rules", sign(rules(3), ROOM)),
+        ("rules", sign(rules, ROOM)),
         ("members signed by the room key", sign(full_members(), ROOM)),
         ("members signed by an admin", sign(full_members(), 2)),
-        ("members with what a later Alan has added", sign(later, 2)),
         ("invite", sign(invite(INVITE), ROOM)),
         ("join", sign(join(INVITE, 4), INVITE)),
         (
@@ -71,7 +66,7 @@ fn valid() -> Vec<(&'static str, Envelope)> {
             seal(
                 "room",
                 format!(
-                    "{{ \"version\": 1,\n \"created_by\": \"{}\", \"room\": \"{}\", \"format\": 3 }}",
+                    "{{ \"version\": 1,\n \"created_by\": \"{}\", \"room\": \"{}\" }}",
                     id(1),
                     id(ROOM)
                 )
@@ -218,10 +213,7 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
     let edit = |base: Value, path: &str, value: Value| {
         let mut base = base;
         let (parent, field) = path.rsplit_once('/').unwrap();
-        match base.pointer_mut(parent).unwrap() {
-            Value::Array(all) => all[field.parse::<usize>().unwrap()] = value,
-            object => object[field] = value,
-        }
+        base.pointer_mut(parent).unwrap()[field] = value;
         base
     };
     let room = serde_json::to_value(room_doc(1)).unwrap();
@@ -233,45 +225,11 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
     let hex = |n: u8| json!(id(n).to_string());
 
     let p = Refused::BadPayload;
-    let twice = edit(registry_, "/creators", json!([hex(1), hex(1)]));
-    bad("a creator twice", Refused::Duplicate, "registry", twice, ALAN);
-    for (name, value) in [
-        ("a fraction", json!(1.5)),
-        ("a negative number", json!(-1)),
-        ("2^53", json!(1u64 << 53)),
-    ] {
-        let payload = edit(room.clone(), "/extra", json!([value]));
-        bad(name, p, "room", payload, ROOM);
-    }
-    let deep = nested(127);
     bad(
-        "an addition that is nested too deeply",
+        "payload with an unknown field",
         p,
         "room",
-        edit(room.clone(), "/extra", deep),
-        ROOM,
-    );
-    let newer = edit(room.clone(), "/format", json!(4));
-    bad("a newer format", Refused::NewerFormat, "room", newer, ROOM);
-    let unreadable = json!({"format": 4, "all": "is different"});
-    bad(
-        "a newer format that looks different",
-        Refused::NewerFormat,
-        "members",
-        unreadable,
-        ROOM,
-    );
-    let older = edit(room.clone(), "/format", json!(2));
-    bad("an older format", Refused::OlderFormat, "room", older, ROOM);
-    let text = edit(room.clone(), "/format", json!("3"));
-    bad("a format as text", p, "room", text, ROOM);
-    let mut none = room.clone();
-    none.as_object_mut().unwrap().remove("format");
-    bad(
-        "a document of the first Alan, without a format",
-        p,
-        "room",
-        none,
+        edit(room.clone(), "/extra", json!(1)),
         ROOM,
     );
     let mut missing = room.clone();
@@ -301,7 +259,7 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
     );
     bad(
         "version 2^53",
-        p,
+        v_,
         "room",
         edit(room.clone(), "/version", json!(1u64 << 53)),
         ROOM,
@@ -339,107 +297,25 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         rules_.clone(),
         2,
     );
-    // What is sealed. `about` was made for version 1.
-    let good_name = list_["members"][0]["name"].as_str().unwrap().to_string();
-    let sealed_with = |change: &dyn Fn(&mut Vec<u8>)| {
-        let mut bytes = BASE64.decode(good_name.as_bytes()).unwrap();
-        change(&mut bytes);
-        json!(BASE64.encode(&bytes))
-    };
-    let long: String = "x".repeat(200);
-    let long = sealed(Kind::Label, None, 1, &long);
     for (name, value) in [
-        ("a name that is not sealed", json!("Vlad")),
-        ("a sealed name for a later version", sealed_with(&|b| b[15] = 8)),
-        ("a sealed name for version 0", sealed_with(&|b| b[15] = 0)),
+        ("an empty room name", ""),
+        ("a room name with upper-case letters", "Treehouse"),
+        ("a room name that starts with -", "-tree"),
+        ("a room name that ends with -", "tree-"),
+        ("a room name with a dot", "tree.house"),
         (
-            "a sealed name that is too short",
-            sealed_with(&|b| b.truncate(44)),
+            "a room name of 33 characters",
+            "a23456789012345678901234567890123",
         ),
-        (
-            "a sealed name whose length says something",
-            sealed_with(&|b| b.push(0)),
-        ),
-        ("a sealed name that is too long", json!(long)),
-        (
-            "a sealed name without padding",
-            json!(good_name.trim_end_matches('=')),
-        ),
-    ] {
-        let payload = edit(list_.clone(), "/members/0/name", value);
-        bad(name, Refused::BadSealed, "members", payload, ROOM);
-    }
-    for (name, path, value) in [
-        (
-            "a lock of another length",
-            "/members/0/lock",
-            json!(BASE64.encode(&[0; 79])),
-        ),
-        ("a lock for the room key that is none", "/room_lock", json!("")),
-        ("sites that are not sealed", "/sites", json!("game")),
-        ("older secrets that are not sealed", "/older", json!("x")),
     ] {
         bad(
             name,
-            Refused::BadSealed,
-            "members",
-            edit(list_.clone(), path, value),
+            Refused::BadName,
+            "rules",
+            edit(rules_.clone(), "/name", json!(value)),
             ROOM,
         );
     }
-    bad(
-        "sites are null",
-        p,
-        "members",
-        edit(list_.clone(), "/sites", json!(null)),
-        ROOM,
-    );
-    let short = edit(list_.clone(), "/secret", json!("ab"));
-    bad("a secret with a short name", p, "members", short, ROOM);
-    let rules_later = edit(rules_.clone(), "/about", json!(sealed(Kind::About, None, 2, "x")));
-    bad(
-        "rules sealed for a later version",
-        Refused::BadSealed,
-        "rules",
-        rules_later,
-        ROOM,
-    );
-    let label = edit(
-        invite_.clone(),
-        "/label",
-        json!(sealed(Kind::Label, None, 1, "x")),
-    );
-    bad(
-        "a label with a version",
-        Refused::BadSealed,
-        "invite",
-        label,
-        ROOM,
-    );
-    let label = edit(invite_.clone(), "/label", json!("for Ana"));
-    bad(
-        "a label that is not sealed",
-        Refused::BadSealed,
-        "invite",
-        label,
-        ROOM,
-    );
-    let lock = edit(invite_.clone(), "/lock", json!("AAAA"));
-    bad(
-        "an invite with a short lock",
-        Refused::BadSealed,
-        "invite",
-        lock,
-        ROOM,
-    );
-    let name = edit(join_.clone(), "/name", json!("Ana"));
-    bad(
-        "a join with an open name",
-        Refused::BadSealed,
-        "join",
-        name,
-        INVITE,
-    );
     bad(
         "members may remove",
         Refused::BadRight,
@@ -469,19 +345,50 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         edit(rules_.clone(), "/admins", twice),
         ROOM,
     );
+    bad(
+        "a relay with another scheme",
+        Refused::BadRelay,
+        "rules",
+        edit(rules_.clone(), "/relays", json!(["ftp://relay.example"])),
+        ROOM,
+    );
+    let five: Vec<_> = (0..5).map(|n| format!("http://r{n}.example")).collect();
+    bad(
+        "five relays",
+        Refused::Limit,
+        "rules",
+        edit(rules_.clone(), "/relays", json!(five)),
+        ROOM,
+    );
+
     let m = "members";
     for (name, value) in [
-        ("a number of an address above 255", json!(256)),
-        ("a negative number of an address", json!(-1)),
-        ("a number of an address that is not whole", json!(0.5)),
-        ("a number of an address as text", json!("0")),
+        ("an address outside", "10.214.77.3"),
+        ("a public address", "8.8.8.8"),
+        ("the address of the name server", "10.213.0.53"),
+        ("an address in x.x.255.x", "10.213.255.3"),
+        ("an address that ends with 0", "10.213.77.0"),
+        ("an address that ends with 255", "10.213.77.255"),
     ] {
-        let payload = edit(list_.clone(), "/members/2/ip_n", value);
-        bad(name, p, m, payload, ROOM);
+        let payload = edit(list_.clone(), "/members/2/ip", json!(value));
+        bad(name, Refused::BadAddress, m, payload, ROOM);
     }
-    let mut unnumbered = list_.clone();
-    unnumbered["members"][2].as_object_mut().unwrap().remove("ip_n");
-    bad("a member without `ip_n`", p, m, unnumbered, ROOM);
+    let zeros = edit(list_.clone(), "/members/2/ip", json!("10.213.077.3"));
+    bad("an address with a leading zero", p, m, zeros, ROOM);
+    for (name, value) in [
+        ("an empty display name", ""),
+        ("a display name with a line break", "a\nb"),
+        ("a display name that turns the text direction", "a\u{202e}b"),
+        ("a display name with an invisible character", "vlad\u{200b}"),
+        ("a display name with a space at the end", "vlad "),
+        (
+            "a display name of 33 characters",
+            "ăăăăăăăăăăăăăăăăăăăăăăăăăăăăăăăăă",
+        ),
+    ] {
+        let payload = edit(list_.clone(), "/members/2/name", json!(value));
+        bad(name, Refused::BadDisplayName, m, payload, ROOM);
+    }
     bad(
         "a member twice",
         Refused::Duplicate,
@@ -489,11 +396,13 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         edit(list_.clone(), "/members/0/id", hex(2)),
         ROOM,
     );
-    let mut same = serde_json::to_value(members(1, &[1, 2])).unwrap();
-    for (n, twin) in twins().iter().enumerate() {
-        same["members"][n]["id"] = json!(twin.id());
-    }
-    bad("an address twice", Refused::Duplicate, m, same, ROOM);
+    bad(
+        "an address twice",
+        Refused::Duplicate,
+        m,
+        edit(list_.clone(), "/members/0/ip", json!("10.213.77.2")),
+        ROOM,
+    );
     bad(
         "a member who is also removed",
         Refused::Contradiction,
@@ -529,8 +438,22 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         edit(list_.clone(), "/members/2/machine", json!(1)),
         ROOM,
     );
+    bad(
+        "a name for somebody who is not a member",
+        Refused::NotAMember,
+        m,
+        edit(list_.clone(), "/names/minecraft", json!({"id": hex(5)})),
+        ROOM,
+    );
+    bad(
+        "a bad name of an entry",
+        Refused::BadName,
+        m,
+        edit(list_.clone(), "/names/a_b", json!({"id": hex(3)})),
+        ROOM,
+    );
     let many: Vec<_> = (0..251u32)
-        .map(|n| edit(list_["members"][1].clone(), "/id", json!(format!("{n:064x}"))))
+        .map(|n| json!({"id": format!("{n:064x}"), "name": "m", "ip": format!("10.213.{}.{}", 1 + n / 200, 1 + n % 200), "ip_sig": "00".repeat(64)}))
         .collect();
     let mut crowd = serde_json::to_value(members(1, &[])).unwrap();
     crowd["members"] = json!(many);
@@ -545,6 +468,14 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
     );
     let sig = Refused::BadSignature;
     let change = |field: &str, value| edit(join_.clone(), field, value);
+    let elsewhere = change("/ip", json!("10.213.77.40"));
+    bad(
+        "a join with the signature of the device for another address",
+        sig,
+        "join",
+        elsewhere,
+        INVITE,
+    );
     bad(
         "a join for another device than the one that signed",
         sig,
@@ -576,6 +507,14 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         unsigned,
         INVITE,
     );
+    let mut unproven = join_.clone();
+    unproven.as_object_mut().unwrap().remove("ip_sig");
+    bad("a join without `ip_sig`", p, "join", unproven, INVITE);
+    let short = change("/ip_sig", json!("ab"));
+    bad("a join with a short `ip_sig`", p, "join", short, INVITE);
+    let mut unproven = list_.clone();
+    unproven["members"][2].as_object_mut().unwrap().remove("ip_sig");
+    bad("a member without `ip_sig`", p, m, unproven, ROOM);
     let mut unruled = list_.clone();
     unruled.as_object_mut().unwrap().remove("rules");
     bad("a list without the version of the rules", p, m, unruled, ROOM);
@@ -586,10 +525,39 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         edit(list_.clone(), "/rules", json!(0)),
         ROOM,
     );
+    bad(
+        "a join with a bad address",
+        Refused::BadAddress,
+        "join",
+        edit(join_, "/ip", json!("127.0.0.1")),
+        INVITE,
+    );
+    bad(
+        "an invite with a label of two lines",
+        Refused::BadDisplayName,
+        "invite",
+        edit(invite_, "/label", json!("a\nb")),
+        ROOM,
+    );
+    bad(
+        "a registry with a bad short name",
+        Refused::BadName,
+        "registry",
+        edit(
+            registry_,
+            "/names/MyGame",
+            json!({"id": hex(3), "room": hex(ROOM)}),
+        ),
+        ALAN,
+    );
+
     let text = serde_json::to_string(&full_members()).unwrap();
-    let twice = text.replace("\"ip_n\":0", "\"ip_n\":0,\"later\":{\"a\":1,\"a\":1}");
+    let twice = text.replace(
+        "\"names\":{",
+        &format!("\"names\":{{\"minecraft\":{{\"id\":\"{}\"}},", id(1)),
+    );
     list.push((
-        "the same name twice in an addition",
+        "the same name twice in an object",
         Refused::BadPayload,
         seal(m, twice.as_bytes(), &key(ROOM)).to_json(),
     ));
@@ -604,6 +572,11 @@ fn sequences() -> Vec<Value> {
     };
     let usual = || start(rules(1));
     let list = |version, who: &[u8]| members(version, who);
+    let removed = |version, who: &[u8], gone: u8| {
+        let mut m = members(version, who);
+        m.removed = vec![id(gone)];
+        m
+    };
     let and = |mut docs: Vec<Envelope>, more: Vec<Envelope>| {
         docs.extend(more);
         docs
@@ -631,21 +604,9 @@ fn sequences() -> Vec<Value> {
     let mut demoted = rules(2);
     demoted.admins = vec![];
     let mut named = list(6, &[1, 2, 3]);
-    named.sites = sites(6, &[site("game", 3)]);
-    let mut renamed = list(6, &[1, 2, 3]);
-    renamed.members[2].name = sealed(Kind::Name, Some(id(3)), 6, "other");
-    let mut relocked = list(6, &[1, 2, 3]);
-    relocked.members[2].lock = secret(0).lock(&id(3), &mut dice(99));
-    let mut added = list(6, &[1, 2, 3]);
-    added.members[0].more.insert("later".into(), json!(1));
-    let mut unlocked = removed(6, &[1, 2], 3);
-    unlocked.secret = secret(0).id();
-    let mut left_out = list(6, &[1, 2]);
-    left_out.removed = vec![];
+    named.names = [("game".to_string(), NameEntry { id: id(3) })].into();
     let mut moved = list(6, &[1, 2, 3]);
-    moved.members[2].ip_n = 1;
-    let mut moved_later = moved.clone();
-    moved_later.version = 7;
+    moved.members[2].ip = ip(4).into();
     let mut muted = list(6, &[1, 2, 3]);
     muted.members[0].only = Some(vec![]);
     let mut closed = list(6, &[1, 2, 3]);
@@ -658,8 +619,27 @@ fn sequences() -> Vec<Value> {
     far_invite.expires = NOW + 32 * DAY;
     let mut old_invite = invite(INVITE);
     old_invite.expires = NOW;
-    let mut another = list(6, &[1, 2, 3, 4]);
-    another.members[3].ip_n = 9;
+    let mut admin_moved = list(6, &[1, 2, 3, 4]);
+    admin_moved.members[3].ip = ip(40).into();
+    let with_proof = |address: Address| {
+        let mut m = list(6, &[1, 2, 3, 4]);
+        m.members[3].ip_sig = address.ip_sig;
+        m
+    };
+    let join_with = |address: Address| {
+        let join = Join::new(id(ROOM), id(INVITE), &key(4), "m4", &address);
+        sign(join, INVITE)
+    };
+    let by_alan = || Address::sign(&key(ALAN), &id(4), ip(4).into());
+    let of_other = || Address {
+        ip_sig: address(5).ip_sig,
+        ..address(4)
+    };
+    let elsewhere = || Address {
+        ip: ip(40).into(),
+        ..address(4)
+    };
+    let unproven = Err(Refused::AddressNotProven);
     let invited = || and(usual(), vec![sign(invite(INVITE), 2)]);
 
     type Case = (&'static str, Vec<Envelope>, Envelope, Result<(), Refused>);
@@ -749,48 +729,6 @@ fn sequences() -> Vec<Value> {
             Ok(()),
         ),
         (
-            "an admin removes a member and keeps the secret",
-            usual(),
-            sign(unlocked, 2),
-            Err(Refused::SameSecret),
-        ),
-        (
-            "the room key leaves a member out and keeps the secret",
-            usual(),
-            sign(left_out, ROOM),
-            Err(Refused::SameSecret),
-        ),
-        (
-            "an admin names a member",
-            usual(),
-            sign(renamed.clone(), 2),
-            Err(Refused::NotAllowed),
-        ),
-        (
-            "the room key names a member",
-            usual(),
-            sign(renamed, ROOM),
-            Ok(()),
-        ),
-        (
-            "an admin locks the secret again",
-            usual(),
-            sign(relocked, 2),
-            Ok(()),
-        ),
-        (
-            "an admin's later Alan adds something",
-            usual(),
-            sign(added, 2),
-            Ok(()),
-        ),
-        (
-            "an admin changes the sites",
-            usual(),
-            sign(named.clone(), 2),
-            Ok(()),
-        ),
-        (
             "an admin removes the creator",
             usual(),
             sign(removed(6, &[2, 3], 1), 2),
@@ -805,26 +743,8 @@ fn sequences() -> Vec<Value> {
         (
             "an admin changes an address",
             usual(),
-            sign(moved.clone(), 2),
+            sign(moved, 2),
             Err(Refused::NotAllowed),
-        ),
-        (
-            "the room key changes an address",
-            usual(),
-            sign(moved, ROOM),
-            Err(Refused::NotAllowed),
-        ),
-        (
-            "an address changes where a version is missing, so that the member may have been away",
-            usual(),
-            sign(moved_later, ROOM),
-            Ok(()),
-        ),
-        (
-            "a new member with another of its addresses",
-            usual(),
-            sign(another, 2),
-            Ok(()),
         ),
         (
             "an admin isolates the creator",
@@ -952,6 +872,12 @@ fn sequences() -> Vec<Value> {
             Err(Refused::Removed),
         ),
         (
+            "a banned device joins",
+            and(invited(), vec![sign(registry(), ALAN)]),
+            sign(join(INVITE, 9), INVITE),
+            Err(Refused::Banned),
+        ),
+        (
             "a list that skips a version, by the room key",
             usual(),
             sign(list(7, &[1, 2, 3]), ROOM),
@@ -964,15 +890,68 @@ fn sequences() -> Vec<Value> {
             Ok(()),
         ),
         (
+            "a list with an address that was given to another device",
+            usual(),
+            sign(with_proof(of_other()), 2),
+            unproven,
+        ),
+        (
+            "a list with another address than was given",
+            usual(),
+            sign(admin_moved, ROOM),
+            unproven,
+        ),
+        (
+            "a list with an address signed by the Alan key",
+            usual(),
+            sign(with_proof(by_alan()), ROOM),
+            unproven,
+        ),
+        (
+            "a join with an address that was given to another device",
+            invited(),
+            join_with(of_other()),
+            unproven,
+        ),
+        (
+            "a join with another address than was given",
+            invited(),
+            join_with(elsewhere()),
+            unproven,
+        ),
+        (
+            "a join with an address signed by the Alan key",
+            invited(),
+            join_with(by_alan()),
+            unproven,
+        ),
+        (
             "a member joins again with another invite",
             invited(),
             sign(join(INVITE, 3), INVITE),
             Err(Refused::AlreadyIn),
         ),
+        (
+            "a registry by somebody else",
+            usual(),
+            sign(registry(), ROOM),
+            Err(Refused::WrongSigner),
+        ),
+        (
+            "an older registry",
+            vec![sign(registry(), ALAN)],
+            {
+                let mut r = registry();
+                r.version = 3;
+                r.banned = vec![];
+                sign(r, ALAN)
+            },
+            Err(Refused::Older),
+        ),
     ];
     let run = |(name, before, then, expected): Case| {
-        let mut rooms = Rooms::new(&key(1));
-        rooms.add_room(id(ROOM), desk()).unwrap();
+        let mut rooms = Rooms::new(keys(), id(1), address(1)).unwrap();
+        rooms.add_room(id(ROOM)).unwrap();
         for doc in &before {
             rooms.accept(doc, NOW).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
@@ -994,13 +973,26 @@ fn sequences() -> Vec<Value> {
     cases.into_iter().map(run).collect()
 }
 
-/// Which addresses follow from a key.
-fn addresses() -> Vec<Value> {
-    let twins = twins().map(|key| (key.id(), 0));
-    let numbers = [0, 1, 2, 127, 255].map(|n| (id(1), n));
-    let all = numbers.into_iter().chain([(id(2), 0)]).chain(twins);
-    all.map(|(id, n)| json!({"id": id, "n": n, "ip": address(&id, n)}))
-        .collect()
+/// Who may use which address. In a member list and in a join, each `ip_sig` must be good.
+fn address_proofs() -> Vec<Value> {
+    let good = address(4);
+    let by_alan = Address::sign(&key(ALAN), &id(4), good.ip);
+    let elsewhere: std::net::Ipv4Addr = ip(5).into();
+    [
+        ("valid", 4, good.ip, &good, true),
+        ("of another device", 5, good.ip, &good, false),
+        ("of another address", 4, elsewhere, &good, false),
+        ("signed by the Alan key", 4, good.ip, &by_alan, false),
+    ]
+    .map(|(name, device, ip, signed, ok)| {
+        let shown = Address {
+            ip,
+            ip_sig: signed.ip_sig.clone(),
+        };
+        assert_eq!(shown.check(&id(ADDRESS), &id(device)).is_ok(), ok, "{name}");
+        json!({"name": name, "device": id(device), "ip": ip, "ip_sig": shown.ip_sig, "ok": ok})
+    })
+    .into()
 }
 
 fn registration_proofs() -> Vec<Value> {
@@ -1019,55 +1011,7 @@ fn registration_proofs() -> Vec<Value> {
     .into()
 }
 
-/// What somebody with the right key can read, and how the parts are made.
-fn sealing() -> Value {
-    let s = secret(0);
-    let bytes = data_encoding::HEXLOWER.encode(&[0x70; 32]);
-    let kinds = [
-        (Kind::About, "rules/about", None, 3),
-        (Kind::Name, "members/name", Some(id(3)), 7),
-        (Kind::JoinName, "join/name", Some(id(4)), 0),
-        (Kind::Label, "invite/label", Some(id(INVITE)), 0),
-        (Kind::Relay, "relay", Some(id(1)), NOW),
-    ];
-    let texts = kinds.map(|(kind, name, about, version)| {
-        let text = sealed(kind, about, version, "Ana");
-        assert_eq!(
-            s.open::<String>(kind, about.as_ref(), &text).as_deref(),
-            Some("Ana")
-        );
-        json!({"kind": name, "about": about, "version": version, "content": "Ana", "sealed": text})
-    });
-    let lock = s.lock(&id(3), &mut dice(1));
-    assert_eq!(key(3).unlock(&id(ROOM), &s.id(), &lock), Some(s.clone()));
-    json!({
-        "room": id(ROOM), "secret_bytes": bytes, "secret": s.id(), "texts": texts,
-        "lock": {"for": id(3), "lock": lock},
-    })
-}
-
-fn front_desk() -> Value {
-    let nonce = [0xab; 16];
-    let key_ = key(0x50);
-    let invites = [(id(0x21), None), (id(INVITE), Some(id(4)))];
-    let addresses = [
-        "https://alan.example",
-        "https://alan.example:8443",
-        "http://alan.example",
-        "https://alan.example/",
-        "https://localhost",
-        "https://192.168.1.1",
-        "https://nas.local",
-    ];
-    json!({
-        "hello": {"desk": key_.id(), "device": id(1), "nonce": "ab".repeat(16), "sig": hello(&key_, &id(1), &nonce)},
-        "restore": {"room": id(ROOM), "device": id(1), "proof": restore_proof(&key(ROOM), &id(1))},
-        "open": {"invites": invites, "hash": open_hash(invites), "of_none": open_hash([])},
-        "addresses": addresses.map(|a| json!({"text": a, "ok": check_address(a).is_ok()})),
-    })
-}
-
-fn known_key(name: &str, key: &Secret) -> Value {
+fn secret(name: &str, key: &Secret) -> Value {
     let bytes = data_encoding::HEXLOWER.encode(&key.to_bytes());
     json!({"name": name, "secret": bytes, "id": key.id()})
 }
@@ -1097,7 +1041,6 @@ fn generate() -> Value {
     let code = InviteCode {
         room: id(ROOM),
         key: key(INVITE),
-        desk: desk(),
     };
     let display_names = [
         "Vlad",
@@ -1124,6 +1067,17 @@ fn generate() -> Value {
         "🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮",
     ];
     let names = ["a", "a-b", "7", "", "-a", "a-", "A", "a.b", "a_b", "é"];
+    let addresses = [
+        "10.213.1.1",
+        "10.213.254.254",
+        "10.213.0.53",
+        "10.213.0.1",
+        "10.213.255.1",
+        "10.213.1.0",
+        "10.213.1.255",
+        "10.212.1.1",
+        "192.168.1.1",
+    ];
     let relays = [
         "http://home.example:3340",
         "https://home.example",
@@ -1154,33 +1108,33 @@ fn generate() -> Value {
             so compare `reason` only as far as it is useful; every one of `refused` must be refused. In \
             `sequences`, the documents of `before` are accepted at the time `now`, and then the one in `then` is or \
             is not. They are for a device. It puts an admin's list that skips versions aside (`held`), where the Worker \
-            answers with a conflict. `sealing` shows what members read, and the front desk never can.",
+            answers with a conflict.",
         "now": NOW,
         "max_envelope_bytes": MAX_ENVELOPE,
         "keys": [
-            known_key("creator's device", &key(1)), known_key("admin", &key(2)), known_key("member", &key(3)),
-            known_key("newcomer", &key(4)), known_key("stranger", &key(5)), known_key("removed", &key(8)),
-            known_key("blocked", &key(9)), known_key("room", &key(ROOM)), known_key("invite", &key(INVITE)),
-            known_key("closed invite", &key(0x21)), known_key("alan", &key(ALAN)),
+            secret("creator's device", &key(1)), secret("admin", &key(2)), secret("member", &key(3)),
+            secret("newcomer", &key(4)), secret("stranger", &key(5)), secret("removed", &key(8)),
+            secret("banned", &key(9)), secret("room", &key(ROOM)), secret("invite", &key(INVITE)),
+            secret("closed invite", &key(0x21)), secret("alan", &key(ALAN)),
+            secret("address", &key(ADDRESS)),
         ],
         "valid": valid,
-        "sealing": sealing(),
-        "front_desk": front_desk(),
         "refused": refused,
         "sequences": sequences(),
         "names": names.map(|n| json!({"text": n, "ok": check_name(n).is_ok()})),
         "display_names": display_names.map(|n| json!({"text": n, "ok": check_display_name(n).is_ok()})),
         "display_name_refused_ranges": ranges,
-        "addresses": addresses(),
+        "addresses": addresses.map(|a| json!({"text": a, "ok": check_address(a.parse().unwrap()).is_ok()})),
         "relays": relays.map(|r| json!({"text": r, "ok": check_relay(r).is_ok()})),
         "request": {
             "method": "POST", "path": "/v1/rooms?x=1", "body": String::from_utf8_lossy(body),
             "headers": headers.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         },
         "registration_proofs": registration_proofs(),
+        "address_proofs": address_proofs(),
         "codes": {
-            "invite": code.encode(), "link": code.link(),
-            "room": id(ROOM), "invite_id": id(INVITE), "backup_of_room_key": encode_backup(&key(ROOM), &desk()),
+            "invite": code.encode(), "link": code.link("alan.example"),
+            "room": id(ROOM), "invite_id": id(INVITE), "backup_of_room_key": encode_backup(&key(ROOM)),
         },
         "rights": [Who::Owner, Who::Admins, Who::Members],
     })

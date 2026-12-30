@@ -1,4 +1,4 @@
-//! Two whole services, each split in two processes, with the real front desk on this PC:
+//! Two whole services, each split in two processes, with the real control service on this PC:
 //!
 //!     node harness/worker.mjs        (prints when it is ready)
 //!     ALAN_TEST_CONTROL=http://127.0.0.1:8791 cargo test -p alan-service --test split -- --ignored
@@ -31,7 +31,7 @@ impl Drop for Service {
     }
 }
 
-fn start(name: &str, keys: &[(&str, &Secret)]) -> Service {
+fn start(name: &str, keys: &[(&str, &Secret)], alan: &Secret) -> Service {
     let state = tempfile::tempdir().unwrap();
     for (file, key) in keys {
         fs::write(state.path().join(file), HEXLOWER.encode(&key.to_bytes())).unwrap();
@@ -41,7 +41,7 @@ fn start(name: &str, keys: &[(&str, &Secret)]) -> Service {
     let child = Command::new(env!("CARGO_BIN_EXE_alan-service"))
         .arg("console")
         .arg(state.path())
-        .args([&path, &control])
+        .args([&path, &control, &alan.id().to_string()])
         .env("ALAN_ALL_ARE_ADMINS", "1")
         .stderr(Stdio::null())
         .spawn()
@@ -60,7 +60,7 @@ fn start(name: &str, keys: &[(&str, &Secret)]) -> Service {
         state,
         next: 1,
     };
-    assert_eq!(service.ask(json!({"do": "hello", "protocol": 2}))["ok"], true);
+    assert_eq!(service.ask(json!({"do": "hello", "protocol": 1}))["ok"], true);
     service
 }
 
@@ -98,8 +98,8 @@ impl Service {
 fn a_room_is_made_shared_and_ruled_without_its_keys() {
     // Those that harness/worker.mjs knows.
     let (alan, device) = (Secret::from_bytes(&[2; 32]), Secret::from_bytes(&[11; 32]));
-    let mut one = start("one", &[("alan.key", &alan), ("device.key", &device)]);
-    let mut two = start("two", &[]);
+    let mut one = start("one", &[("alan.key", &alan), ("device.key", &device)], &alan);
+    let mut two = start("two", &[], &alan);
 
     // Signed with the Alan key, then with the new room's.
     one.done(json!({"do": "admin_creators", "device": device.id(), "allowed": true}));

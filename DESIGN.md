@@ -6,12 +6,12 @@ needs a change here says so in their report; nobody changes a format silently.
 ## Layout and owners
 
     crates/core/     alan-core: documents, room state, packet filter, name answers. No I/O, no clock, no async
-    crates/net/      alan-net: iroh node, sync, relays, adapter, client of the front desk, daemon library, `alan` command line
+    crates/net/      alan-net: iroh node, sync, relays, adapter, control client, daemon library, `alan` command line
     crates/pki/      alan-pki: certificate authority tool
     service/         Windows service around alan-net
     app/             Tauri window
     gateway/         container files
-    worker/          the front desk, a Cloudflare Worker. Its deployment and its object keep the old name "control"
+    worker/          Cloudflare Worker "control"
     harness/         tests with several containers
     prototype/       the working prototype: source of code and tests, not changed any more
 
@@ -21,106 +21,43 @@ All keys are Ed25519. Ids and public keys are 64 lower-case hex digits everywher
 
 A signed document is JSON: `{"type": T, "payload": B, "by": K, "sig": S}`. `B` is standard base64 of the payload's exact
 JSON bytes, `K` the signer's public key, `S` 128 hex digits. The signature covers `"alan/v1/" + T + "\0"` followed by the
-decoded payload bytes. Check the signature before parsing the payload. The envelope itself never changes: unknown fields in it are
-refused. A document is at most 256 KiB. Times are Unix seconds. Verification must reject small-order and non-canonical keys
+decoded payload bytes. Check the signature before parsing the payload. Unknown fields and unknown types are refused.
+A document is at most 256 KiB. Times are Unix seconds. Verification must reject small-order and non-canonical keys
 (`verify_strict` in ed25519-dalek).
 
 Shared test vectors: `crates/core/tests/vectors.json`, written by the core agent, read by the Worker's tests.
 
-## Format and later additions
-
-This is format 3. The number stands in every document (`format`), in the hello between devices, and in what an Alan and a front desk
-say to each other first.
-
-- **A lower number** is refused. Nothing older exists any more: rooms from before 2027 are made anew.
-- **A higher number** is refused with `newer_format`, and Alan tells the user "Please update Alan". The number rises only for
-  something that an older Alan must not ignore, such as anything that takes a right away.
-- **An unknown field** is ignored by whoever checks, in documents and in all messages. Everything known is checked as before, and
-  the text of a payload stays strict: no name twice in one object, no numbers but whole ones from 0 to 2^53-1, no half
-  characters. Whoever makes the next version of a document carries over the fields that he does not know, for the room and for each
-  member.
-- Unknown messages between devices, and unknown types of documents, are skipped and do not end a connection.
-
 ## Documents
-
-All have `format`. **Sealed** fields are texts that only the members of the room can read; see "What the front desk cannot read".
 
 | Type | Signed by | Payload |
 |---|---|---|
+| `registry` | Alan key | `version`, `creators: [device id]`, `banned: [device id]`, `names: {"mygame": {"id": device id, "room": room id}}` |
 | `room` | room key | `room` (its public key = room id), `version`, `created_by` (device id) |
-| `rules` | room key | `room`, `version`, `admins: [device id]`, `invite`, `remove`, `names_by` (`invite`: `owner`, `admins` or `members`; the other two: `owner` or `admins`), `about`: sealed `{name, relays: [url]}` |
-| `members` | room key or an admin of the current rules | `room`, `version`, `rules` (version of the rules it was made under), `expires`, `secret`, `room_lock`, `older?`: sealed, `members: [{id, name: sealed, ip_n, lock, only?, machine?}]`, `removed: [device id]`, `closed_invites: [invite key]`, `sites?`: sealed `[{id: uuid, name, device, short?}]` |
-| `invite` | room key, or whoever the rules allow to invite | `room`, `invite` (public key), `expires`, `secret`, `lock`, `label?`: sealed text |
-| `join` | the invite's key | `room`, `invite`, `id`, `name`: sealed, `device_sig`, `machine?` |
-| `registry` | Alan key of the front desk's owner | `version`, `creators: [device id]`, `banned: [device id]`. Only between the owner and the front desk; no room knows it |
+| `rules` | room key | `room`, `version`, `name`, `admins: [device id]`, `invite`, `remove`, `names_by` (`invite`: `owner`, `admins` or `members`; the other two: `owner` or `admins`), `relays: [url]` |
+| `members` | room key or an admin of the current rules | `room`, `version`, `rules` (version of the rules it was made under), `expires`, `members: [{id, name, ip, ip_sig, only?}]`, `removed: [device id]`, `closed_invites: [invite key]`, `names: {"minecraft": {"id": device id}}` |
+| `invite` | room key, or whoever the rules allow to invite | `room`, `invite` (public key), `expires`, `label` |
+| `join` | the invite's key | `room`, `invite`, `id`, `name`, `ip`, `ip_sig`, `device_sig` |
 
-- Names of rooms and sites: 1 to 32 of `a-z 0-9 -`, not starting or ending with `-`. Display names: 1 to 32
+- Names of rooms and of entries in `names`: 1 to 32 of `a-z 0-9 -`, not starting or ending with `-`. Display names: 1 to 32
   characters, no control or text-direction characters.
-- `ip_n` (0 to 255) says which of the member's addresses counts in this room; see "Addresses".
+- `ip` is in `10.213.0.0/16`, and not `x.x.0.*`, `x.x.255.*`, or a last part of 0 or 255. `10.213.0.53` is the name server.
 - `only` lists device ids: the only members that this one talks to. Either side's list can forbid.
 - `machine: true` (optional, in a member and in `join`) marks a server or the like, so that the window tells it from people. It
   gives and takes no rights. Gateways join with it; later, whoever may sign the member list can change it.
 - `members.expires` is at most 31 days ahead. The app renews at half time, if this device may sign.
-- `short: true` at a site also gives it the name `<name>.alan`, on each device where no other room does the same.
+
 - `device_sig` is the joining device's signature over `"alan/v1/joining\0"`, the 32 bytes of the room id, of the invite key and of
-  the device id. Nobody can enter another device.
+  the device id, and the 4 bytes of the address. Nobody can enter another device.
+- `ip_sig` is the *address key*'s signature over `"alan/v1/address\0"`, the 32 bytes of the device id and the 4 bytes of the
+  address. The Worker holds that key as a secret and hands the signature out at registration; its public half is built into the
+  app, next to the Alan key's. A document with a wrong or missing `ip_sig` is refused as a whole, by devices and Worker alike. The key
+  decides about addresses only, never about membership.
 - A `members` whose `rules` is newer than the known rules waits until those rules arrive; one whose `rules` is lower than those
   of the current list is refused.
 - An invite signed by a plain member lasts at most 72 hours, because only an admin can close it for everybody.
 - A version is never higher than the current Unix time. The room key may skip versions.
 
-## What the front desk cannot read
-
-It sees ids, which devices share a room, who may sign, versions, expiry, address numbers, and who is connected. It does not see the names of
-rooms, people, games and sites, the labels of invites, a room's own relays, or at which relay somebody is.
-
-**The room's secret** is 32 random bytes. `secret` names it: SHA-256 over `"alan/v3/secret\0"`, the room id and the secret. So whoever gets a
-secret checks that it is the one that everybody has.
-
-**A lock** is the secret for one key, standard base64 of the 32-byte encapsulated key and 48 bytes of HPKE (RFC 9180, base mode,
-DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, one message). `info` is `"alan/v3/lock\0"`, the room id and `secret`; `aad` is the id
-that it is for. An id is an Ed25519 key, and becomes an X25519 key in the usual way (`crypto_sign_ed25519_pk_to_curve25519`
-in libsodium). Locks are in the member list for each member and for the room key (`room_lock`: the backup code is enough to read a room again),
-and in each invite for the invite's own key. So the part of a link behind `#` leads to the first secret, and no server sees that part.
-
-**Sealed** is standard base64 of: the first 8 bytes of `secret`, a version (8 bytes, big-endian), a random nonce (12), and AES-256-GCM of
-the content under the room's secret. The content is JSON, filled up with spaces to a multiple of 32 bytes, so that its length says little.
-The additional data is `"alan/v3/sealed\0" + KIND + "\0"`, the room id, the id of whom it is about (else 32 zero bytes), the full `secret`,
-and the version. A text moved to another room, field, person or version does not open.
-
-| KIND | About | Version |
-|---|---|---|
-| `rules/about` | | of the rules it was made for |
-| `members/name` | the member | of the list it was made for |
-| `members/sites`, `members/older` | | of the list it was made for |
-| `invite/label` | the invite's key | 0 |
-| `join/name` | the device | 0 |
-| `relay` | the device | Unix time |
-
-A sealed text stays as it is in later documents until somebody changes the content; then its version is lower than that of the document,
-and never higher. So everybody, also the front desk, sees whether an admin touched a name that he may not touch, without reading it.
-
-**A new secret.** A list that removes somebody, or that turns away somebody who had joined, names a secret that no list had before, locked for all who
-stay. A next version in which a member is missing, or that adds to `removed`, is refused without one. `older` holds the former secrets, sealed with the new one, as far as something is still sealed
-with them; so nothing else has to be written again, and new members can read everything that counts.
-
-**Somebody who was removed** can still read what was sealed before: the names of the room, its people, sites and relays as they were on that day. The front desk
-and the friends give them no later list. Even with one, from somewhere else, they would see ids and who came or went, and names that did not change
-since, but no new name, relay or site. Whoever still holds a link to an open invite can come in again with another device, as with any link: cancel it too.
-
-**Nobody refuses a document for what is sealed in it**, because the front desk could not, and the two would part ways. Each Alan checks what he opened: a
-name with wrong characters or a wrong length, a relay that is no address, or a text that does not open counts as absent. In place of a person's name stand the first
-8 digits of the id; a room without one is called `room`. This is also what a newcomer sees who joined with an invite from before a removal,
-until an admin's Alan has written them into the list.
-
-**Ids decide, names are labels.** People, rooms and sites with equal names are shown as "map" and "map (2)", in domain names as `map` and `map-2`: people and
-sites in the order of the signed list, who only joined after them, rooms in the order in which this device got them. So nobody takes a
-name away by coming later. Somebody whose name only looks like another one is marked. A site, and each thing that somebody hosts, has a UUID, which it keeps when its
-name changes.
-
-Accepted risk: an admin who means harm can lock nonsense for somebody, who then sees ids instead of names. Rights do not depend on names.
-
-**Current state of a room** (one function in core, used by app and gateway; the front desk applies the same rules):
+**Current state of a room** (one function in core, used by app and gateway; the Worker applies the same rules):
 - The highest `version` of `rules` and of `members` wins. Lower ones are refused, for ever: the newest seen version is
   kept per room. The same version with other content is refused.
 - `members` is checked against the current rules at the moment it is accepted. If a new `rules` removes an admin, documents
@@ -131,47 +68,21 @@ Accepted risk: an admin who means harm can lock nonsense for somebody, who then 
   per invite: the first one seen. Admin apps turn joins into `members` entries and add the invite to `closed_invites`.
 - Somebody removed can come back only through a new `members` that no longer has them in `removed`.
 - A room is dead when `members` has expired: nobody is allowed.
-- A device that a front desk blocks gets nothing from it and cannot join. Friends are not told; to keep it out of a room, remove it there.
-- An admin gives a name to newcomers and to himself only; the room key to everybody. Where `names_by` is `owner`, an admin's list carries `sites` over unchanged.
-- An admin's `members` that skips versions is held, not applied, until the front desk or the versions in between confirm it.
+- A device in `registry.banned` is allowed nowhere.
+- An admin's `members` that skips versions is held, not applied, until the Worker or the versions in between confirm it.
   The room key may skip. The first list of a room is held in the same way if an admin signed it.
 - Closed invites leave `closed_invites` when the invite itself has expired; one cancelled with a join pending stays 31 days longer. No limit on a list ever prevents a removal.
+- An address belongs to the first device id seen with it, over all rooms; removal from every room frees it. A document that gives it to another id is
+  accepted, but that entry is ignored and reported.
 - Only the hosting decides who reaches a hosted port: what its program sends, also as a broadcast, opens no way back. The same
   goes for a port that is no longer hosted, until its program was silent for 120 s.
-
-## Addresses
-
-Nobody gives out addresses: they follow from the device's key (`crates/core/src/addresses.rs`, checked by the vectors). A
-device has 256. Number `n` is SHA-256 over `"alan/v1/address\0"`, the 32 bytes of the device id and the byte `n`; the first four
-bytes, big-endian, modulo 254 * 254 give `10.213.(1 + x / 254).(1 + x % 254)`. So `x.x.0.*`, `x.x.255.*` and a last part of
-0 or 255 never occur, and `10.213.0.53` is free for the name server. Number 0 is the *home address*.
-
-**In one room.** The signed list says for each member which number counts. Whoever writes a newcomer into the list takes the
-first number whose address no member has. A list with one address twice is refused, and so is the next version of a list that changes
-the number of somebody who stays, whoever signed it. So the newcomer gives way, never a member. When two join at once,
-or two admins write at once, the list that wins decides for all. A join names no address; until the list has it, each device
-shows the newcomer under a provisional one.
-
-**On one device.** Its own address is always its home address, so the adapter never changes. For everybody else it keeps a table,
-stored in `rooms.json`: whoever is known first keeps the address, until they are in no room here any more. A newcomer whose address
-is taken, by a friend from another room or by this device, is shown under the next one of their own that is free, and the log says so.
-An attacker can make a key with a wanted address in a moment, and gains nothing but another address for themselves.
-
-**Between two devices** packets always carry the home addresses of both. `Filter::leave` and `Filter::enter` are the one place that
-translates: only the friend's address, just before a packet goes out and just after one came in. A packet whose source is not the home
-address of the device that the connection belongs to is dropped before anything else looks at it. All else, i.e. filter, names, window and
-hosted ports, knows only the addresses of the table. `readdress.rs` corrects the checksums of IPv4, TCP and UDP, also for fragments,
-and the packet quoted in an ICMP error; such errors are still dropped by the filter, as before.
-
-Limits: others may see this device under another address than its window shows, so tell friends a name, not an address. A
-program that writes addresses into its own data is not translated.
 
 ## Permission between two devices
 
 A may talk to B if a room exists that is alive, that both are current members of, that is switched on at this device, and in
 which neither `only` list forbids it. Each side decides for itself; both must agree for traffic to flow.
 
-- One adapter, one address (the home address), netmask /16. Traffic is never forwarded.
+- One adapter, one address, netmask /16. Traffic is never forwarded.
 - `hosted` ports belong to a room: `{room, proto, port, expires?}`. A new incoming flow is allowed if the peer is
   permitted through that room and the port is hosted there.
 - One room is the *LAN room*. Broadcasts and allowed multicast go to its members only, and are accepted only from peers
@@ -182,12 +93,12 @@ which neither `only` list forbids it. Each side decides for itself; both must ag
 
 ## Between devices
 
-ALPN `alan/3`. Before any packet, each side opens one stream and sends a hello: `format`, and the ids of the rooms
+ALPN `alan/2`. Before any packet, each side opens one stream and sends a hello: protocol version, and the ids of the rooms
 that it believes both share. Then documents of these rooms (never of others) in length-prefixed frames, and again when they
 change. Limits on size, count and rate. Packets travel as QUIC datagrams once both sides permit each other.
 A device that is not permitted is disconnected with code 403, except while it presents a valid `join`.
 
-The frame `{"relay": url|null}` tells at which relay the sender can be reached, but only if it
+The protocol version is 2 since the frame `{"relay": url|null}`: the relay at which the sender can be reached, told only if it
 is in the rules of a room that both share. iroh cannot move an open connection to another relay, and dials a device only through
 the relay in use while it is connected to it. So a connection that has been relayed for 5 s elsewhere than at an owner's relay
 that both can use is closed with code 2 and dialled again at once through that relay: by the lower id, or by the only one that
@@ -197,93 +108,58 @@ returns to the nearest public one, and connections follow after their timeout (1
 A relay that a device runs serves only the members of rooms whose key is on that device; `alan relay` serves those of all its
 rooms. Who is removed is put out at once. Strangers get a place at the door for seconds only (512, of these 128 per source).
 
-**Which relay.** Alan looks for the nearest that answers among the room's own; without one, that of the front desk; without that, iroh's free ones.
-To reach a friend he takes, in this order: the relay that the friend's own message through the front desk names, those that both could use, and last
-iroh's public directory. A relay named by a friend counts only if it is one of the room, one of a front desk used here, or one of iroh's, so that nobody
-can make Alan connect to an address of their choice.
+## Control service (Worker)
 
-## Front desk
+Base address from configuration (`control` in the app's config). JSON over HTTPS.
 
-The service that keeps the newest signed documents of each room and passes them on; `worker/` is one for Cloudflare. It never needs to be trusted: every Alan checks
-every document again. A room is at exactly one front desk. One Alan can use several at once, each with a connection of its own; if one does
-not answer, the rooms of the others go on, and in its own rooms friends still play, while invites and changes wait.
-
-**Its address and key.** `https://`, a host name and optionally a port, nothing else, and an Ed25519 key that the front desk made itself. Both are in every invite and in
-the backup code. The first message proves the key; if it is another one, Alan says so and tells it nothing. Alan stores both with the room, and never takes another
-address from anybody.
-
-**No way into the user's network.** An invite is a stranger's text. So Alan refuses addresses with another scheme, with an IP address instead of a name, with a name
-of one label or under `localhost`, `local`, `internal`, `lan`, `home.arpa` and `alan`; follows no redirects; uses no proxy; and
-connects only to public addresses, checked for each address that the name leads to, right before the connection is made. `http://127.0.0.1:<port>` counts only in
-tests: when the front desk that Alan was started with is itself there.
-
-**One connection.** `GET /v1/live` becomes a WebSocket, and everything goes over it. So a start costs one request, with one room or thirty.
-
-| Path | |
-|---|---|
-| `GET /v1/live` | the connection |
-| `GET /v1/desk` | unsigned: `{format, desk: its key}` |
-| `GET /v1/health` | unsigned |
-| `GET /i` | the page behind an invite link |
-
-`GET /v1/live` is signed by the device key, in headers: `Alan-Id`, `Alan-Time` (Unix seconds, at most
+Every request except `GET /v1/health` is signed by the device key, in headers: `Alan-Id`, `Alan-Time` (Unix seconds, at most
 120 s off), `Alan-Nonce` (32 hex digits, single use), `Alan-Sig` over
-`"alan/v1/request\0" + METHOD + "\n" + PATH_WITH_QUERY + "\n" + time + "\n" + nonce + "\n" + hex(sha256(body))`. `Alan-Format` is 3; another one gets status 426 and
-`newer_format` or `older_format`. A device that the front desk does not know yet adds `Alan-Invite: <room>.<invite>.<proof>` for a stored, valid and
-unused invite, or is in `ADMIN_IDS`, and is registered with that. `proof` is the invite key's signature over `"alan/v1/device\0"` and the
-32 bytes of the device id. An invite is used up by joining, not by registering; it registers at most 3 devices. For a restore with the backup code,
-`<invite>` is the room's id itself and the proof is by the room key.
+`"alan/v1/request\0" + METHOD + "\n" + PATH_WITH_QUERY + "\n" + time + "\n" + nonce + "\n" + hex(sha256(body))`.
 
-**First message**, from the front desk: `{"kind":"hello","format":3,"desk":KEY,"sig":S,"relay":url|null,"create":bool,"owner":bool}`. `S` signs
-`"alan/v3/desk\0"`, the 32 bytes of the device id and the 16 of the nonce. `relay` is its default relay, `create` whether this device may
-create rooms, `owner` whether it is in `ADMIN_IDS`.
-
-**Requests** are `{"n": number, "do": NAME, ...}`, answers `{"n": number, "ok": true, ...}` or `{"n": number, "ok": false, "error": code, "message": text}`.
-An answer can come after that of a later request.
-
-| `do` | Fields | Does |
+| Request | Does | Answer |
 |---|---|---|
-| `rooms` | `version` (of the app), `have: {room id: {room, rules, members, open}}` | Follows exactly these rooms from now on. `have` holds the versions known here, 0 for none. Answer: `rooms: {room id: {docs, open} or null}`, with only the documents that are newer; `null` for a room that this device is not in |
-| `put` | `doc` | Stores a newer `room`, `rules`, `members` or `invite`: any higher version signed by the room key, or exactly the next list signed by an admin |
-| `create` | `room`, `rules`, `members` (documents) | Creates a room and follows it; the caller is `created_by` and may create rooms |
-| `invite` | `room`, `invite`, `proof` | Answer: `doc`, the invite, for whoever has its key: with its `lock` the newcomer seals his name for the join. `docs`, all of the room, if the caller is a member already and the invite is gone |
-| `join` | `doc` | Takes the first join for an invite, from the joining device. Answer: `docs`, all of the room, which is followed from then on |
-| `uninvite` | `room`, `invite` | By whoever may invite |
-| `delete` | `room` | By the device in `created_by`, or the front desk's owner |
-| `restore` | `room`, `proof` | Answer: `docs` of the room, for whoever has its key: `proof` is the room key's signature over `"alan/v3/restore\0"` and the 32 bytes of the device id. Until it ends, this connection may `put` `room`, `rules` and `members` of the room without being a member, so it can write itself into the list |
-| `relay` | `at: {room id: sealed url}` | Where this device can be reached |
-| `registry`, `set_registry` | `doc` | Owner only: who may create rooms, who is blocked |
-| `overview` | | Owner only: rooms and devices, with their `members` and `joins` as plain lists of ids |
+| `POST /v1/device` `{version, invite?}` | Registers the device, or finds it. A device that is not yet known needs `invite: {room, invite, proof}` for a stored, valid and unused invite, or must be in `ADMIN_IDS` | `{ip, ip_sig}`; the same address every time. An address that was signed once is never given to another device |
+| `GET /v1/registry` | | the `registry` envelope or 404 |
+| `PUT /v1/registry` | Stores a newer one, signed by the Alan key | 204, 409 if not newer |
+| `POST /v1/rooms` `{room, rules, members}` (envelopes) | Creates a room; the caller must be a creator and `created_by` | 201 |
+| `GET /v1/rooms/<id>` | Members only | `{room, rules, members, invites: [], joins: []}` |
+| `PUT /v1/rooms/<id>/rules`, `/members` | Stores any higher version signed by the room key, or exactly the next one signed by an admin | 204, 409 with the current envelope |
+| `POST /v1/rooms/<id>/invites` | Stores an `invite` envelope | 201 |
+| `DELETE /v1/rooms/<id>/invites/<invite>` | By whoever may invite | 204 |
+| `POST /v1/join` `{join}` | Accepts the first join for an invite. The caller is the joining device; `ip` must be its own | as `GET /v1/rooms/<id>` |
+| `PUT /v1/rooms/<id>/room` | Stores a newer `room` document (another creator device, who is a member, allowed to create rooms and below the limit of rooms) | 204, 409 |
+| `DELETE /v1/rooms/<id>` | Room creator's device or Alan key holder | 204 |
+| `GET /v1/admin/rooms`, `/v1/admin/devices` | Alan admin: a device listed in the Worker's setting `ADMIN_IDS` | overview, last seen, app version |
+| `GET /v1/live` (WebSocket, signed in the same way) | Sends `{"rooms": [id]}`; receives changes | see below |
 
-`open` is 64 hex digits for the invites and joins that are open: SHA-256 over `"alan/v3/open\0"` and, for each invite in the order of its id, the 32 bytes of the invite and
-the 32 of the device that joined with it (zeros without one). If it is equal on both sides, none is sent; else all of them, and `open: true` says so.
+`proof` is the invite key's signature over `"alan/v1/device\0"` followed by the device id's 32 bytes. An invite is used up by
+`POST /v1/join`, not by registering; one invite registers at most 3 devices.
 
-**News** from the front desk: `{"kind":"doc","room":id,"doc":document}`, `{"kind":"online","room":id,"at":{device id: sealed url or null}}` with everybody who is connected,
-`{"kind":"closed","room":id}`: deleted, removed or never a member, and `{"kind":"rights","create":bool}` when it changed whether this device may create rooms.
+A `members` that is refused with `bad_request` may carry `ids: [device id]`: the entries that are unknown here or have a wrong
+address. Joining again with another invite returns the room and does not use up that invite.
 
-**Close codes:** 4400 for a bad message or too many (60 a minute, each up to 600 KiB), 4403 blocked, 4408 silent, 4409 replaced by a newer connection of the same device.
+Bodies of `PUT` and of `POST .../invites` are the bare envelope. A 409 carries the stored one as `current`. A `members` made under
+rules that the Worker does not have yet gets the stored rules as `current` (see its `type`): send the rules first, then the
+list again. After a 409 an admin's app builds its list again on top of `current`. The registry is
+shown only to devices in a room, creators and admins. New entries must carry the address that the Worker gave that device.
+A deleted room's id is never used again. Status 503 with `limit` also stands for a used-up quota: clients wait and go on
+with what they have.
 
-**When something does not fit.** `conflict` carries the stored document as `current`; a list made under rules that the front desk does not have yet gets the stored rules (see its `type`):
-send the rules first, then the list again. After a conflict an admin's app builds its list again on top of `current`. A list refused with
-`bad_request` may carry `ids: [device id]`: the entries that never registered here. Joining again with another invite returns the room and does not use up
-that invite. Deleting an invite stops the front desk only, so the app also puts it into `closed_invites` when the user cancels it. New entries must be devices that registered. A deleted
-room's id is never used again. `limit` also stands for a used-up quota: clients wait and go on with what they have.
+The client registers first. It sends `{"rooms"}` on the live socket and then fetches the rooms, so that no change is
+missed; it repeats both after joining, and sends the text `ping` once a minute. `closed` means deleted, removed or never a
+member. Deleting an invite stops the Worker only, so the app also puts it into `closed_invites` when the user cancels it.
+All durable state lives in one Durable Object.
 
-Codes: `bad_request`, `bad_signature`, `clock`, `replay`, `not_allowed`, `not_found`, `conflict`, `used`, `expired`, `limit`, `newer_format`, `older_format`.
+Live messages from the server: `{"kind":"room","room":id,"doc":envelope}`, `{"kind":"join",...}`, `{"kind":"invite",...}`,
+`{"kind":"online","room":id,"ids":[...]}`, `{"kind":"registry","doc":envelope}`, `{"kind":"closed","room":id}`.
 
-**Sign of life.** Every 50 seconds Alan sends a ping of the WebSocket protocol, which Cloudflare answers without waking the object and does not
-charge. That tells Alan that the line works, and keeps routers from closing it. The front desk cannot see those, so every five minutes the text `ping` follows, answered with `pong`
-without waking it either; 20 of these at most count as one request, about 15 a day for a PC that is always on. Who was silent for 11 minutes is
-closed at the next look, every five minutes. So a PC that vanished counts as connected for at most 16 minutes there; its friends notice it themselves within seconds.
+Errors: `{"error": code, "message": text}` with codes `bad_request`, `bad_signature`, `clock`, `replay`, `not_allowed`,
+`not_found`, `conflict`, `used`, `expired`, `limit`. The Worker never needs to be trusted: every client checks every document
+again.
 
-**What it stores:** the documents, of each device its key, when it was first and last seen, the version of its app, the last nonces and what the daily limits need.
-Where somebody is stays with the connection. No internet addresses. All durable state lives in one Durable Object.
-
-**Invite link:** `https://<address of the front desk>/i#<code>`. The code is base32 (Crockford, groups of 5, case-insensitive) of: 1 byte kind (3), 32 bytes room
-id, 32 bytes invite private key, 32 bytes key of the front desk, its address without `https://`, 2 bytes checksum. It stands behind `#`, so no server sees it. The page
-at `/i` explains how to get the app, and opens `alan://join#<code>`. The app also takes the pasted code or link. The code decides, not the link around it.
-
-**Backup code:** the same with kind 0x43 and the room's private key, the key of the front desk and its address.
+**Invite link:** `https://<control host>/i#<code>`. The code is base32 (Crockford, groups of 5, case-insensitive) of: 1 byte
+version, 32 bytes room id, 32 bytes invite private key, 2 bytes checksum. It stands behind `#`, so no server sees it. The page
+at `/i` explains how to get the app, and opens `alan://join#<code>`. The app also takes the pasted code or link.
 
 ## Service pipe
 
@@ -294,30 +170,30 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 
 | `do` | Fields | Meaning |
 |---|---|---|
-| `hello` | `protocol: 2` | answer: `version`, `admin: bool`, `state`; the device's id is `state.me.id` |
+| `hello` | `protocol: 1` | answer: `version`, `admin: bool`, `state`; the device's id is `state.me.id` |
 | `on`, `off` | | power |
 | `set_name` | `name` | own display name |
 | `join` | `code` | invite link or code |
 | `leave` | `room` | |
 | `switch_room` | `room`, `on` | |
 | `lan_room` | `room` or null | |
-| `host` | `room`, `ports: [{proto, port}]`, `label`, `game?` | `game` is the UUID of something hosted already, to change it; answer: `game` |
-| `unhost` | `game` | |
-| `create_room` | `name`, `desk?` (its key; without it, the one that Alan was started with if it allows it, else another that does) | answer: `room`, `backup` (the room key's backup code, shown once) |
+| `host` | `room`, `ports: [{proto, port}]`, `label` | |
+| `unhost` | `label` | |
+| `create_room` | `name` | answer: `room`, `backup` (the room key's backup code, shown once) |
 | `rules` | `room`, changed fields | |
 | `invite` | `room`, `label`, `hours` | answer: `link` |
 | `remove_member` | `room`, `device` | `id` is always the request number, `device` a device id |
 | `set_only` | `room`, `device`, `only` or null | |
 | `set_machine` | `room`, `device`, `machine: bool` | |
-| `set_site` | `room`, `site?`, `name`, `device`, `short` | a new site, or with its UUID a changed one; answer: `site` |
-| `remove_site` | `room`, `site` | |
+| `set_name_entry` | `room`, `name`, `device` or null | |
 | `find_lan_games` | `on` | |
-| `cancel_invite` | `room`, `invite` | deletes it at the front desk and, as admin, puts it into `closed_invites` |
+| `cancel_invite` | `room`, `invite` | deletes it at the Worker and, as admin, puts it into `closed_invites` |
 | `delete_room` | `room` | |
 | `relay_host` | `on`, `url` | runs a relay here, offered in the rules of own rooms |
-| `admin_overview` | | answer: `rooms`, `devices`; shapes in `app/src/model.ts`, with names only from this device's own rooms. All `admin_...` only with the Alan key present; the two that change something only from a client with elevated admin rights, else `needs_admin` |
+| `admin_overview` | | answer: `rooms`, `devices`, `names`; shapes in `app/src/model.ts`. All `admin_...` only with the Alan key present; the three that change something only from a client with elevated admin rights, else `needs_admin` |
 | `admin_creators` | `device`, `allowed` | |
 | `admin_ban` | `device`, `banned` | |
+| `admin_names` | `name`, `device` or null, `room` or null | |
 
 The `state` event carries everything the window shows, whenever something changes and at most twice a second:
 
@@ -326,17 +202,16 @@ The `state` event carries everything the window shows, whenever something change
      "rooms":[{"id","name","on":bool,"dead":bool,"expires","role":"owner|admin|member",
        "may":{"invite":bool,"remove":bool,"names":bool,"rules":bool},
        "members":[{"id","name","ip","online":bool,"path":"direct|relayed|none","rtt_ms":null|n,"admin":bool}],
-       "sites":[{"id","name","full","device","short":bool,"https":bool}],
-       "desk":key,"hosted":[{"id","label","by","ports"}]}],
-     "hosting":[{"id","label","room","ports"}],
-     "desks":[{"id","address","up":bool,"create":bool,"owner":bool}]}
+       "names":[{"name","full","id","https":bool}],
+       "hosted":[{"label","by","ports"}]}],
+     "hosting":[{"label","room","ports"}]}
 
 `me.ip` is null before the first registration. `state` also has `relay_host: {on, url}`; a room has `rules` (its current
 rules) and, where `may.invite`, `invites: [{invite, label, expires, mine}]`; a member has `only`,
 `owner` (true for the device in `created_by`) and `machine` (a server or the like instead of somebody's PC). App and service must have
 the same version, else the window does not connect. The pipe's owner may be SYSTEM or the Administrators group.
 
-Problem codes: `no_internet`, `desk_down` (none of the front desks answers), `desk_changed` (one has another key than its invite said), `older_desk` (one does not understand this Alan yet), `range_in_use`, `adapter_failed`, `clock_wrong`, `update_needed`,
+Problem codes: `no_internet`, `control_down`, `range_in_use`, `adapter_failed`, `clock_wrong`, `update_needed`,
 `identity_damaged`, `name_lookup_bypassed`, `port_in_use` (a fixed UDP port is still taken after 10 s; Alan is off then).
 
 ## Windows service
@@ -351,14 +226,13 @@ It is two processes of the same program:
 | | Part with rights | Internet part |
 |---|---|---|
 | Runs as | SYSTEM | LocalService without privileges, low integrity, only the groups Everyone, Users and Restricted; in a job that ends with the first part and allows no other program, on an empty desktop of its own (`sandbox.rs`) |
-| Does | the adapter, the name rule, the firewall, files and keys, the pipe `alan` and who there is an administrator | rooms, friends, relays, the front desks, the name server's answers |
+| Does | the adapter, the name rule, the firewall, files and keys, the pipe `alan` and who there is an administrator | rooms, friends, relays, the control service, the name server's answers |
 | Has | the Alan key and the keys of rooms | the device key, in memory only: iroh needs it to connect |
 
 They talk over pipes that the internet part inherits; it has no name to open. It can ask for what the enum `Ask` in `guard.rs` lists.
 The part with rights checks each request again, because the other part may have been taken over:
 - A room's key signs only correct documents of that room. While the internet part runs, it can ask for those at any time.
 - The Alan key signs a change of the registry only within 60 seconds after an administrator asked for exactly that one at the pipe.
-- The adapter gets only the home address of the device key.
 - Packets enter Windows only from 10.213.0.0/16 and only to this device's address, multicast or broadcast.
 - Never-open ports stay closed, for hosted games and for a relay.
 - What it logs is marked `[internet]`, and limited to 1 MiB for each run.
@@ -376,9 +250,8 @@ client counts as one only if it opened the pipe with SECURITY_IDENTIFICATION and
 ## Names
 
 A name server answers inside the adapter at `10.213.0.53`, UDP and TCP port 53, for `.alan` only:
-- `<site>.<room>.alan` from the `sites` of a room that is on. Of rooms with the same name, the second that this device got is `<room>-2`.
-- `<site>.alan` for a site with `short`, if the device is permitted through that room. If two rooms here use the same short name, neither has it,
-  and the window shows the longer form of both. A room that is off still counts, so that a name never changes its meaning by a switch.
+- `<entry>.<room>.alan` from the `names` of a room that is on. Two rooms of the same name: the one joined first wins.
+- `<short>.alan` from `registry.names`, if the device is permitted through that room. `<room>` names never shadow these.
 - `A` records only, TTL 30. Everything else under `.alan`: NXDOMAIN, or no data for other types. Other domains: REFUSED.
 
 ## Certificates
@@ -386,7 +259,7 @@ A name server answers inside the adapter at `10.213.0.53`, UDP and TCP port 53, 
 `alan-pki` creates a root (ECDSA P-256, 10 years) and an intermediate (2 years, path length 0). Both carry critical name
 constraints: DNS `alan` only, no IP addresses, email and URI names only at the reserved domain `invalid` (a name type that is
 not mentioned would be unrestricted). Both are for servers only. It issues server certificates of 90 days for
-`<site>.alan` and `<site>.<room>.alan` and nothing else. `server.pem` holds key, certificate and intermediate, so a
+`<short>.alan` and `<entry>.<room>.alan` and nothing else. `server.pem` holds key, certificate and intermediate, so a
 renewal is one replaced file; mount its folder, not the file. The root key is written once to a file that the user moves to
 a password manager.
 

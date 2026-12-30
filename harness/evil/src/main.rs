@@ -23,7 +23,7 @@ use anyhow::{Context, Result};
 use iroh::{Endpoint, EndpointAddr, endpoint::{Connection, presets}};
 use serde_json::{Value, json};
 
-const ALPN: &[u8] = b"alan/3";
+const ALPN: &[u8] = b"alan/2";
 type All = Arc<Mutex<HashMap<Id, (Connection, Instant)>>>;
 
 fn frame(json: &Value) -> Vec<u8> {
@@ -45,7 +45,7 @@ impl Evil {
         let (evil, c) = (self.clone(), connection.clone());
         tokio::spawn(async move {
             let mut stream = c.open_uni().await?;
-            stream.write_all(&frame(&json!({"hello": {"format": 3, "rooms": evil.rooms}}))).await?;
+            stream.write_all(&frame(&json!({"hello": {"protocol": 2, "rooms": evil.rooms}}))).await?;
             for document in &evil.documents {
                 stream.write_all(&frame(&json!({"doc": document}))).await?;
             }

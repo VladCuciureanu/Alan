@@ -1,27 +1,28 @@
 import { DurableObject } from "cloudflare:workers";
-import { deviceMessage, helloMessage, isHex, openHash, restoreMessage, toHex, verify } from "./crypto";
 import {
 	type Doc,
 	type Envelope,
-	FORMAT,
-	isRelay,
+	fieldsOf,
+	type Join,
 	MAX_MEMBERS,
 	type Members,
 	open,
+	openBytes,
 	type Registry,
 	reopen,
 	type Room,
 	type Rules,
-	sealed,
+	strictJson,
 } from "./docs";
-import { ApiError, Refused } from "./errors";
-import type { Env } from "./index";
+import { ApiError, Refused, type Reply } from "./errors";
+import type { Env, Signed } from "./index";
+import { addressMessage, deviceMessage, isHex, type Signer, signerOf, verify } from "./crypto";
 import { CLOCK, Counter, LIMITS } from "./limits";
 import { checkInvite, checkMembers, isAdmin, isBanned, JOIN_AFTER_EXPIRY, listed, mayInvite } from "./rooms";
 
 /**
- * All state of the front desk, in one object. Every change is made in one go without waiting for anything in between, so
- * two requests can never both act on the same old state.
+ * All state of the control service, in one object. Every change is made in one go without waiting for anything in
+ * between, so two requests can never both act on the same old state.
  */
 
 interface RoomState {
@@ -31,22 +32,14 @@ interface RoomState {
 	envelopes: { room: Envelope; rules: Envelope; members: Envelope };
 }
 type InviteRow = { key: string; expires: number; doc: string; joined_by: string | null; joined: string | null };
-/** What a new device shows to be let in. Where `invite` is the room's own id, it has the key of the room. */
+/** What a new device shows to be let in. */
 type Introduction = { room: string; invite: string; proof: string };
 /** Something of which there is so much a day. */
 type Share = [key: string, max: number];
-/**
- * What stays with a connection while the object sleeps. `at`: sealed, where the device can be reached. `holds`: the room
- * of which it showed the key.
- */
-type Attachment = { id: string; since: number; rooms: string[]; at: Record<string, string>; holds?: string };
-type Live = Attachment & { ws: WebSocket };
-/** A request over the connection, and the fields of its answer. */
-type Ask = Record<string, unknown>;
-type Answer = Record<string, unknown>;
-type Act = (id: string, ask: Ask, ws: WebSocket) => Answer | Promise<Answer>;
+type Attachment = { id: string; rooms: string[] };
 
-const DONE: Answer = {};
+const ok = (body: unknown, status = 200): Reply => ({ status, body: JSON.stringify(body) });
+const DONE: Reply = { status: 204, body: null };
 const seconds = () => Math.floor(Date.now() / 1000);
 const DAY = 86400;
 
@@ -55,24 +48,8 @@ export class Control extends DurableObject<Env> {
 	private readonly failedDevices = new Counter(LIMITS.failedDevicesPerAddressHour, 3600);
 	private readonly messages = new WeakMap<WebSocket, { start: number; count: number }>();
 	private readonly admins: string[];
+	private signer: Promise<Signer | null> | undefined;
 	private cachedRegistry: Registry | null | undefined;
-	private key: Promise<{ id: string; key: CryptoKey }> | undefined;
-
-	/** What a device can ask for. */
-	private readonly acts: Record<string, Act> = {
-		rooms: (id, ask, ws) => this.follow(id, ask, ws),
-		put: (id, ask, ws) => this.put(id, ask.doc, attached(ws).holds),
-		create: (id, ask, ws) => this.createRoom(id, ask, ws),
-		invite: (id, ask) => this.showInvite(id, ask),
-		join: (id, ask, ws) => this.join(id, ask.doc, ws),
-		uninvite: (id, ask) => this.deleteInvite(id, idIn(ask, "room"), idIn(ask, "invite")),
-		delete: (id, ask) => this.deleteRoom(id, idIn(ask, "room")),
-		restore: (id, ask, ws) => this.restore(id, ask, ws),
-		relay: (_, ask, ws) => this.setRelays(ask.at, ws),
-		registry: (id) => this.getRegistry(id),
-		set_registry: (id, ask) => this.putRegistry(id, ask.doc),
-		overview: (id) => this.overview(id),
-	};
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -81,7 +58,7 @@ export class Control extends DurableObject<Env> {
 		this.sql.exec(`
 			CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS devices (
-				id TEXT PRIMARY KEY, created INTEGER NOT NULL, seen INTEGER NOT NULL,
+				id TEXT PRIMARY KEY, ip TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, seen INTEGER NOT NULL,
 				version TEXT, nonces TEXT NOT NULL
 			) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS rooms (
@@ -100,78 +77,98 @@ export class Control extends DurableObject<Env> {
 		ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
 	}
 
-	// ---- The key of this front desk
+	// ---- Requests
 
-	/** Made at the first start, and kept in this object only. */
-	private self() {
-		return (this.key ??= this.ctx.blockConcurrencyWhile(async () => {
-			const algorithm = { name: "Ed25519" };
-			const stored = await this.ctx.storage.get<{ id: string; pkcs8: ArrayBuffer }>("key");
-			if (stored) return { id: stored.id, key: await crypto.subtle.importKey("pkcs8", stored.pkcs8, algorithm, false, ["sign"]) };
-			const pair = (await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"])) as CryptoKeyPair;
-			const id = toHex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
-			await this.ctx.storage.put("key", { id, pkcs8: await crypto.subtle.exportKey("pkcs8", pair.privateKey) });
-			return { id, key: pair.privateKey };
-		}));
+	async handle(request: Signed): Promise<Reply> {
+		try {
+			return await this.route(request);
+		} catch (error) {
+			if (error instanceof ApiError) return error.reply();
+			throw error;
+		}
 	}
 
-	async deskKey(): Promise<string> {
-		return (await this.self()).id;
+	private async route(request: Signed): Promise<Reply> {
+		const { method, path, id } = request;
+		const [, , area, target, part, key] = path.split("/");
+		if (area === "device") return this.register(request);
+		this.admit(request);
+		if (area === "registry") return method === "GET" ? this.getRegistry(id) : this.putRegistry(request.body);
+		if (area === "join") return this.join(id, request.body);
+		if (area === "admin") return target === "rooms" ? this.adminRooms(id) : this.adminDevices(id);
+		if (!target) return this.createRoom(id, request.body);
+		if (method === "DELETE" && !part) return this.deleteRoom(id, target);
+
+		if (!this.isMember(id, target)) throw new ApiError("not_found");
+		if (!part) return ok(this.view(target));
+		if (part === "room" || part === "rules") return this.putRules(id, target, part, request.body);
+		if (part === "members") return this.putMembers(id, target, request.body);
+		return method === "POST" ? this.postInvite(id, target, request.body) : this.deleteInvite(id, target, key);
 	}
 
-	private async hello(id: string, nonce: string) {
-		const { id: desk, key } = await this.self();
-		const sig = toHex(await crypto.subtle.sign({ name: "Ed25519" }, key, helloMessage(id, nonce)));
-		const relay = this.env.RELAY_URL && isRelay(this.env.RELAY_URL) ? this.env.RELAY_URL : null;
-		const owner = this.admins.includes(id);
-		return JSON.stringify({ kind: "hello", format: FORMAT, desk, sig, relay, create: this.mayCreate(id), owner });
-	}
-
-	// ---- Devices
-
-	/** Known device, not blocked, request not seen before, and not too many of them. */
-	private admit({ id, time, nonce }: Visit) {
+	/** Known device, not banned, request not seen before, and not too many of them. */
+	private admit({ id, time, nonce }: Pick<Signed, "id" | "time" | "nonce">) {
 		const row = this.sql.exec<{ nonces: string }>("SELECT nonces FROM devices WHERE id = ?", id).toArray()[0];
 		if (!row || isBanned(this.registry(), id)) throw new ApiError("not_allowed");
 		const now = seconds();
 		this.sql.exec("UPDATE devices SET seen = ?, nonces = ? WHERE id = ?", now, remember(row.nonces, time, nonce, now), id);
 	}
 
-	/** Lets a device in that this front desk knows, or that has an invite. */
-	private async enter(visit: Visit) {
-		const { id, address, invite } = visit;
-		if (this.isKnown(id)) return this.admit(visit);
-		if (this.admins.includes(id)) return this.register(visit, []);
+	private async register(request: Signed): Promise<Reply> {
+		const { id, address, body } = request;
+		const { version, invite } = registration(strictJson(body));
+		const key = await this.addressKey();
+		const answer = async (ip: string) => ok({ ip, ip_sig: await key.sign(addressMessage(id, ip)) });
+		if (this.addressOf(id)) return answer(this.registerAgain(request, version));
+
+		if (this.admins.includes(id)) return answer(this.registerNew(request, version, []));
 		// Counted before anything is waited for, so that many attempts at once do not slip through.
 		if (!this.failedDevices.take(address, seconds())) throw new ApiError("limit");
 		const proven = !!invite && (await verify(invite.invite, invite.proof, deviceMessage(id)));
-		if (this.isKnown(id)) {
+		if (this.addressOf(id)) {
 			this.failedDevices.giveBack(address);
-			return this.admit(visit);
+			return answer(this.registerAgain(request, version));
 		}
 		// One answer for every reason, and nothing is written.
 		const shares = proven ? this.sharesOf(invite) : null;
 		if (!shares) throw new ApiError("not_allowed");
 		this.failedDevices.giveBack(address);
-		this.register(visit, shares);
+		return answer(this.registerNew(request, version, shares, invite));
 	}
 
-	private register({ id, time, nonce, invite }: Visit, shares: Share[]) {
+	private registerAgain(request: Signed, version: string | null): string {
+		this.admit(request);
+		const { id } = request;
+		if (version) this.sql.exec("UPDATE devices SET version = ? WHERE id = ? AND version IS NOT ?", version, id, version);
+		return this.addressOf(id)!;
+	}
+
+	private registerNew({ id, time, nonce }: Signed, version: string | null, shares: Share[], invite?: Introduction | null): string {
 		if (isBanned(this.registry(), id)) throw new ApiError("not_allowed");
 		const now = seconds();
-		this.ctx.storage.transactionSync(() => {
+		return this.ctx.storage.transactionSync(() => {
 			this.takeShares([["devices", LIMITS.devicesPerDay], ...shares], now);
 			const total = Number(this.meta("devices") ?? 0) + 1;
 			if (total > LIMITS.devices) throw new ApiError("limit");
 			this.setMeta("devices", String(total));
+			const free = this.freeAddress();
 			this.sql.exec(
-				"INSERT INTO devices (id, created, seen, nonces) VALUES (?, ?, ?, ?)",
-				id, now, now, remember("[]", time, nonce, now),
+				"INSERT INTO devices (id, ip, created, seen, version, nonces) VALUES (?, ?, ?, ?, ?, ?)",
+				id, free, now, now, version, remember("[]", time, nonce, now),
 			);
 			if (invite) {
 				this.sql.exec("UPDATE invites SET devices = devices + 1 WHERE room = ? AND key = ?", invite.room, invite.invite);
 			}
+			return free;
 		});
+	}
+
+	/** Without the key nobody can register or enter a room: a claim to an address that is not signed is worth nothing. */
+	private async addressKey(): Promise<Signer> {
+		this.signer ??= signerOf(this.env.ADDRESS_KEY);
+		const signer = await this.signer;
+		if (!signer) throw new ApiError("limit", { status: 503 });
+		return signer;
 	}
 
 	/**
@@ -179,10 +176,6 @@ export class Control extends DurableObject<Env> {
 	 * device takes from. Only reads.
 	 */
 	private sharesOf({ room, invite }: Introduction): Share[] | null {
-		if (room === invite) {
-			const made = this.sql.exec<{ made_by: string }>("SELECT made_by FROM rooms WHERE id = ?", room).toArray()[0];
-			return made ? [[`into ${room}`, LIMITS.devicesPerRoomDay], [`made by ${made.made_by}`, LIMITS.devicesPerCreatorDay]] : null;
-		}
 		const row = this.sql
 			.exec<{ doc: string; posted_by: string; made_by: string }>(
 				`SELECT doc, posted_by, made_by FROM invites JOIN rooms ON rooms.id = invites.room
@@ -225,23 +218,26 @@ export class Control extends DurableObject<Env> {
 		}
 	}
 
+	private freeAddress(): string {
+		for (let i = 0; i < 100; i++) {
+			const [a, b] = crypto.getRandomValues(new Uint32Array(2));
+			const ip = `10.213.${1 + (a % 254)}.${1 + (b % 254)}`;
+			if (!this.count("SELECT COUNT(*) AS n FROM devices WHERE ip = ?", ip)) return ip;
+		}
+		throw new ApiError("limit");
+	}
+
 	// ---- Registry
 
-	private getRegistry(id: string): Answer {
-		this.mustOwn(id);
+	/** The registry names people and rooms, so a device that belongs nowhere is told that there is none. */
+	private getRegistry(id: string): Reply {
 		const stored = this.meta("registry");
-		return { doc: stored && JSON.parse(stored) };
+		if (!stored || !this.belongs(id)) throw new ApiError("not_found");
+		return { status: 200, body: stored };
 	}
 
-	private mustOwn(id: string) {
-		if (!this.admins.includes(id)) throw new ApiError("not_allowed");
-	}
-
-	private mayCreate = (id: string) => !!this.registry()?.creators.includes(id) && !isBanned(this.registry(), id);
-
-	private async putRegistry(id: string, value: unknown): Promise<Answer> {
-		this.mustOwn(id);
-		const doc = await open("registry", value);
+	private async putRegistry(body: Uint8Array): Promise<Reply> {
+		const doc = await openBytes("registry", body);
 		if (!isHex(this.env.ALAN_KEY, 32) || doc.by !== this.env.ALAN_KEY) throw new ApiError("not_allowed");
 
 		const stored = this.meta("registry");
@@ -250,7 +246,6 @@ export class Control extends DurableObject<Env> {
 			throw new ApiError("conflict", { current: JSON.parse(stored) });
 		}
 		if (doc.body.version > seconds()) throw new Refused("future_version");
-		const could = this.sockets().map(({ ws, id }) => ({ ws, id, create: this.mayCreate(id) }));
 		this.setMeta("registry", JSON.stringify(doc.envelope));
 		this.cachedRegistry = doc.body;
 		// Whoever a banned device had invited loses the room as well, until an admin has listed them.
@@ -258,9 +253,10 @@ export class Control extends DurableObject<Env> {
 			this.tidy(id);
 			this.dismiss(id);
 		}
-		for (const { ws, id, create } of could) {
-			if (isBanned(doc.body, id)) this.drop(ws, 4403, "not_allowed");
-			else if (this.mayCreate(id) !== create) send(ws, JSON.stringify({ kind: "rights", create: !create }));
+		const message = JSON.stringify({ kind: "registry", doc: doc.envelope });
+		for (const { ws, id, rooms } of this.sockets()) {
+			if (isBanned(doc.body, id)) this.drop(ws, rooms, 4403, "not_allowed");
+			else if (this.belongs(id)) send(ws, message);
 		}
 		return DONE;
 	}
@@ -273,28 +269,44 @@ export class Control extends DurableObject<Env> {
 		return this.cachedRegistry;
 	}
 
+	/** In a room, allowed to create one, or an admin. */
+	private belongs(id: string): boolean {
+		return (
+			this.admins.includes(id) ||
+			!!this.registry()?.creators.includes(id) ||
+			this.count("SELECT COUNT(*) AS n FROM (SELECT 1 FROM access WHERE id = ? LIMIT 1)", id) > 0
+		);
+	}
+
 	// ---- Rooms
 
-	private async createRoom(id: string, ask: Ask, ws: WebSocket): Promise<Answer> {
-		if (!this.mayCreate(id)) throw new ApiError("not_allowed");
-		const room = await open("room", ask.room);
-		const rules = await open("rules", ask.rules);
-		const members = await open("members", ask.members);
+	private async createRoom(id: string, bytes: Uint8Array): Promise<Reply> {
+		const mayCreate = () => !!this.registry()?.creators.includes(id);
+		if (!mayCreate()) throw new ApiError("not_allowed");
+		const parts = fieldsOf(bytes, "room", "rules", "members");
+		const room = await open("room", parts.room);
+		const rules = await open("rules", parts.rules);
+		const members = await open("members", parts.members);
 
 		const key = room.body.room;
-		if (!this.mayCreate(id) || room.body.created_by !== id) throw new ApiError("not_allowed");
-		if (rules.body.room !== key) throw new ApiError("bad_request");
-		if (Math.max(room.body.version, rules.body.version) > seconds()) throw new Refused("future_version");
-		checkMembers(members, null, room.body, rules.body, this.registry(), seconds());
-		if (!listed(members.body, id)) throw new ApiError("bad_request");
-		const taken = "SELECT (SELECT COUNT(*) FROM rooms WHERE id = ?1) + (SELECT COUNT(*) FROM closed WHERE id = ?1) AS n";
-		if (this.count(taken, key)) throw new ApiError("conflict");
-		if (this.count("SELECT COUNT(*) AS n FROM rooms") >= LIMITS.rooms) throw new ApiError("limit");
-		// By whoever made them, whomever they name as creator since.
-		if (this.count("SELECT COUNT(*) AS n FROM rooms WHERE made_by = ?", id) >= LIMITS.roomsPerCreator) {
-			throw new ApiError("limit");
-		}
-		this.checkDevices(members.body, null);
+		const check = () => {
+			if (!mayCreate() || room.body.created_by !== id) throw new ApiError("not_allowed");
+			if (rules.body.room !== key) throw new ApiError("bad_request");
+			if (Math.max(room.body.version, rules.body.version) > seconds()) throw new Refused("future_version");
+			checkMembers(members, null, room.body, rules.body, this.registry(), seconds());
+			if (!listed(members.body, id)) throw new ApiError("bad_request");
+			const taken = "SELECT (SELECT COUNT(*) FROM rooms WHERE id = ?1) + (SELECT COUNT(*) FROM closed WHERE id = ?1) AS n";
+			if (this.count(taken, key)) throw new ApiError("conflict");
+			if (this.count("SELECT COUNT(*) AS n FROM rooms") >= LIMITS.rooms) throw new ApiError("limit");
+			// By whoever made them, whomever they name as creator since.
+			if (this.count("SELECT COUNT(*) AS n FROM rooms WHERE made_by = ?", id) >= LIMITS.roomsPerCreator) {
+				throw new ApiError("limit");
+			}
+			this.checkDevices(members.body, null);
+		};
+		check();
+		await this.checkSignatures(members.body.members);
+		check();
 		this.ctx.storage.transactionSync(() => {
 			this.takeShares([[`rooms of ${id}`, LIMITS.roomsPerCreatorDay]], seconds());
 			this.sql.exec(
@@ -303,23 +315,14 @@ export class Control extends DurableObject<Env> {
 			);
 			this.tidy(key, new Set());
 		});
-		this.alsoFollow(ws, key);
-		return DONE;
-	}
-
-	private async put(id: string, value: unknown, holds?: string): Promise<Answer> {
-		const type = (value as Envelope | undefined)?.type;
-		if (type === "room" || type === "rules") return this.putRules(id, await open(type, value), holds);
-		if (type === "members") return this.putMembers(id, await open(type, value), holds);
-		if (type === "invite") return this.postInvite(id, await open(type, value));
-		throw new ApiError("bad_request");
+		return ok(this.view(key), 201);
 	}
 
 	/** The rules, or the document that names the creator's device. Both are signed by the room key. */
-	private putRules(id: string, next: Doc<"room" | "rules">, holds?: string): Answer {
-		const key = next.body.room;
-		const part = next.envelope.type as "room" | "rules";
-		const state = this.member(id, key, holds);
+	private async putRules(id: string, key: string, part: "room" | "rules", bytes: Uint8Array): Promise<Reply> {
+		const next = await openBytes(part, bytes);
+		const state = this.member(id, key);
+		if (next.body.room !== key) throw new Refused("unknown_room");
 		if (this.sameOrConflict(next, state[part].version, state.envelopes[part])) return DONE;
 		if (next.body.version > seconds()) throw new Refused("future_version");
 		if ("created_by" in next.body && next.body.created_by !== state.room.created_by) {
@@ -329,29 +332,42 @@ export class Control extends DurableObject<Env> {
 		if ("created_by" in next.body) this.sql.exec("UPDATE rooms SET created_by = ? WHERE id = ?", next.body.created_by, key);
 		this.tidy(key);
 		this.dismiss(key);
-		this.tell(key, { kind: "doc", room: key, doc: next.envelope });
+		this.tell(key, { kind: "room", room: key, doc: next.envelope });
 		return DONE;
 	}
 
 	/** The place of a creator goes only to somebody who could have made the room. */
 	private checkNewCreator(id: string, members: Members) {
-		if (!listed(members, id) || !this.mayCreate(id)) {
+		if (!listed(members, id) || !this.registry()?.creators.includes(id) || isBanned(this.registry(), id)) {
 			throw new ApiError("not_allowed");
 		}
 		const rooms = this.count("SELECT COUNT(*) AS n FROM rooms WHERE made_by = ?1 OR created_by = ?1", id);
 		if (rooms >= LIMITS.roomsPerCreator) throw new ApiError("limit");
 	}
 
-	private putMembers(id: string, next: Doc<"members">, holds?: string): Answer {
-		const key = next.body.room;
-		const state = this.member(id, key, holds);
-		if (this.sameOrConflict(next, state.members.version, state.envelopes.members)) return DONE;
-		// Made under rules that are not here yet: the caller has to send them first. The other way round, it has to
-		// make the list again under the rules that the current one knows.
-		if (next.body.rules > state.rules.version) throw new ApiError("conflict", { current: state.envelopes.rules });
-		if (next.body.rules < state.members.rules) throw new ApiError("conflict", { current: state.envelopes.members });
-		checkMembers(next, state.members, state.room, state.rules, this.registry(), seconds());
-		this.checkDevices(next.body, state.members);
+	private async putMembers(id: string, key: string, bytes: Uint8Array): Promise<Reply> {
+		const next = await openBytes("members", bytes);
+		// Everything is checked before the signatures of the entries, and again after that wait.
+		const check = (): RoomState | null => {
+			const state = this.member(id, key);
+			if (next.body.room !== key) throw new Refused("unknown_room");
+			if (this.sameOrConflict(next, state.members.version, state.envelopes.members)) return null;
+			// Made under rules that are not here yet: the caller has to send them first. The other way round, it has to
+			// make the list again under the rules that the current one knows.
+			if (next.body.rules > state.rules.version) throw new ApiError("conflict", { current: state.envelopes.rules });
+			if (next.body.rules < state.members.rules) throw new ApiError("conflict", { current: state.envelopes.members });
+			checkMembers(next, state.members, state.room, state.rules, this.registry(), seconds());
+			this.checkDevices(next.body, state.members);
+			return state;
+		};
+		const first = check();
+		if (!first) return DONE;
+		const old = new Map(first.members.members.map((m) => [m.id, m]));
+		await this.checkSignatures(
+			next.body.members.filter((m) => old.get(m.id)?.ip !== m.ip || old.get(m.id)?.ip_sig !== m.ip_sig),
+		);
+		const state = check();
+		if (!state) return DONE;
 
 		this.ctx.storage.transactionSync(() => {
 			const before = this.withAccess(key, state.members);
@@ -359,7 +375,7 @@ export class Control extends DurableObject<Env> {
 			this.tidy(key, before);
 		});
 		this.dismiss(key);
-		this.tell(key, { kind: "doc", room: key, doc: next.envelope });
+		this.tell(key, { kind: "room", room: key, doc: next.envelope });
 		return DONE;
 	}
 
@@ -375,16 +391,24 @@ export class Control extends DurableObject<Env> {
 	}
 
 	/**
-	 * New entries must be devices that registered here. The answer names those that did not, so that an admin's app can
-	 * make the list without them.
+	 * Entries that are new or changed must be devices of ours with their own address. The answer names those that are not,
+	 * so that an admin's app can make the list without them.
 	 */
 	private checkDevices(next: Members, old: Members | null) {
-		const known = new Set(old?.members.map((m) => m.id));
-		const wrong = next.members.filter(({ id }) => !known.has(id) && !this.isKnown(id));
+		const known = new Map(old?.members.map((m) => [m.id, m.ip]));
+		const wrong = next.members.filter(({ id, ip }) => known.get(id) !== ip && this.addressOf(id) !== ip);
 		if (wrong.length) throw new ApiError("bad_request", { ids: wrong.map((m) => m.id) });
 	}
 
-	private deleteRoom(id: string, key: string): Answer {
+	/** Whether the address key signed the address of each of these. */
+	private async checkSignatures(entries: { id: string; ip: string; ip_sig: string }[]) {
+		const key = await this.addressKey();
+		const good = await Promise.all(entries.map((m) => verify(key.id, m.ip_sig, addressMessage(m.id, m.ip))));
+		const wrong = entries.filter((_, i) => !good[i]);
+		if (wrong.length) throw new ApiError("bad_request", { ids: wrong.map((m) => m.id) });
+	}
+
+	private deleteRoom(id: string, key: string): Reply {
 		const row = this.sql.exec<{ created_by: string }>("SELECT created_by FROM rooms WHERE id = ?", key).toArray()[0];
 		const admin = this.admins.includes(id);
 		if (!row || (!admin && !this.isMember(id, key))) throw new ApiError("not_found");
@@ -401,31 +425,14 @@ export class Control extends DurableObject<Env> {
 
 	/** What a member may see. Joins that an admin has not yet written into the list are included. */
 	private view(key: string) {
-		const { envelopes, members, room, rules } = this.load(key)!;
+		const { envelopes, members } = this.load(key)!;
 		const now = seconds();
 		const rows = this.inviteRows(key).filter((row) => row.joined || row.expires > now);
-		const pending = this.pendingJoins(rows, members);
-		const joined = new Map(pending.map((row) => [row.key, row.joined_by]));
 		return {
-			versions: { room: room.version, rules: rules.version, members: members.version },
-			envelopes,
-			open: [...rows.map((row) => row.doc), ...pending.map((row) => row.joined!)].map((doc) => JSON.parse(doc) as Envelope),
-			invites: rows.map((row): [string, string | null] => [row.key, joined.get(row.key) ?? null]),
+			...envelopes,
+			invites: rows.map((row) => JSON.parse(row.doc) as Envelope),
+			joins: this.pendingJoins(rows, members).map((row) => JSON.parse(row.joined!) as Envelope),
 		};
-	}
-
-	private allOf(key: string): Envelope[] {
-		const { envelopes, open } = this.view(key);
-		return [envelopes.room, envelopes.rules, envelopes.members, ...open];
-	}
-
-	/** For whoever has the key of a room, as after a loss of the device that made it: all documents, and the way back in. */
-	private async restore(id: string, ask: Ask, ws: WebSocket): Promise<Answer> {
-		const key = idIn(ask, "room");
-		if (!isHex(ask.proof, 64) || !(await verify(key, ask.proof, restoreMessage(id)))) throw new ApiError("not_allowed");
-		if (!this.load(key)) throw new ApiError("not_found");
-		ws.serializeAttachment({ ...attached(ws), holds: key } satisfies Attachment);
-		return { docs: this.allOf(key) };
 	}
 
 	private load(key: string): RoomState | null {
@@ -444,17 +451,17 @@ export class Control extends DurableObject<Env> {
 		};
 	}
 
-	/** The room as it is now, if the caller still belongs to it or has its key. */
-	private member(id: string, key: string, holds?: string): RoomState {
-		const state = holds === key || this.isMember(id, key) ? this.load(key) : null;
+	/** The room as it is now, if the caller still belongs to it. */
+	private member(id: string, key: string): RoomState {
+		const state = this.isMember(id, key) ? this.load(key) : null;
 		if (!state) throw new ApiError("not_found");
 		return state;
 	}
 
 	// ---- Invites and joins
 
-	private postInvite(id: string, invite: Doc<"invite">): Answer {
-		const key = invite.body.room;
+	private async postInvite(id: string, key: string, bytes: Uint8Array): Promise<Reply> {
+		const invite = await openBytes("invite", bytes);
 		const { rules, members } = this.member(id, key);
 		checkInvite(invite, rules, members, this.registry(), seconds());
 
@@ -462,7 +469,7 @@ export class Control extends DurableObject<Env> {
 		const rows = this.inviteRows(key);
 		const same = rows.find((row) => row.key === invite.body.invite);
 		if (same) {
-			if (JSON.parse(same.doc).payload === invite.envelope.payload) return DONE;
+			if (JSON.parse(same.doc).payload === invite.envelope.payload) return { status: 201, body: null };
 			throw new ApiError("conflict");
 		}
 		const open = rows.filter((row) => row.joined || row.expires > seconds());
@@ -476,11 +483,11 @@ export class Control extends DurableObject<Env> {
 			"INSERT INTO invites (room, key, expires, doc, posted_by) VALUES (?, ?, ?, ?, ?)",
 			key, invite.body.invite, invite.body.expires, stored, id,
 		);
-		this.tell(key, { kind: "doc", room: key, doc: invite.envelope });
-		return DONE;
+		this.tell(key, { kind: "invite", room: key, doc: invite.envelope });
+		return { status: 201, body: null };
 	}
 
-	private deleteInvite(id: string, key: string, invite: string): Answer {
+	private deleteInvite(id: string, key: string, invite: string): Reply {
 		const { room, rules, members } = this.member(id, key);
 		if (room.created_by !== id && !mayInvite(id, rules, members, this.registry())) throw new ApiError("not_allowed");
 		// A used one stays until the newcomer is in the list, or the newcomer would lose the room.
@@ -491,30 +498,18 @@ export class Control extends DurableObject<Env> {
 		return DONE;
 	}
 
-	/** For whoever has the key of an invite: what is locked for it. */
-	private async showInvite(id: string, ask: Ask): Promise<Answer> {
-		const [key, invite] = [idIn(ask, "room"), idIn(ask, "invite")];
-		if (!isHex(ask.proof, 64) || !(await verify(invite, ask.proof, deviceMessage(id)))) throw new ApiError("not_allowed");
-		const row = this.inviteRow(key, invite);
-		if (row && (!row.joined || row.joined_by === id)) return { doc: JSON.parse(row.doc) };
-		// Somebody who is in already needs none.
-		if (this.isMember(id, key)) return { docs: this.allOf(key) };
-		const state = this.load(key);
-		if (!state) throw new ApiError("not_found");
-		throw new ApiError(row || state.members.closed_invites.includes(invite) ? "used" : "not_found");
-	}
-
-	private async join(id: string, value: unknown, ws: WebSocket): Promise<Answer> {
-		const join = await open("join", value);
+	private async join(id: string, bytes: Uint8Array): Promise<Reply> {
+		const join = await open("join", fieldsOf(bytes, "join").join);
 		if (join.body.id !== id) throw new ApiError("not_allowed");
+		if (join.body.ip !== this.addressOf(id)) throw new ApiError("bad_request");
+		await this.checkSignatures([join.body]);
 
 		const key = join.body.room;
-		if (this.isMember(id, key)) {
-			this.alsoFollow(ws, key);
-			return { docs: this.allOf(key) };
-		}
+		if (this.isMember(id, key)) return ok(this.view(key));
 		// The caller may be a stranger here: a few rows, and no more unless the invite is one of this room.
-		const row = this.inviteRow(key, join.body.invite);
+		const row = this.sql
+			.exec<InviteRow>("SELECT key, expires, doc, joined_by, joined FROM invites WHERE room = ? AND key = ?", key, join.body.invite)
+			.toArray()[0];
 		const state = this.load(key);
 		if (!state) throw new ApiError("not_found");
 		if (state.members.closed_invites.includes(join.body.invite)) throw new ApiError("used");
@@ -539,15 +534,8 @@ export class Control extends DurableObject<Env> {
 			);
 			this.grant(id, key);
 		});
-		this.tell(key, { kind: "doc", room: key, doc: join.envelope });
-		this.alsoFollow(ws, key);
-		return { docs: this.allOf(key) };
-	}
-
-	private inviteRow(key: string, invite: string): InviteRow | undefined {
-		return this.sql
-			.exec<InviteRow>("SELECT key, expires, doc, joined_by, joined FROM invites WHERE room = ? AND key = ?", key, invite)
-			.toArray()[0];
+		this.tell(key, { kind: "join", room: key, doc: join.envelope });
+		return ok(this.view(key));
 	}
 
 	private inviteRows(key: string): InviteRow[] {
@@ -603,109 +591,46 @@ export class Control extends DurableObject<Env> {
 		this.sql.exec("INSERT OR IGNORE INTO access (id, room) VALUES (?, ?)", id, key);
 	}
 
-	private isKnown(id: string): boolean {
-		return this.count("SELECT COUNT(*) AS n FROM devices WHERE id = ?", id) > 0;
+	private addressOf(id: string): string | null {
+		return this.sql.exec<{ ip: string }>("SELECT ip FROM devices WHERE id = ?", id).toArray()[0]?.ip ?? null;
 	}
 
 	// ---- Live
 
 	/** Only the Worker can reach this, after it checked the signature. */
 	override async fetch(request: Request): Promise<Response> {
-		const { headers } = request;
-		const id = headers.get("X-Id")!;
-		const nonce = headers.get("X-Nonce")!;
-		let hello: string;
+		const id = request.headers.get("X-Id")!;
 		try {
-			const invite = introduction(headers.get("X-Invite")!);
-			await this.enter({ id, time: Number(headers.get("X-Time")), nonce, address: headers.get("X-Address")!, invite });
-			hello = await this.hello(id, nonce);
-			if ((await this.ctx.storage.getAlarm()) === null) await this.scheduleSweep();
+			this.admit({ id, time: Number(request.headers.get("X-Time")), nonce: request.headers.get("X-Nonce")! });
+			if (!this.belongs(id)) throw new ApiError("not_allowed");
 			if (this.sockets().length >= LIMITS.sockets) throw new ApiError("limit");
+			const own = this.ctx.getWebSockets(id).filter((ws) => ws.readyState === WebSocket.OPEN);
+			for (const ws of own.slice(0, Math.max(0, own.length - LIMITS.socketsPerDevice + 1))) {
+				this.drop(ws, attached(ws).rooms, 4409, "replaced");
+			}
 		} catch (error) {
-			if (error instanceof ApiError) return error.response();
-			throw error;
+			if (!(error instanceof ApiError)) throw error;
+			const reply = error.reply();
+			return new Response(reply.body, { status: reply.status, headers: { "Content-Type": "application/json" } });
 		}
-		const own = this.ctx.getWebSockets(id).filter((ws) => ws.readyState === WebSocket.OPEN);
-		for (const ws of own.slice(0, Math.max(0, own.length - LIMITS.socketsPerDevice + 1))) this.drop(ws, 4409, "replaced");
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [id]);
-		server.serializeAttachment({ id, since: seconds(), rooms: [], at: {} } satisfies Attachment);
-		send(server, hello);
+		server.serializeAttachment({ id, rooms: [] } satisfies Attachment);
+		if ((await this.ctx.storage.getAlarm()) === null) await this.scheduleSweep();
 		return new Response(null, { status: 101, webSocket: client });
 	}
 
-	override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
-		const ask = this.tooMany(ws) ? null : question(message);
-		if (!ask) return this.drop(ws, 4400, "bad_request");
-		const { id } = attached(ws);
-		if (isBanned(this.registry(), id)) return this.drop(ws, 4403, "not_allowed");
-		const { n } = ask;
-		const act = Object.hasOwn(this.acts, String(ask.do)) ? this.acts[String(ask.do)] : null;
-		let answer: object;
-		try {
-			if (!act) throw new ApiError("bad_request");
-			answer = { n, ok: true, ...(await act(id, ask, ws)) };
-		} catch (error) {
-			const known = error instanceof ApiError ? error : new ApiError("limit");
-			answer = { n, ok: false, ...known.body() };
-		}
-		send(ws, JSON.stringify(answer));
-	}
-
-	/** Sets the rooms that a connection hears of, and answers with what is newer than what the device has. */
-	private async follow(id: string, ask: Ask, ws: WebSocket): Promise<Answer> {
-		const have = haves(ask.have);
-		if (typeof ask.version === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(ask.version)) {
-			this.sql.exec("UPDATE devices SET version = ? WHERE id = ? AND version IS NOT ?", ask.version, id, ask.version);
-		}
-		const views = new Map([...have.keys()].filter((key) => this.isMember(id, key)).map((key) => [key, this.view(key)]));
-		// From here on, nothing that changes is missed.
-		this.listen(ws, [...views.keys()]);
-		const rooms: Record<string, unknown> = {};
-		for (const [key, known] of have) {
-			const view = views.get(key);
-			if (!view) {
-				rooms[key] = null;
-				continue;
-			}
-			const open = (await openHash(view.invites)) !== known.open;
-			const newer = (["room", "rules", "members"] as const).filter((part) => view.versions[part] > known[part]);
-			rooms[key] = { docs: [...newer.map((part) => view.envelopes[part]), ...(open ? view.open : [])], open };
-		}
-		return { rooms };
-	}
-
-	private alsoFollow(ws: WebSocket, key: string) {
-		const { rooms } = attached(ws);
-		if (!rooms.includes(key)) this.listen(ws, [...rooms, key]);
-	}
-
-	private listen(ws: WebSocket, rooms: string[]) {
-		// It may have been closed while its request waited.
-		if (ws.readyState !== WebSocket.OPEN) return;
-		const { rooms: before, at, ...rest } = attached(ws);
-		const kept = Object.fromEntries(Object.entries(at).filter(([key]) => rooms.includes(key)));
-		ws.serializeAttachment({ ...rest, rooms, at: kept } satisfies Attachment);
-		for (const key of rooms) this.tellOnline(key, before.includes(key) ? ws : undefined);
-		for (const key of before) if (!rooms.includes(key)) this.tellOnline(key);
-	}
-
-	/** Where this device can be reached, for each room on its own: only its members can read it. */
-	private setRelays(value: unknown, ws: WebSocket): Answer {
-		const given = Object.entries(typeof value === "object" && value !== null ? value : {});
-		const all = attached(ws);
-		const at: Record<string, string> = {};
-		let size = 0;
-		for (const [key, text] of given) {
-			if (typeof text !== "string") throw new ApiError("bad_request");
-			if (!all.rooms.includes(key)) continue;
-			sealed("relay", text, seconds() + CLOCK);
-			if ((size += key.length + text.length) > LIMITS.relays) throw new ApiError("limit");
-			at[key] = text;
-		}
-		ws.serializeAttachment({ ...all, at } satisfies Attachment);
-		for (const key of all.rooms) if (at[key] !== all.at[key]) this.tellOnline(key);
-		return DONE;
+	override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+		const { id, rooms: before } = attached(ws);
+		const rooms = this.tooMany(ws) ? null : wantedRooms(message);
+		if (!rooms) return this.drop(ws, before, 4400, "bad_request");
+		const allowed = rooms.filter((key) => this.isMember(id, key));
+		ws.serializeAttachment({ id, rooms: allowed } satisfies Attachment);
+		// The same answer for a room that does not exist and one that is none of the caller's business.
+		for (const key of rooms) if (!allowed.includes(key)) send(ws, JSON.stringify({ kind: "closed", room: key }));
+		for (const key of allowed) if (before.includes(key)) this.tellOnline(key, ws);
+		for (const key of before) if (!allowed.includes(key)) this.tellOnline(key);
+		for (const key of allowed) if (!before.includes(key)) this.tellOnline(key);
 	}
 
 	override webSocketClose(ws: WebSocket) {
@@ -718,9 +643,9 @@ export class Control extends DurableObject<Env> {
 
 	/** Closes sockets of PCs that went away without a word. Runs only while somebody is connected. */
 	override async alarm() {
-		for (const { ws, since } of this.sockets()) {
-			const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? since * 1000;
-			if (Date.now() - last > LIMITS.silentSeconds * 1000) this.drop(ws, 4408, "silent");
+		for (const { ws, rooms } of this.sockets()) {
+			const last = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+			if (last && Date.now() - last.getTime() > LIMITS.silentSeconds * 1000) this.drop(ws, rooms, 4408, "silent");
 		}
 		this.dropExpired();
 		if (this.sockets().length) await this.scheduleSweep();
@@ -751,7 +676,7 @@ export class Control extends DurableObject<Env> {
 		return ++entry.count > LIMITS.socketMessagesPerMinute;
 	}
 
-	private sockets(): Live[] {
+	private sockets(): { ws: WebSocket; id: string; rooms: string[] }[] {
 		return this.ctx
 			.getWebSockets()
 			.filter((ws) => ws.readyState === WebSocket.OPEN)
@@ -766,28 +691,25 @@ export class Control extends DurableObject<Env> {
 		}
 	}
 
-	/** Who is connected, to everybody who listens, or to one of them. */
+	/** To everybody who listens, or to one of them. */
 	private tellOnline(key: string, only?: WebSocket) {
 		const listening = this.sockets().filter(({ id, rooms }) => rooms.includes(key) && this.isMember(id, key));
-		const at: Record<string, string | null> = {};
-		for (const { id, at: relays } of listening) at[id] = relays[key] ?? at[id] ?? null;
-		const text = JSON.stringify({ kind: "online", room: key, at });
+		const text = JSON.stringify({ kind: "online", room: key, ids: [...new Set(listening.map((s) => s.id))].sort() });
 		for (const { ws } of listening) if (!only || ws === only) send(ws, text);
 	}
 
 	/** Takes the room away from every socket whose device is no longer in it. */
 	private dismiss(key: string) {
 		const gone = this.sockets().filter(({ id, rooms }) => rooms.includes(key) && !this.isMember(id, key));
-		for (const { ws, rooms, at: { [key]: _, ...at }, ...rest } of gone) {
-			ws.serializeAttachment({ ...rest, rooms: rooms.filter((r) => r !== key), at } satisfies Attachment);
+		for (const { ws, id, rooms } of gone) {
+			ws.serializeAttachment({ id, rooms: rooms.filter((r) => r !== key) } satisfies Attachment);
 			send(ws, JSON.stringify({ kind: "closed", room: key }));
 		}
 		if (gone.length) this.tellOnline(key);
 	}
 
-	private drop(ws: WebSocket, code: number, reason: string) {
-		const { rooms, ...rest } = attached(ws);
-		ws.serializeAttachment({ ...rest, rooms: [], at: {} } satisfies Attachment);
+	private drop(ws: WebSocket, rooms: string[], code: number, reason: string) {
+		ws.serializeAttachment({ id: attached(ws).id, rooms: [] } satisfies Attachment);
 		ws.close(code, reason);
 		for (const key of rooms) this.tellOnline(key);
 	}
@@ -798,32 +720,39 @@ export class Control extends DurableObject<Env> {
 		for (const key of rooms) this.tellOnline(key);
 	}
 
-	// ---- For the owner
+	// ---- Admin
 
-	private overview(id: string): Answer {
-		this.mustOwn(id);
-		const live = this.sockets();
-		const online = new Set(live.map((s) => s.id));
-		const devices = this.sql
-			.exec<{ id: string; created: number; seen: number; version: string | null }>(
-				"SELECT id, created, seen, version FROM devices ORDER BY seen DESC LIMIT 1000",
-			)
-			.toArray();
+	private adminRooms(id: string): Reply {
+		if (!this.admins.includes(id)) throw new ApiError("not_allowed");
+		const online = this.sockets();
 		const keys = this.sql.exec<{ id: string }>("SELECT id FROM rooms").toArray();
-		return {
-			devices: devices.map((row) => ({ ...row, online: online.has(row.id) })),
+		return ok({
 			rooms: keys.map(({ id: key }) => {
-				const { room, members } = this.load(key)!;
+				const { room, rules, members } = this.load(key)!;
 				return {
 					id: key,
+					name: rules.name,
 					created_by: room.created_by,
 					expires: members.expires,
-					members: members.members.map((m) => m.id),
-					joins: this.pendingJoins(this.inviteRows(key), members).map((row) => row.joined_by),
-					online: [...new Set(live.filter((s) => s.rooms.includes(key)).map((s) => s.id))],
+					members: members.members.map((m) => ({ id: m.id, name: m.name, ip: m.ip })),
+					joins: this.pendingJoins(this.inviteRows(key), members)
+						.map((row) => reopen("join", row.joined!).body as Join)
+						.map((j) => ({ id: j.id, name: j.name, ip: j.ip })),
+					online: [...new Set(online.filter((s) => s.rooms.includes(key)).map((s) => s.id))],
 				};
 			}),
-		};
+		});
+	}
+
+	private adminDevices(id: string): Reply {
+		if (!this.admins.includes(id)) throw new ApiError("not_allowed");
+		const online = new Set(this.sockets().map((s) => s.id));
+		const rows = this.sql
+			.exec<{ id: string; ip: string; created: number; seen: number; version: string | null }>(
+				"SELECT id, ip, created, seen, version FROM devices ORDER BY seen DESC LIMIT 1000",
+			)
+			.toArray();
+		return ok({ devices: rows.map((row) => ({ ...row, online: online.has(row.id) })) });
 	}
 
 	// ---- Storage helpers
@@ -853,46 +782,31 @@ function remember(stored: string, time: number, nonce: string, now: number): str
 	return JSON.stringify([...recent, [time, nonce]]);
 }
 
-interface Visit {
-	id: string;
-	time: number;
-	nonce: string;
-	/** Of the internet, only to be counted. */
-	address: string;
-	invite: Introduction | null;
+/** The body of `POST /v1/device`: `{version?, invite?: {room, invite, proof}}`. */
+function registration(body: unknown): { version: string | null; invite: Introduction | null } {
+	const bad = new ApiError("bad_request");
+	const fields = (value: unknown, known: string[]): Record<string, unknown> => {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) throw bad;
+		if (!Object.keys(value).every((k) => known.includes(k))) throw bad;
+		return value as Record<string, unknown>;
+	};
+	const { version, invite } = fields(body, ["version", "invite"]);
+	if (version !== undefined && (typeof version !== "string" || !/^[0-9A-Za-z.+-]{1,32}$/.test(version))) throw bad;
+	if (invite === undefined) return { version: version ?? null, invite: null };
+	const { room, invite: key, proof } = fields(invite, ["room", "invite", "proof"]);
+	if (!isHex(room, 32) || !isHex(key, 32) || !isHex(proof, 64)) throw bad;
+	return { version: version ?? null, invite: { room, invite: key, proof } };
 }
 
-/** From the header `Alan-Invite`. */
-function introduction(text: string): Introduction | null {
-	if (!text) return null;
-	const [room, invite, proof, ...more] = text.split(".");
-	if (more.length || !isHex(room, 32) || !isHex(invite, 32) || !isHex(proof, 64)) throw new ApiError("bad_request");
-	return { room, invite, proof };
-}
-
-function question(message: string | ArrayBuffer): Ask | null {
+function wantedRooms(message: string | ArrayBuffer): string[] | null {
 	if (typeof message !== "string" || message.length > LIMITS.socketMessage) return null;
 	try {
-		const ask = JSON.parse(message) as Ask | null;
-		return typeof ask === "object" && Number.isSafeInteger(ask?.n) ? ask : null;
+		const { rooms } = JSON.parse(message) as { rooms?: unknown };
+		if (!Array.isArray(rooms) || rooms.length > LIMITS.roomsPerDevice) return null;
+		return rooms.every((r) => isHex(r, 32)) ? [...new Set(rooms as string[])] : null;
 	} catch {
 		return null;
 	}
-}
-
-function idIn(ask: Ask, field: string): string {
-	const value = ask[field];
-	if (!isHex(value, 32)) throw new ApiError("bad_request");
-	return value;
-}
-
-type Have = { room: number; rules: number; members: number; open: unknown };
-function haves(value: unknown): Map<string, Have> {
-	const all = Object.entries(typeof value === "object" && value !== null ? (value as Record<string, Have>) : {});
-	const good = ([key, have]: [string, Have]) =>
-		isHex(key, 32) && [have?.room, have?.rules, have?.members].every((v) => Number.isSafeInteger(v));
-	if (all.length > LIMITS.roomsPerDevice || !all.every(good)) throw new ApiError("bad_request");
-	return new Map(all);
 }
 
 const attached = (ws: WebSocket) => ws.deserializeAttachment() as Attachment;

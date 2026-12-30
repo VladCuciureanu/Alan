@@ -3,7 +3,8 @@ Installs Alan on this PC, tries it, removes it, and shows that Windows is as it 
 
     1. As yourself, build an installer for the test (test key and test certificate, control service on this PC):
        cd C:\src\alan\installer
-       .\build.ps1 -Control http://127.0.0.1:8793 `
+       .\build.ps1 -Control http://127.0.0.1:8793 -AlanKey 8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394 `
+           -AddressKey 48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd `
            -Wintun 'C:\Program Files\Tailscale\wintun.dll' -RootCertificate <test root.crt>
     2. In a PowerShell with admin rights, signed in as the same user:
        powershell -ExecutionPolicy Bypass -File C:\src\alan\installer\test-admin.ps1 `
@@ -35,19 +36,18 @@ if ($OnlyPipe) {
     Check 'errors arrive' { try { [void](Ask $connection leave @{ room = 'x' }); $false } catch { $_ -match 'bad_request' } }
     Say "      a normal user asks for the Alan key: $(Invoke-Unprivileged (Get-KeyTheft $OnlyPipe))"
     Check 'a normal user is imitated' { (Invoke-Unprivileged '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole("Administrators")') -eq 'False' }
-    # Needs a service that was started with this control service: alan-service.exe console <folder> <pipe> http://127.0.0.1:8793
+    # Needs a service that was started with this control service: alan-service.exe console <folder> <pipe> http://127.0.0.1:8793 <key>
     try {
         Start-Control $connection.State.me.id
         try { [void](Ask $connection on) } catch { Say "      on: $_" }
         Check 'the control service gives it an address' { (Get-State $connection).me.ip -like '10.213.*' } 10
         [void](Ask $connection admin_creators @{ device = $connection.State.me.id; allowed = $true })
         $room = (Ask $connection create_room @{ name = 'home' }).room
-        [void](Ask $connection set_site @{ room = $room; name = 'web'; device = $connection.State.me.id; short = $false })
-        Check 'a room and a name' { $r = (Get-State $connection).rooms[0]; $r.id -eq $room -and $r.sites[0].full -eq 'web.home.alan' } 5
+        [void](Ask $connection set_name_entry @{ room = $room; name = 'web'; device = $connection.State.me.id })
+        Check 'a room and a name' { $r = (Get-State $connection).rooms[0]; $r.id -eq $room -and $r.names[0].full -eq 'web.home.alan' } 5
         try {
             [void](Ask $connection host @{ room = $room; label = 'test'; ports = @(@{ proto = 'tcp'; port = 3979 }, @{ proto = 'udp'; port = 3979 }) })
-            $game = ((Get-State $connection).hosting | Where-Object label -eq 'test').id
-            [void](Ask $connection unhost @{ game = $game })
+            [void](Ask $connection unhost @{ label = 'test' })
         } catch { Say "      host: $_" }
         Check 'without admin rights there is no adapter' { (Get-State $connection).problem.code -eq 'adapter_failed' } 20
     } finally {
@@ -123,7 +123,7 @@ Test-Alan {
     }
     [void](Ask $alan admin_creators @{ device = $me; allowed = $true })
     $room = (Ask $alan create_room @{ name = 'home' }).room
-    [void](Ask $alan set_site @{ room = $room; name = 'web'; device = $me; short = $false })
+    [void](Ask $alan set_name_entry @{ room = $room; name = 'web'; device = $me })
     Check 'Windows finds web.home.alan' { @(Resolve-DnsName web.home.alan -Type A -DnsOnly).IPAddress -contains $ip } 10
     Check 'so do programs' { [Net.Dns]::GetHostAddresses('web.home.alan')[0].ToString() -eq $ip } 5
     Check 'an unknown name is refused' { -not (Resolve-DnsName nothing.home.alan -Type A -DnsOnly -ErrorAction SilentlyContinue) }
@@ -140,8 +140,7 @@ Test-Alan {
         }
         $rules.Count -eq 2 -and -not $wrong
     } 5
-    $game = ((Get-State $alan).hosting | Where-Object label -eq 'test').id
-    [void](Ask $alan unhost @{ game = $game })
+    [void](Ask $alan unhost @{ label = 'test' })
     Check 'and loses them' { -not (Get-NetFirewallRule -Group Alan -Action Allow -ErrorAction SilentlyContinue) } 5
 
     Say '== off'

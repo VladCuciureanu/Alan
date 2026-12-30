@@ -2,58 +2,55 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     hash::Hash,
     net::Ipv4Addr,
 };
 
 use data_encoding::HEXLOWER;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use uuid::Uuid;
-
-use crate::{
-    Id, Refused, Result, Secret,
-    addresses::address,
-    envelope::Payload,
-    keys::hex,
-    sealed::{Kind, check_lock, check_sealed},
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error, MapAccess, Visitor},
 };
 
-/// Every document says it. It rises only for what an older Alan must not ignore.
-pub const FORMAT: u64 = 3;
+use crate::{Id, Refused, Result, Secret, addresses::Address, envelope::Payload, keys::hex, text};
+
 /// The largest integer that JavaScript represents exactly.
 pub const MAX_NUMBER: u64 = (1 << 53) - 1;
 pub const MAX_MEMBERS: usize = 250;
 pub const MAX_ADMINS: usize = 50;
 pub const MAX_REMOVED: usize = 500;
 pub const MAX_CLOSED_INVITES: usize = 1000;
-pub const MAX_SITES: usize = 100;
+pub const MAX_NAMES: usize = 100;
 pub const MAX_RELAYS: usize = 4;
 pub const MAX_LABEL: usize = 64;
 
-/// What a later Alan has added and this one does not know. Whoever makes the next version carries it over.
-pub type More = BTreeMap<String, Value>;
-
-/// Signed by the Alan key of a front desk's owner, for that front desk only.
+/// Signed by the Alan key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Registry {
-    pub format: u64,
     pub version: u64,
     pub creators: Vec<Id>,
     pub banned: Vec<Id>,
-    #[serde(flatten)]
-    pub more: More,
+    #[serde(deserialize_with = "unique_map")]
+    pub names: BTreeMap<String, ShortName>,
+}
+
+/// What `<name>.alan` stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShortName {
+    pub id: Id,
+    pub room: Id,
 }
 
 /// Signed by the room key, like `Rules`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RoomDoc {
-    pub format: u64,
     pub room: Id,
     pub version: u64,
     pub created_by: Id,
-    #[serde(flatten)]
-    pub more: More,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -66,132 +63,84 @@ pub enum Who {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rules {
-    pub format: u64,
     pub room: Id,
     pub version: u64,
+    pub name: String,
     pub admins: Vec<Id>,
     pub invite: Who,
     pub remove: Who,
     pub names_by: Who,
-    /// Sealed: `About`.
-    pub about: String,
-    #[serde(flatten)]
-    pub more: More,
-}
-
-/// What only members know of a room.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct About {
-    pub name: String,
-    #[serde(default)]
     pub relays: Vec<String>,
-    #[serde(flatten)]
-    pub more: More,
 }
 
 /// Signed by the room key or an admin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Members {
-    pub format: u64,
     pub room: Id,
     pub version: u64,
     /// The version of the rules it was made under.
     pub rules: u64,
     pub expires: u64,
-    /// Names the secret that seals what is new; see `RoomSecret::id`.
-    pub secret: Id,
-    /// The secret, locked for the room key.
-    pub room_lock: String,
-    /// Sealed: the former secrets that something is still sealed with, the newest first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub older: Option<String>,
     pub members: Vec<Member>,
     pub removed: Vec<Id>,
     pub closed_invites: Vec<Id>,
-    /// Sealed: a list of `Site`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sites: Option<String>,
-    #[serde(flatten)]
-    pub more: More,
+    #[serde(deserialize_with = "unique_map")]
+    pub names: BTreeMap<String, NameEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Member {
     pub id: Id,
-    /// Sealed.
     pub name: String,
-    /// Which of the device's addresses it has in this room.
-    pub ip_n: u8,
-    /// The secret, locked for this device.
-    pub lock: String,
+    pub ip: Ipv4Addr,
+    pub ip_sig: String,
     /// The only members that this one talks to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<Id>>,
     /// A server or the like, not somebody's PC. Only for display.
     #[serde(default, skip_serializing_if = "is_false")]
     pub machine: bool,
-    #[serde(flatten)]
-    pub more: More,
-}
-
-impl Member {
-    pub fn ip(&self) -> Ipv4Addr {
-        address(&self.id, self.ip_n)
-    }
 }
 
 fn is_false(value: &bool) -> bool {
     !value
 }
 
-/// A name in `.alan` for something that a member offers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Site {
-    pub id: Uuid,
-    pub name: String,
-    pub device: Id,
-    /// Also has a name without the room in it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub short: bool,
-    #[serde(flatten)]
-    pub more: More,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameEntry {
+    pub id: Id,
 }
 
 /// Signed by the room key, or by whoever the rules allow to invite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Invite {
-    pub format: u64,
     pub room: Id,
     pub invite: Id,
     pub expires: u64,
-    /// Names the secret in `lock`.
-    pub secret: Id,
-    /// The secret, locked for the invite's key.
-    pub lock: String,
-    /// Sealed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(flatten)]
-    pub more: More,
+    pub label: String,
 }
 
 /// Signed by the invite's key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Join {
-    pub format: u64,
     pub room: Id,
     pub invite: Id,
     pub id: Id,
-    /// Sealed.
     pub name: String,
+    pub ip: Ipv4Addr,
+    pub ip_sig: String,
     /// By the device, over `joining_text`, so that nobody can enter another device.
     pub device_sig: String,
     /// As in `Member`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub machine: bool,
-    #[serde(flatten)]
-    pub more: More,
 }
 
 impl Payload for Registry {
@@ -200,7 +149,8 @@ impl Payload for Registry {
     fn check(&self, _by: &Id) -> Result<()> {
         check_version(self.version)?;
         unique(&self.creators)?;
-        unique(&self.banned).map(drop)
+        unique(&self.banned)?;
+        self.names.keys().try_for_each(|n| text::check_name(n))
     }
 }
 
@@ -219,12 +169,15 @@ impl Payload for Rules {
     fn check(&self, by: &Id) -> Result<()> {
         signed_by(&self.room, by)?;
         check_version(self.version)?;
+        text::check_name(&self.name)?;
         at_most(self.admins.len(), MAX_ADMINS)?;
         unique(&self.admins)?;
         if self.remove == Who::Members || self.names_by == Who::Members {
             return Err(Refused::BadRight);
         }
-        check_sealed(Kind::About, &self.about, self.version)
+        at_most(self.relays.len(), MAX_RELAYS)?;
+        unique(&self.relays)?;
+        self.relays.iter().try_for_each(|r| check_relay(r))
     }
 }
 
@@ -238,17 +191,14 @@ impl Payload for Members {
         at_most(self.members.len(), MAX_MEMBERS)?;
         at_most(self.removed.len(), MAX_REMOVED)?;
         at_most(self.closed_invites.len(), MAX_CLOSED_INVITES)?;
-        check_lock(&self.room_lock)?;
+        at_most(self.names.len(), MAX_NAMES)?;
         for m in &self.members {
-            check_sealed(Kind::Name, &m.name, self.version)?;
-            check_lock(&m.lock)?;
-        }
-        for (kind, text) in [(Kind::Older, &self.older), (Kind::Sites, &self.sites)] {
-            text.iter()
-                .try_for_each(|t| check_sealed(kind, t, self.version))?;
+            text::check_display_name(&m.name)?;
+            check_address(m.ip)?;
+            check_form(&m.ip_sig)?;
         }
         let ids = unique(self.members.iter().map(|m| &m.id))?;
-        unique(self.members.iter().map(|m| m.ip()))?;
+        unique(self.members.iter().map(|m| m.ip))?;
         unique(&self.removed)?;
         unique(&self.closed_invites)?;
         if self.removed.iter().any(|id| ids.contains(id)) {
@@ -258,6 +208,12 @@ impl Payload for Members {
             let only = m.only.as_deref().unwrap_or_default();
             unique(only)?;
             if only.iter().any(|id| *id == m.id || !ids.contains(id)) {
+                return Err(Refused::NotAMember);
+            }
+        }
+        for (name, entry) in &self.names {
+            text::check_name(name)?;
+            if !ids.contains(&entry.id) {
                 return Err(Refused::NotAMember);
             }
         }
@@ -276,9 +232,10 @@ impl Payload for Invite {
 
     fn check(&self, _by: &Id) -> Result<()> {
         check_time(self.expires)?;
-        check_lock(&self.lock)?;
-        let mut label = self.label.iter();
-        label.try_for_each(|label| check_sealed(Kind::Label, label, 0))
+        if self.label.is_empty() {
+            return Ok(());
+        }
+        text::check_visible(&self.label, MAX_LABEL)
     }
 }
 
@@ -287,34 +244,52 @@ impl Payload for Join {
 
     fn check(&self, by: &Id) -> Result<()> {
         signed_by(&self.invite, by)?;
-        check_sealed(Kind::JoinName, &self.name, 0)?;
+        text::check_display_name(&self.name)?;
+        check_address(self.ip)?;
+        check_form(&self.ip_sig)?;
         let signature = hex(&self.device_sig).ok_or(Refused::BadPayload)?;
-        self.id
-            .verify(&joining_text(&self.room, &self.invite, &self.id), &signature)
+        self.id.verify(
+            &joining_text(&self.room, &self.invite, &self.id, self.ip),
+            &signature,
+        )
     }
 }
 
 impl Join {
     /// Signs for the device. The document itself is to be signed by the invite's key.
-    pub fn new(room: Id, invite: Id, device: &Secret, sealed_name: String) -> Self {
+    pub fn new(room: Id, invite: Id, device: &Secret, name: &str, address: &Address) -> Self {
         let id = device.id();
-        let signature = device.sign(&joining_text(&room, &invite, &id));
+        let signature = device.sign(&joining_text(&room, &invite, &id, address.ip));
         Join {
-            format: FORMAT,
             room,
             invite,
             id,
-            name: sealed_name,
+            name: name.into(),
+            ip: address.ip,
+            ip_sig: address.ip_sig.clone(),
             device_sig: HEXLOWER.encode(&signature),
             machine: false,
-            more: More::new(),
         }
     }
 }
 
-fn joining_text(room: &Id, invite: &Id, device: &Id) -> Vec<u8> {
+/// Of a signature. `Rooms` checks it against the address key.
+fn check_form(ip_sig: &str) -> Result<()> {
+    hex::<64>(ip_sig).map(drop).ok_or(Refused::BadPayload)
+}
+
+fn joining_text(room: &Id, invite: &Id, device: &Id, ip: Ipv4Addr) -> Vec<u8> {
     let ids = [room, invite, device].map(|id| *id.as_bytes()).concat();
-    [b"alan/v1/joining\0", &ids[..]].concat()
+    [b"alan/v1/joining\0", &ids[..], &ip.octets()].concat()
+}
+
+/// Whether a device can have this address.
+pub fn check_address(ip: Ipv4Addr) -> Result<()> {
+    let edge = |n: u8| n == 0 || n == 255;
+    match ip.octets() {
+        [10, 213, c, d] if !edge(c) && !edge(d) => Ok(()),
+        _ => Err(Refused::BadAddress),
+    }
 }
 
 /// `http://` or `https://`, a host name or IPv4 address, and optionally a port and a final slash; nothing else, so
@@ -367,4 +342,27 @@ fn unique<T: Ord + Hash>(items: impl IntoIterator<Item = T>) -> Result<BTreeSet<
         }
     }
     Ok(seen)
+}
+
+/// Refuses a key that appears twice, which would otherwise be read differently by different programs.
+fn unique_map<'de, D: Deserializer<'de>, V: Deserialize<'de>>(d: D) -> Result<BTreeMap<String, V>, D::Error> {
+    struct Unique<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> Visitor<'de> for Unique<V> {
+        type Value = BTreeMap<String, V>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut result = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if result.insert(key, value).is_some() {
+                    return Err(A::Error::custom("a key appears twice"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Unique(std::marker::PhantomData))
 }

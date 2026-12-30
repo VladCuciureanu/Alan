@@ -47,25 +47,10 @@ export function checkMembers(
 	must(body.expires <= now + MAX_VALIDITY, "too_far_ahead");
 	must(body.rules <= rules.version, "waits_for_rules");
 	must(!old || body.rules >= old.rules, "older_rules");
-	must(!old || body.version !== old.version + 1 || !movesSomebody(old, body), "not_allowed");
 	if (by !== room.room) {
 		must(!isBanned(registry, by), "banned");
 		checkAdminsList(body, by, old, room, rules);
 	}
-	const follows = !!old && body.version === old.version + 1;
-	must(!follows || body.secret !== old.secret || !shutsSomebodyOut(old, body), "same_secret");
-}
-
-/** Then a new secret keeps from them what comes later. */
-function shutsSomebodyOut(old: Members, next: Members): boolean {
-	const [stay, before] = [new Set(next.members.map((m) => m.id)), new Set(old.removed)];
-	return old.members.some((m) => !stay.has(m.id)) || next.removed.some((id) => !before.has(id));
-}
-
-/** Nobody's address in a room changes while they are in it, whoever signs. A list that skips versions cannot be compared. */
-function movesSomebody(old: Members, next: Members): boolean {
-	const before = new Map(old.members.map((m) => [m.id, m.ip_n]));
-	return next.members.some((m) => (before.get(m.id) ?? m.ip_n) !== m.ip_n);
 }
 
 function checkAdminsList(next: Members, signer: string, old: Members | null, room: Room, rules: Rules) {
@@ -87,23 +72,30 @@ function checkAdminsList(next: Members, signer: string, old: Members | null, roo
 			must(mayRemove, "not_allowed");
 			continue;
 		}
-		// Whether a name is another one shows without reading it: a sealed text is only copied. Nobody can check a lock.
-		// Names are their owners' business, and so is `only`, unless one may remove.
+		// Nobody's address ever changes. Names are their owners' business, and so is `only`, unless one may remove.
+		must(now.ip === before.ip, "not_allowed");
 		if (before.id === signer) continue;
 		must(now.name === before.name, "not_allowed");
-		const same = sameOnly(before, now, after) && !!before.machine === !!now.machine;
-		must(same || (mayRemove && !safe.has(before.id)), "not_allowed");
+		must(sameOnly(before, now, after) || (mayRemove && !safe.has(before.id)), "not_allowed");
 	}
 	const stillRemoved = new Set(next.removed);
 	const readmitted = old.removed.some((id) => !stillRemoved.has(id));
 	must(mayRemove || (!newlyRemoved.length && !readmitted), "not_allowed");
-	must(rules.names_by !== "owner" || old.sites === next.sites, "not_allowed");
+	must(rules.names_by !== "owner" || sameNames(old, next, after), "not_allowed");
 }
 
 /** The same `only`, but for those who are not in the list any more. */
 function sameOnly(before: Member, now: Member, after: Map<string, Member>): boolean {
 	if (!before.only || !now.only) return before.only === now.only;
 	return before.only.filter((id) => after.has(id)).join() === now.only.join();
+}
+
+function sameNames(old: Members, next: Members, after: Map<string, Member>): boolean {
+	const kept = Object.entries(old.names).filter(([, entry]) => after.has(entry.id));
+	return (
+		kept.length === Object.keys(next.names).length &&
+		kept.every(([name, entry]) => Object.hasOwn(next.names, name) && next.names[name].id === entry.id)
+	);
 }
 
 export function checkInvite(

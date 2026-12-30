@@ -25,6 +25,10 @@ interface Backend {
   /** `close` asks for the message `closing`, and `hide` does it. */
   titleBar(act: 'drag' | 'minimize' | 'close' | 'hide' | 'quit'): Promise<void>
   tray(texts: Tray): Promise<void>
+  /** Answers once a newer version is ready, or at once with nothing if this Alan has no updates. `now`: he is too old. */
+  updateReady(now: boolean): Promise<string | null>
+  /** Windows asks, and then Alan ends and the installer starts him again. */
+  updateInstall(): Promise<void>
 }
 
 const tauri: Backend = {
@@ -35,6 +39,8 @@ const tauri: Backend = {
   accent: () => invoke('accent'),
   titleBar: (act) => invoke('title_bar', { act }),
   tray: (texts) => invoke('tray', { texts }),
+  updateReady: (now) => invoke('update_ready', { now }),
+  updateInstall: () => invoke('update_install'),
 }
 
 /** In a browser, for work on the window: the development server passes everything on to the stand-in service. */
@@ -66,7 +72,7 @@ function browser(hot: NonNullable<ImportMeta['hot']>): Backend {
       const query = new URLSearchParams(location.search)
       hot.send('alan:open', {})
       await send({ do: 'scenario', name: query.get('scenario') ?? 'friends', on: query.has('on') })
-      const hello = await send<Hello>({ do: 'hello', protocol: 2 })
+      const hello = await send<Hello>({ do: 'hello', protocol: 1 })
       listener = listen
       const code = query.get('invite')
       if (code) listen({ kind: 'link', code })
@@ -81,6 +87,17 @@ function browser(hot: NonNullable<ImportMeta['hot']>): Backend {
       if (act === 'close') listener({ kind: 'closing' })
     },
     tray: async (texts) => console.info(`tray ${JSON.stringify(texts)}`),
+    // `?update=0.4.0` has one ready, and `&answer=` with a code is what comes of it
+    async updateReady(now) {
+      console.info(`update ready? ${now ? 'now' : 'some time'}`)
+      return new URLSearchParams(location.search).get('update')
+    },
+    async updateInstall() {
+      console.info('update install')
+      const code = new URLSearchParams(location.search).get('answer')
+      await new Promise((done) => setTimeout(done, 300))
+      if (code) throw { code, message: '' } satisfies Failure
+    },
   }
 }
 

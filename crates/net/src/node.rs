@@ -15,7 +15,7 @@ use std::{
 
 use alan_core::{
     Id,
-    documents::{FORMAT, MAX_LABEL},
+    documents::MAX_LABEL,
     envelope::{Envelope, MAX_ENVELOPE},
     filter::{Drop, Target, is_fragment},
     text,
@@ -29,7 +29,6 @@ use iroh::{
     },
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -38,21 +37,23 @@ use tokio::{
 use tracing::{debug, info, subscriber::NoSubscriber};
 
 use crate::{
-    book::{Book, From, Hosting, room_of},
+    book::{Book, From, Hosting},
     limits::{Handshakes, Places, Slot, Source},
     names::NameServer,
     relay::Home,
     util::{endpoint_id, endpoint_key, id_of, lock},
 };
 
-pub const ALPN: &[u8] = b"alan/3";
+pub const ALPN: &[u8] = b"alan/2";
+/// 2: `relay`.
+pub const PROTOCOL: u32 = 2;
 
 const TICK: Duration = Duration::from_millis(500);
 const HANDSHAKE: Duration = Duration::from_secs(20);
 /// How long the device with the higher id waits for the other one to dial.
 const TURN: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
-/// For those of whom the front desk says that they are offline.
+/// For those of whom the control service says that they are offline.
 const MAX_BACKOFF_OFFLINE: Duration = Duration::from_secs(60);
 /// Two devices that dial each other at the same moment keep one connection.
 const SAME_MOMENT: Duration = Duration::from_secs(10);
@@ -94,11 +95,11 @@ const OTHER_PROTOCOL: VarInt = VarInt::from_u32(426);
 
 /// In frames of a length (4 bytes, the highest first) and JSON.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
 enum Frame {
     /// First, and again when the rooms change: those through which the sender permits the receiver.
     Hello {
-        format: u64,
+        protocol: u32,
         rooms: Vec<Id>,
     },
     Doc(Envelope),
@@ -110,7 +111,7 @@ enum Frame {
 
 fn hello(rooms: &[Id]) -> Frame {
     Frame::Hello {
-        format: FORMAT,
+        protocol: PROTOCOL,
         rooms: rooms.to_vec(),
     }
 }
@@ -170,7 +171,7 @@ impl Node {
         to_system: mpsc::Sender<Vec<u8>>,
         home: watch::Receiver<Option<Home>>,
     ) -> Result<Self> {
-        let ip = book.ip();
+        let ip = book.ip().context("this device has no address yet")?;
         let transport = QuicTransportConfig::builder()
             .max_concurrent_bidi_streams(VarInt::from_u32(0))
             .max_concurrent_uni_streams(VarInt::from_u32(1))
@@ -581,13 +582,10 @@ impl Node {
                 // Not reading makes the other side wait.
                 sleep(PERIOD.saturating_sub(start.elapsed())).await;
             }
-            let Some(frame) = frame else { continue };
             match frame {
-                Frame::Hello { format, rooms } => {
-                    if format != FORMAT {
-                        // A stranger can say anything.
-                        let newer = format > FORMAT && link.adopted.load(Relaxed);
-                        self.0.newer_protocol.fetch_or(newer, Relaxed);
+                Frame::Hello { protocol, rooms } => {
+                    if protocol != PROTOCOL {
+                        self.0.newer_protocol.fetch_or(protocol > PROTOCOL, Relaxed);
                         link.connection.close(OTHER_PROTOCOL, b"other protocol");
                         return Ok(());
                     }
@@ -632,10 +630,9 @@ impl Node {
             return self.drop_packet(Drop::NotAMember);
         }
         let now = Instant::now();
-        let mut packet = packet.to_vec();
         let released = self.0.book.filter(|filter| {
-            filter.enter(&link.id, &mut packet, now)?;
-            Ok(match is_fragment(&packet) {
+            filter.inbound(&link.id, packet, now)?;
+            Ok(match is_fragment(packet) {
                 true => filter.released(&link.id, now),
                 false => Vec::new(),
             })
@@ -644,7 +641,7 @@ impl Node {
             Err(reason) => self.drop_packet(reason),
             Ok(released) => {
                 link.received.fetch_add(packet.len() as u64, Relaxed);
-                self.to_system(packet);
+                self.to_system(packet.to_vec());
                 released.into_iter().for_each(|p| self.to_system(p));
             }
         }
@@ -658,9 +655,9 @@ impl Node {
 
     /// Never waits for a connection, so that one slow member cannot hold up the others.
     async fn send(&self, mut from_system: mpsc::Receiver<Vec<u8>>) {
-        while let Some(mut packet) = from_system.recv().await {
+        while let Some(packet) = from_system.recv().await {
             let now = Instant::now();
-            let targets = match self.0.book.filter(|f| f.leave(&mut packet, now)) {
+            let targets = match self.0.book.filter(|f| f.outbound(&packet, now)) {
                 Ok(Target::Peer(id)) => vec![id],
                 Ok(Target::Peers(ids)) => ids,
                 Ok(Target::NameServer) => {
@@ -797,11 +794,8 @@ impl Node {
                 }
                 dial.running = true;
                 let endpoint = self.0.endpoint.clone();
-                // iroh also asks its public directory, but these may be faster, or all there is.
-                let relays = book.relays_to(&id).into_iter().map(TransportAddr::Relay);
-                let address = EndpointAddr::from_parts(address, relays);
                 running.spawn(async move {
-                    let attempt = endpoint.connect(address, ALPN);
+                    let attempt = endpoint.connect(EndpointAddr::new(address), ALPN);
                     (id, timeout(HANDSHAKE, attempt).await.ok().and_then(Result::ok))
                 });
             }
@@ -838,34 +832,24 @@ pub fn is_label(label: &str) -> bool {
     label.is_empty() || text::check_visible(label, MAX_LABEL).is_ok()
 }
 
+/// The room that a document claims to be of. Not checked, and only used to ask the control service about it.
+fn room_of(document: &Envelope) -> Option<Id> {
+    #[derive(Deserialize)]
+    struct OfRoom {
+        room: Id,
+    }
+    let payload = data_encoding::BASE64.decode(document.payload.as_bytes()).ok()?;
+    serde_json::from_slice::<OfRoom>(&payload).ok().map(|p| p.room)
+}
+
 async fn write(stream: &mut SendStream, frame: &Frame) -> Result<()> {
     let json = serde_json::to_vec(frame)?;
     let all = [&(json.len() as u32).to_be_bytes()[..], &json].concat();
     Ok(timeout(WRITE_TIMEOUT, stream.write_all(&all)).await??)
 }
 
-/// `None` for a kind that a later Alan has added.
-fn parse(json: &[u8]) -> Result<Option<Frame>> {
-    let all: BTreeMap<String, Value> = serde_json::from_slice(json).context("not a frame")?;
-    let mut all = all.into_iter();
-    let (Some((kind, mut content)), None) = (all.next(), all.next()) else {
-        bail!("not a frame");
-    };
-    if !["hello", "doc", "hosted", "relay"].contains(&kind.as_str()) {
-        return Ok(None);
-    }
-    if kind == "hosted"
-        && let Some(games) = content.as_array_mut()
-    {
-        // Such as one with a new kind of port.
-        games.retain(|game| Hosting::deserialize(game).is_ok());
-    }
-    let frame = Value::Object([(kind, content)].into_iter().collect());
-    Ok(Some(serde_json::from_value(frame).context("not a frame")?))
-}
-
 /// `None` when the connection has ended.
-async fn read(stream: &mut RecvStream) -> Result<Option<(Option<Frame>, usize)>> {
+async fn read(stream: &mut RecvStream) -> Result<Option<(Frame, usize)>> {
     let mut length = [0; 4];
     if stream.read_exact(&mut length).await.is_err() {
         return Ok(None);
@@ -882,5 +866,6 @@ async fn read(stream: &mut RecvStream) -> Result<Option<(Option<Frame>, usize)>>
             _ => return Ok(None),
         }
     }
-    Ok(Some((parse(&json)?, length)))
+    let frame = serde_json::from_slice(&json).context("not a frame")?;
+    Ok(Some((frame, length)))
 }

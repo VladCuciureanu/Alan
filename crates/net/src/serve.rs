@@ -80,7 +80,9 @@ pub enum For {
 
 /// The members of rooms that are alive.
 fn members(book: &Book, whose: For) -> HashSet<Id> {
-    let rooms = book.snapshot();
+    let Some(rooms) = book.snapshot() else {
+        return HashSet::new();
+    };
     let own = |room: &&Room| whose == For::AllRooms || book.owns(&room.id());
     let members = |room: &Room| Rooms::members(&rooms, room).into_iter().map(|m| m.id);
     let alive = rooms.rooms().filter(|r| r.is_alive(unix_now()));

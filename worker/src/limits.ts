@@ -13,9 +13,9 @@ export const LIMITS = {
 	devicesPerInviterDay: 20,
 	devicesPerRoomDay: 40,
 	devicesPerCreatorDay: 60,
-	/** Ever, because a device is never forgotten. */
+	/** Ever. An address is never given to a second device, because the first one keeps the signature for it. */
 	devices: 20_000,
-	/** Connections of one device within the time in which its nonces are remembered. */
+	/** Requests of one device within the time in which its nonces are remembered. */
 	perDevice: 90,
 
 	rooms: 500,
@@ -29,13 +29,10 @@ export const LIMITS = {
 
 	sockets: 1000,
 	socketsPerDevice: 2,
-	/** In characters. Enough for a new room with a large list. */
-	socketMessage: 600 * 1024,
-	socketMessagesPerMinute: 60,
-	/** Of all that says where a device can be reached, because it stays with the connection. */
-	relays: 12 * 1024,
-	/** A socket that sent no "ping" for this long is closed. They come every five minutes. */
-	silentSeconds: 660,
+	socketMessage: 8 * 1024,
+	socketMessagesPerMinute: 10,
+	/** A socket that once sent "ping" and then nothing for this long is closed. */
+	silentSeconds: 180,
 	sweepSeconds: 300,
 } as const;
 

@@ -5,17 +5,18 @@ import vectors from "./vectors.json";
 import { type Envelope, reopen, type Type } from "../src/docs";
 import { codeFor } from "../src/errors";
 import { type Answer, Device, sign } from "./helpers";
-import { ADMIN, ALAN, testKey } from "./keys";
+import { ALAN, testKey } from "./keys";
 
 /** The sequences of crates/core, sent through the whole Worker at the time that they were made for. */
 
-const control = () => env.CONTROL.get(env.CONTROL.idFromName("desk"));
+const control = () => env.CONTROL.get(env.CONTROL.idFromName("control"));
 const devices = new Map<string, Device>();
 
 beforeAll(async () => {
 	vi.useFakeTimers({ toFake: ["Date"], now: vectors.now * 1000 });
 	for (const n of [1, 2, 3, 4, 5, 8, 9]) {
 		const device = await Device.create(testKey(n), false);
+		device.ip = `10.213.77.${n}`;
 		devices.set(device.id, device);
 	}
 });
@@ -26,37 +27,46 @@ afterAll(() => {
 beforeEach(async () => {
 	await runInDurableObject(control(), (_, { storage: { sql } }) => {
 		for (const table of ["meta", "devices", "rooms", "closed", "access", "invites", "shares"]) sql.exec(`DELETE FROM ${table}`);
-		for (const { id } of devices.values()) {
-			sql.exec("INSERT INTO devices (id, created, seen, nonces) VALUES (?, 0, 0, '[]')", id);
+		for (const { id, ip } of devices.values()) {
+			sql.exec("INSERT INTO devices (id, ip, created, seen, nonces) VALUES (?, ?, 0, 0, '[]')", id, ip);
 		}
 	});
 	await evictDurableObject(control());
-	for (const device of devices.values()) device.leave();
 });
 
 const body = (doc: Envelope): any => reopen(doc.type, JSON.stringify(doc)).body;
 
-function deliver(doc: Envelope): Promise<Answer> {
+async function deliver(doc: Envelope): Promise<Answer> {
 	const creator = [...devices.values()][0];
-	return doc.type === "join" ? devices.get(body(doc).id)!.ask("join", { doc }) : creator.put(doc);
+	const content = body(doc);
+	const path = `/v1/rooms/${content.room}`;
+	switch (doc.type) {
+		case "registry":
+			return creator.send("PUT", "/v1/registry", doc);
+		case "invite":
+			return creator.send("POST", `${path}/invites`, doc);
+		case "join":
+			return devices.get(content.id)!.send("POST", "/v1/join", { join: doc });
+		default:
+			return creator.send("PUT", `${path}/${doc.type}`, doc);
+	}
 }
 
 const skipped: string[] = [];
 it.each(vectors.sequences)("$name", async ({ name, before, then, ok, reason }) => {
 	const creator = [...devices.values()][0];
-	const registry = { format: 3, version: 1, creators: [creator.id], banned: [] };
-	const owner = await Device.create(ADMIN);
-	expect((await owner.ask("set_registry", { doc: await sign("registry", registry, ALAN) })).ok).toBe(true);
+	const registry = { version: 1, creators: [creator.id], banned: [], names: {} };
+	expect((await creator.send("PUT", "/v1/registry", await sign("registry", registry, ALAN))).status).toBe(204);
 
 	const docs = before as { type: Type }[] as Envelope[];
 	const current = new Map<Type, any>();
 	const isRoom = docs[0]?.type === "room";
 	if (isRoom) {
 		const [room, rules, members] = docs;
-		expect((await creator.ask("create", { room, rules, members })).ok).toBe(true);
+		expect((await creator.send("POST", "/v1/rooms", { room, rules, members })).status).toBe(201);
 	}
 	for (const [i, doc] of docs.entries()) {
-		if (!isRoom || i > 2) expect((await deliver(doc)).ok).toBe(true);
+		if (!isRoom || i > 2) expect((await deliver(doc)).status).toBeLessThan(300);
 		current.set(doc.type, body(doc));
 	}
 
@@ -66,62 +76,16 @@ it.each(vectors.sequences)("$name", async ({ name, before, then, ok, reason }) =
 	// A device takes any higher version of an admin's list, the Worker only the next.
 	const skips = last.type === "members" && last.by !== body(last).room && body(last).version > seen + 1;
 	if (skips) skipped.push(name);
-	if (skips) expect(answer.error).toBe("conflict");
+	if (skips) expect(answer.json.error).toBe("conflict");
 	else if (reason === "already_in") {
 		// The device gets the room, as when it asks twice, but the invite is not used up.
-		expect(answer.ok).toBe(true);
-		expect(answer.docs).not.toContainEqual(last);
+		expect(answer.status).toBe(200);
+		expect(answer.json.joins).not.toContainEqual(last);
 	}
-	else if (ok) expect(answer.ok).toBe(true);
+	else if (ok) expect(answer.status).toBeLessThan(300);
 	else {
 		// An invite that the Worker never saw looks like one that does not exist.
-		expect(answer.error).toBe(reason === "missing_invite" ? "not_found" : codeFor(reason!));
-	}
-});
-
-/** The documents here come from crates/core with real names in them. */
-it("neither stores nor tells a name", async () => {
-	const [creator, , , guest] = [...devices.values()];
-	const owner = await Device.create(ADMIN);
-	const registry = { format: 3, version: 1, creators: [creator.id], banned: [] };
-	await owner.ask("set_registry", { doc: await sign("registry", registry, ALAN) });
-	const doc = (name: string) => vectors.valid.find((v) => v.name === name)!.envelope as { type: Type } as Envelope;
-	const heard: unknown[] = [];
-	const tell = async (device: Device, what: string, fields: object) => {
-		const answer = await device.ask(what, fields);
-		expect(answer.error).toBeUndefined();
-		heard.push(what, fields, answer);
-	};
-	const listener = await creator.live();
-	await tell(creator, "create", { room: doc("room"), rules: doc("rules"), members: doc("members signed by the room key") });
-	await listener.watch(body(doc("room")).room);
-	await tell(creator, "put", { doc: doc("invite") });
-	await tell(guest, "join", { doc: doc("join") });
-	const relay = vectors.sealing.texts.find((t) => t.kind === "relay")!;
-	await tell(creator, "relay", { at: { [vectors.sealing.room]: relay.sealed } });
-	await tell(owner, "overview", {});
-	await listener.next((m) => m.kind === "online" && Object.values(m.at).includes(relay.sealed));
-	heard.push(listener.messages);
-
-	const stored = await runInDurableObject(control(), async (_, { storage }) => [
-		...["meta", "devices", "rooms", "closed", "access", "invites", "shares"].map((t) => storage.sql.exec(`SELECT * FROM ${t}`).toArray()),
-		Object.keys(Object.fromEntries(await storage.list())),
-	]);
-	const raw = JSON.stringify([heard, stored, listener.messages]);
-	// Also what is inside of the documents, and inside of the texts in there.
-	const open = (text: string): string =>
-		text + [...text.matchAll(/[A-Za-z0-9+/]{16,}={0,2}/g)].map(([b]) => {
-			try {
-				return `\n${open(new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0))))}`;
-			} catch {
-				return "";
-			}
-		}).join("");
-	const all = open(raw);
-	expect(all).toContain('"closed_invites":[');
-	expect(all).toContain(guest.id);
-	for (const name of ["treehouse", "minecraft", "tefan", "for a friend", '"m1"', '"m3"', '"m4"', '"Ana"', "relay.example"]) {
-		expect([name, all.includes(name)]).toEqual([name, false]);
+		expect(answer.json.error).toBe(reason === "missing_invite" ? "not_found" : codeFor(reason!));
 	}
 });
 

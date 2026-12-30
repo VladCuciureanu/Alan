@@ -42,7 +42,7 @@ export function rights(room: Room, member: Member) {
 
 export function memberItems(room: Room, member: Member, open: boolean): Items {
   const may = rights(room, member)
-  const pages = open ? room.sites.filter((site) => site.device === member.id) : []
+  const pages = open ? room.names.filter((entry) => entry.id === member.id) : []
   return [
     ...pages.map((entry) => ({ label: t('openPage', { name: clean(entry.full) }), run: () => openName(entry.full, entry.https), strong: true })),
     { label: t('copyThis', { text: member.ip }), run: () => copy(member.ip) },

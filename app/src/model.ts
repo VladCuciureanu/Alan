@@ -25,8 +25,6 @@ export interface Member {
 export interface Room {
   id: string
   name: string
-  /** The front desk that it belongs to. */
-  desk: string
   on: boolean
   dead: boolean
   expires: number
@@ -34,9 +32,8 @@ export interface Room {
   may: { invite: boolean; remove: boolean; names: boolean; rules: boolean }
   rules?: { invite: Who; remove: Who; names_by: Who }
   members: Member[]
-  /** Pages with a name. `full` is the shortest name that leads there from this PC. */
-  sites: { id: string; name: string; full: string; device: string; short: boolean; https: boolean }[]
-  hosted: { id: string; label: string; by: string; ports: Port[] }[]
+  names: { name: string; full: string; id: string; https: boolean }[]
+  hosted: { label: string; by: string; ports: Port[] }[]
   /** The open ones, where this device may invite. */
   invites?: Invite[]
 }
@@ -58,8 +55,7 @@ export interface State {
   lan_room: string | null
   find_lan_games: boolean
   rooms: Room[]
-  hosting: { id: string; label: string; room: string; ports: Port[] }[]
-  desks: { id: string; address: string; up: boolean; create: boolean; owner: boolean }[]
+  hosting: { label: string; room: string; ports: Port[] }[]
 }
 
 export interface Failure {
@@ -73,19 +69,19 @@ export interface Hello {
   state: State
 }
 
-/** From the front desk, which knows ids only. Names are there if this device shares a room with them. */
 export interface Overview {
-  rooms: { id: string; name: string | null; created_by: string; members: number; online: number }[]
+  rooms: { id: string; name: string; created_by: string; members: number; online: number }[]
   devices: {
     id: string
-    name: string | null
-    ip: string | null
+    name: string
+    ip: string
     last_seen: number
     version: string
     online: boolean
     creator: boolean
     banned: boolean
   }[]
+  names: { name: string; id: string; room: string }[]
 }
 
 export type Request =
@@ -97,7 +93,7 @@ export type Request =
   | { do: 'lan_room'; room: string | null }
   | { do: 'find_lan_games'; on: boolean }
   | { do: 'host'; room: string; ports: Port[]; label: string }
-  | { do: 'unhost'; game: string }
+  | { do: 'unhost'; label: string }
   | { do: 'create_room'; name: string }
   | { do: 'rules'; room: string; name?: string; admins?: string[]; invite?: Who; remove?: Who; names_by?: Who }
   | { do: 'invite'; room: string; label: string; hours: number }
@@ -105,12 +101,13 @@ export type Request =
   | { do: 'remove_member'; room: string; device: string }
   | { do: 'set_only'; room: string; device: string; only: string[] | null }
   | { do: 'set_machine'; room: string; device: string; machine: boolean }
-  | { do: 'set_site'; room: string; name: string; device: string; short: boolean }
-  | { do: 'remove_site'; room: string; site: string }
+  | { do: 'set_name_entry'; room: string; name: string; device: string | null }
   | { do: 'relay_host'; on: boolean; url: string }
   | AdminChange
 
-/** What the owner of a front desk signs. The service takes it only from a program with admin rights. */
+
+/** What the Alan key signs. The service takes it only from a program with admin rights. */
 export type AdminChange =
   | { do: 'admin_creators'; device: string; allowed: boolean }
   | { do: 'admin_ban'; device: string; banned: boolean }
+  | { do: 'admin_names'; name: string; device: string | null; room: string | null }

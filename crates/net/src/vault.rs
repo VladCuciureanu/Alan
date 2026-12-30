@@ -5,6 +5,7 @@
 //! members back in and lose the user's rooms.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -13,8 +14,7 @@ use std::{
 use alan_core::{
     Id, Refused, Secret, Signer,
     code::encode_backup,
-    desk::Desk,
-    documents::{FORMAT, More, Registry},
+    documents::{Registry, ShortName},
     envelope::{Envelope, Signed, check_for_room},
     rooms::LanRoom,
 };
@@ -40,8 +40,8 @@ pub trait Vault: Send + Sync {
 
     fn has_alan_key(&self) -> Result<bool>;
     fn has_room_key(&self, room: &Id) -> Result<bool>;
-    /// The new room's id, and the backup code of its key, which is shown once and names the front desk of the room.
-    fn create_room_key(&self, desk: &Desk) -> Result<(Id, String)>;
+    /// The new room's id, and the backup code of its key, which is shown once.
+    fn create_room_key(&self) -> Result<(Id, String)>;
     fn delete_room_key(&self, room: &Id) -> Result<()>;
 
     /// Signs a correct document of the room `key`, with that room's key, and nothing else.
@@ -53,16 +53,17 @@ pub trait Vault: Send + Sync {
 pub struct Loaded {
     pub device: Secret,
     pub settings: Settings,
-    /// For `Rooms::restore`; `None` at first.
+    /// For `Rooms::restore`; `None` before the first registration.
     pub rooms: Option<Vec<u8>>,
 }
 
-/// What the owner of a front desk can change there.
+/// What an admin of Alan can change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RegistryChange {
     Creator { device: Id, allowed: bool },
     Ban { device: Id, banned: bool },
+    Name { name: String, to: Option<ShortName> },
 }
 
 impl RegistryChange {
@@ -76,6 +77,12 @@ impl RegistryChange {
         match self {
             RegistryChange::Creator { device, allowed } => set(&mut registry.creators, device, *allowed),
             RegistryChange::Ban { device, banned } => set(&mut registry.banned, device, *banned),
+            RegistryChange::Name { name, to: Some(to) } => {
+                registry.names.insert(name.clone(), *to);
+            }
+            RegistryChange::Name { name, to: None } => {
+                registry.names.remove(name);
+            }
         }
     }
 }
@@ -183,7 +190,6 @@ impl Vault for LocalVault {
             relay_host: None,
             machine: false,
             registered: rooms.is_some(),
-            desks: Vec::new(),
         });
         Ok(Loaded {
             device,
@@ -209,10 +215,10 @@ impl Vault for LocalVault {
         Ok(self.keys.read(&name_of_room_key(room))?.is_some())
     }
 
-    fn create_room_key(&self, desk: &Desk) -> Result<(Id, String)> {
+    fn create_room_key(&self) -> Result<(Id, String)> {
         let key = new_secret();
         self.keys.write(&name_of_room_key(&key.id()), &key)?;
-        Ok((key.id(), encode_backup(&key, desk)))
+        Ok((key.id(), encode_backup(&key)))
     }
 
     fn delete_room_key(&self, room: &Id) -> Result<()> {
@@ -237,17 +243,16 @@ impl Vault for LocalVault {
                 known.content().clone()
             }
             None => Registry {
-                format: FORMAT,
                 version: 0,
                 creators: vec![],
                 banned: vec![],
-                more: More::new(),
+                names: BTreeMap::new(),
             },
         };
         change.apply(&mut registry);
         registry.version += 1;
         // An old registry with one change would undo everything since. The same version again is all right: the last one
-        // may not have reached the front desk.
+        // may not have reached the control service.
         let mut signed = lock(&self.signed);
         if registry.version < *signed {
             return Err(Refused::Older.into());
@@ -261,7 +266,7 @@ impl Vault for LocalVault {
 
 #[cfg(test)]
 mod tests {
-    use alan_core::{code::parse_backup, documents::RoomDoc};
+    use alan_core::documents::{Invite, RoomDoc};
     use serde_json::json;
 
     use super::*;
@@ -269,13 +274,6 @@ mod tests {
 
     fn open(folder: &Path) -> Result<LocalVault> {
         LocalVault::open(folder, Arc::new(KeyFiles(folder.into())))
-    }
-
-    fn desk() -> Desk {
-        Desk {
-            id: Id::from_bytes([9; 32]),
-            address: "https://desk.example".into(),
-        }
     }
 
     fn load(folder: &Path) -> Result<Loaded> {
@@ -332,9 +330,8 @@ mod tests {
     fn keys_of_rooms_come_and_go() {
         let dir = tempfile::tempdir().unwrap();
         let vault = open(dir.path()).unwrap();
-        let (room, backup) = vault.create_room_key(&desk()).unwrap();
-        let (key, of) = parse_backup(&backup).unwrap();
-        assert_eq!((key.id(), of), (room, desk()));
+        let (room, backup) = vault.create_room_key().unwrap();
+        assert_eq!(alan_core::code::parse_backup(&backup).unwrap().id(), room);
         assert!(vault.has_room_key(&room).unwrap());
         assert!(!vault.has_room_key(&new_secret().id()).unwrap());
         vault.delete_room_key(&room).unwrap();
@@ -352,11 +349,9 @@ mod tests {
 
     fn room_doc(room: Id) -> RoomDoc {
         RoomDoc {
-            format: FORMAT,
             room,
             version: 1,
             created_by: Id::from_bytes([1; 32]),
-            more: More::new(),
         }
     }
 
@@ -372,8 +367,8 @@ mod tests {
     fn a_room_key_signs_as_if_it_were_here() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(open(dir.path()).unwrap());
-        let (room, backup) = vault.create_room_key(&desk()).unwrap();
-        let (secret, _) = parse_backup(&backup).unwrap();
+        let (room, backup) = vault.create_room_key().unwrap();
+        let secret = alan_core::code::parse_backup(&backup).unwrap();
         let key = RoomKey { vault, room };
         let far = Signed::new(room_doc(room), &key).unwrap();
         assert_eq!(far, Signed::new(room_doc(room), &secret).unwrap());
@@ -384,17 +379,18 @@ mod tests {
     fn a_room_key_signs_only_documents_of_its_room() {
         let dir = tempfile::tempdir().unwrap();
         let vault = open(dir.path()).unwrap();
-        let (room, _) = vault.create_room_key(&desk()).unwrap();
-        let (other, _) = vault.create_room_key(&desk()).unwrap();
+        let (room, _) = vault.create_room_key().unwrap();
+        let (other, _) = vault.create_room_key().unwrap();
         vault.create_alan_key().unwrap();
         let sign = |kind: &str, payload: &[u8]| vault.sign(&room, kind, payload);
 
-        let base64 = |bytes: &[u8]| data_encoding::BASE64.encode(bytes);
-        let invite = |room: Id| {
-            payload(&json!({
-                "format": 3, "room": room, "invite": "03".repeat(32), "expires": 2_000_000_000,
-                "secret": "04".repeat(32), "lock": base64(&[7; 80]),
-            }))
+        let invite = |room| {
+            payload(&Invite {
+                room,
+                invite: Id::from_bytes([3; 32]),
+                expires: 2_000_000_000,
+                label: String::new(),
+            })
         };
         assert!(sign("room", &payload(&room_doc(room))).is_ok());
         assert!(sign("invite", &invite(room)).is_ok());
@@ -402,11 +398,12 @@ mod tests {
         let refused = |kind: &str, payload: &[u8]| refusal(sign(kind, payload));
         assert_eq!(refused("room", &payload(&room_doc(other))), Refused::WrongSigner);
         assert_eq!(refused("invite", &invite(other)), Refused::WrongSigner);
-        let registry = payload(&json!({"format": 3, "version": 1, "creators": [], "banned": []}));
+        let registry = payload(&json!({"version": 1, "creators": [], "banned": [], "names": {}}));
         assert_eq!(refused("registry", &registry), Refused::WrongSigner);
         assert_eq!(refused("room", &registry), Refused::BadPayload);
         let join = payload(&json!({
-            "format": 3, "room": room, "invite": room, "id": room, "name": base64(&[0; 76]), "device_sig": "00".repeat(64),
+            "room": room, "invite": room, "id": room, "name": "a", "ip": "10.213.1.1",
+            "ip_sig": "00".repeat(64), "device_sig": "00".repeat(64),
         }));
         assert_eq!(refused("join", &join), Refused::WrongSigner);
         assert_eq!(refused("rules", &payload(&room_doc(room))), Refused::BadPayload);
@@ -452,7 +449,7 @@ mod tests {
         assert_eq!(content(&second).version, 2);
         assert_eq!(content(&second).banned, [device]);
         assert_eq!(content(&second).creators, [device]);
-        // Again, because the front desk did not get it.
+        // Again, because the control service did not get it.
         assert!(vault.sign_registry(&creator, Some(&first)).is_ok());
         let third = vault.sign_registry(&ban(false), Some(&second)).unwrap();
         assert!(content(&third).banned.is_empty());
@@ -463,6 +460,20 @@ mod tests {
             Refused::Older
         );
         assert_eq!(refusal(vault.sign_registry(&creator, None)), Refused::Older);
+
+        let name = |name: &str| RegistryChange::Name {
+            name: name.into(),
+            to: Some(ShortName {
+                id: device,
+                room: device,
+            }),
+        };
+        assert_eq!(
+            refusal(vault.sign_registry(&name("a.b"), Some(&third))),
+            Refused::BadName
+        );
+        let fourth = vault.sign_registry(&name("wiki"), Some(&third)).unwrap();
+        assert!(content(&fourth).names.contains_key("wiki"));
     }
 
     #[test]
@@ -471,11 +482,10 @@ mod tests {
         let vault = open(dir.path()).unwrap();
         vault.create_alan_key().unwrap();
         let registry = Registry {
-            format: FORMAT,
             version: 5,
             creators: vec![],
             banned: vec![],
-            more: More::new(),
+            names: BTreeMap::new(),
         };
         let forged = Signed::new(registry, &new_secret()).unwrap().into_envelope();
         let change = RegistryChange::Ban {
@@ -502,9 +512,9 @@ mod tests {
             let json = serde_json::to_string(&error).unwrap();
             assert_eq!(serde_json::from_str::<StoreError>(&json).unwrap(), error);
         }
-        let change = RegistryChange::Creator {
-            device: Id::from_bytes([7; 32]),
-            allowed: true,
+        let change = RegistryChange::Name {
+            name: "wiki".into(),
+            to: None,
         };
         let json = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<RegistryChange>(&json).unwrap(), change);

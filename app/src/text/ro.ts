@@ -47,9 +47,7 @@ export const ro: Texts = {
 
   // Problems: what is wrong, and what to do
   no_internet: 'Nu ai conexiune la internet. Verifică Wi-Fi-ul sau cablul, apoi apasă din nou butonul de pornire.',
-  desk_down: 'Recepția lui Alan nu poate fi contactată pentru moment. Cu prietenii pe care îi ai deja te poți juca în continuare; invitațiile noi trebuie să aștepte. Alan încearcă mai departe.',
-  desk_changed: 'Recepția uneia dintre camerele tale nu mai e cea de dinainte, așa că Alan nu vorbește cu ea. Cu prietenii pe care îi ai deja te poți juca în continuare. Întreabă-l pe cel care se ocupă de recepție ce s-a întâmplat.',
-  older_desk: 'Recepția uneia dintre camerele tale e prea veche pentru acest Alan. Cu prietenii pe care îi ai deja te poți juca în continuare. Roagă-l pe cel care se ocupă de ea s-o actualizeze.',
+  control_down: 'Oficiul poștal al lui Alan e închis pentru moment. Cu prietenii pe care îi ai deja te poți juca în continuare; invitațiile noi trebuie să aștepte. Încearcă din nou peste câteva minute.',
   range_in_use: 'Alt program de rețea de pe acest PC folosește aceleași adrese ca Alan. Oprește celelalte VPN-uri, apoi apasă din nou butonul de pornire.',
   adapter_failed: 'Windows nu a putut pregăti conexiunea de rețea a lui Alan. Repornește PC-ul. Dacă nu ajută, instalează Alan din nou.',
   clock_wrong: 'Ceasul PC-ului e greșit, așa că nimeni n-ar avea încredere în mesajele tale. În setările Windows, la „Dată și oră”, apasă „Sincronizați acum”, apoi încearcă din nou.',
@@ -77,10 +75,6 @@ export const ro: Texts = {
   limit: 'Au fost prea multe într-un timp scurt sau camera e plină. Așteaptă câteva minute și încearcă din nou.',
   not_alan: 'Alan deschide doar pagini al căror nume se termină în .alan.',
   no_browser: 'Nu s-a deschis niciun browser. Alege un browser implicit în setările Windows, apoi încearcă din nou.',
-  other_desk: 'Camera ține deja de altă recepție. Cere-i prietenului o invitație nouă.',
-  bad_desk: 'Invitația duce la o adresă în care Alan nu are încredere. Cere-i prietenului alta.',
-  older_format: 'Asta vine de la un Alan prea vechi. Roagă-ți prietenul să actualizeze Alan și să-ți trimită o invitație nouă.',
-  no_secret: 'Alan nu poate citi numele din această cameră, fiindcă cheia lor lipsește sau e deteriorată. Cere-i proprietarului camerei o invitație nouă.',
 
   // First start
   welcome: 'Salut, eu sunt Alan.',
@@ -190,7 +184,7 @@ export const ro: Texts = {
   withdraw: 'Retrage',
   withdrawTitle: 'Retragi această invitație? ({name})',
   withdrawText: 'Nimeni nu mai poate intra cu acest link. Dacă te răzgândești, fă unul nou.',
-  withdrawTextMember: 'Recepția nu mai acceptă linkul. PC-urile care știu deja de invitație nu sunt însă anunțate. Ca să fii sigur, roagă și proprietarul sau un administrator s-o retragă.',
+  withdrawTextMember: 'Serverul lui Alan nu mai acceptă linkul. PC-urile care știu deja de invitație nu sunt însă anunțate. Ca să fii sigur, roagă și proprietarul sau un administrator s-o retragă.',
   withdrawn: 'Invitația e retrasă.',
   withdrawnTooLate: 'Prea târziu: cineva a folosit deja această invitație.',
 
@@ -252,7 +246,6 @@ export const ro: Texts = {
   noNames: 'Încă niciunul. Un nume precum minecraft.{room}.alan duce la un anumit PC.',
   nameRemoved: '{name} a fost scos.',
   leadsTo: 'Duce la',
-  alsoShort: 'Și pe scurt: {name}',
   leadsToPc: 'PC: {name}',
   leadsToMachine: 'server: {name}',
   add: 'Adaugă',
@@ -305,7 +298,7 @@ export const ro: Texts = {
   relayUsed: 'Releu folosit',
   relayOwn: 'propriu',
   none: 'niciunul',
-  aboutText: 'Alan leagă PC-urile direct oriunde se poate. Tot ce trece între prieteni e criptat. Recepția, care păstrează listele de membri, vede ce dispozitive sunt în aceeași cameră, adresa lor de internet și când au fost aici ultima oară, dar niciun nume și nici ce joci. Cei dintr-o cameră îți pot vedea adresa de internet; fără ea n-ar exista conexiune directă.',
+  aboutText: 'Alan leagă PC-urile direct oriunde se poate. Tot ce trece între prieteni e criptat. Serverul lui Alan știe numele tău, camerele tale și când ai fost aici ultima oară, dar nu și ce joci. Cei dintr-o cameră îți pot vedea adresa de internet; fără ea n-ar exista conexiune directă.',
 
   // Admin
   administration: 'Administrează Alan',
@@ -319,9 +312,20 @@ export const ro: Texts = {
   banned: 'blocat',
   banTitle: 'Blochezi pe {name}?',
   banText: 'Dispozitivul nu mai poate intra în nicio cameră până îl deblochezi.',
-  adminHelp: 'Windows cere permisiunea înainte de fiecare schimbare. Recepția nu știe niciun nume; le vezi pe cele din camerele tale.',
+  shortNames: 'Nume scurte',
+  adminHelp: 'Windows cere permisiunea înainte de fiecare schimbare de dispozitive sau nume.',
   adminAsking: 'Răspunde la întrebarea Windows, apoi la cea a lui Alan.',
   needs_admin: 'Pentru asta e nevoie de drepturi de administrator.',
   admin_failed: 'Nu a mers.',
+  shortNamesHelp: 'Merg fără numele unei camere.',
+  inRoom: 'în {room}',
   loading: 'Se încarcă…',
+
+  // A new version
+  updateReady: 'E gata un Alan nou.',
+  updateHelp: 'Termină-ți întâi jocul: vei fi offline un minut.',
+  updateNeeded: 'Acest Alan e prea vechi ca să vorbească cu ceilalți. Cel nou e gata.',
+  update: 'Actualizează',
+  updateAsking: 'Răspunde cu da când întreabă Windows. Alan se închide și revine singur.',
+  updateFailed: 'De data asta actualizarea nu a mers. Nu s-a schimbat nimic și poți folosi în continuare acest Alan.',
 }

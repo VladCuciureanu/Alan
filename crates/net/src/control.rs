@@ -1,77 +1,41 @@
-//! The connection to a front desk, over which everything goes. What it says is never trusted: `Book` checks every
-//! document again.
+//! The control service's client. The service is never trusted: `Book` checks every document again.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::VecDeque,
     fmt,
-    net::SocketAddr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use alan_core::{
     Id, Refused, Secret,
+    addresses::Address,
     code::InviteCode,
-    desk::{Desk, check_address, check_hello, is_on_this_pc, is_public},
-    documents::{FORMAT, check_relay},
-    envelope::Envelope,
+    envelope::{Envelope, MAX_ENVELOPE},
     request,
 };
-use anyhow::{Context, Result as Any};
-use futures_util::{SinkExt, StreamExt};
-use iroh::RelayUrl;
-use reqwest::{
-    Client, Response, StatusCode, Url,
-    dns::{Addrs, Name, Resolve, Resolving},
-    header,
-};
+use anyhow::{Context, Result as Any, ensure};
+use reqwest::{Client, Method, Response, StatusCode, Url, header};
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::Value;
-use tokio::{
-    sync::{mpsc, oneshot, watch},
-    time::{interval, interval_at, sleep, timeout},
-};
-use tokio_websockets::{ClientBuilder, Limits, Message, WebSocketStream};
-use tracing::{info, warn};
+use serde_json::{Value, json};
+use tokio_websockets::{ClientBuilder, Limits, WebSocketStream};
 
 use crate::util::{lock, random, unix_now};
 
-const PATH: &str = "/v1/live";
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// An answer or a refusal over HTTP.
-const MAX_ANSWER: usize = 2 * 1024 * 1024;
-/// All rooms at once, which is also the most that Cloudflare sends.
-const MAX_MESSAGE: usize = 32 * 1024 * 1024;
-/// Costs nothing at Cloudflare, and keeps routers from closing the line.
-const PING: Duration = Duration::from_secs(50);
-/// Without a word for so long, not even an answer to a ping, the connection is dead.
-const SILENCE: Duration = Duration::from_secs(150);
-/// Tells the front desk that this device is still there.
-const SIGN_OF_LIFE: Duration = Duration::from_secs(300);
-/// A connection that nobody follows ends after this time without a request.
-const UNUSED: Duration = Duration::from_secs(20);
+/// A room with all its invites and joins.
+const MAX_ANSWER: usize = 4 * 1024 * 1024;
+/// The service allows each device 90 requests in this time. What the app does by itself stops at half of them, so that
+/// whatever happens in the rooms, the user can still remove somebody.
+const PERIOD: Duration = Duration::from_secs(185);
+const BY_ITSELF: usize = 45;
 
-/// A front desk takes 60 requests in this time. What the app does by itself stops at half of them, so that whatever
-/// happens in the rooms, the user can still remove somebody.
-const PERIOD: Duration = Duration::from_secs(62);
-const MOST: usize = 55;
-const BY_ITSELF: usize = 30;
-
-pub const BUSY: &str = "it is busy";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeskError {
+#[derive(Debug, Clone)]
+pub enum ControlError {
     /// Not reachable, or not able to answer now.
     Down(String),
     /// This device's clock is wrong.
     Clock,
-    /// It has another key than the one that this device was told.
-    Changed,
-    /// It is newer than this Alan.
-    Newer,
     /// Another document was stored in between; this is it.
     Conflict(Option<Box<Envelope>>),
     Refused {
@@ -80,519 +44,248 @@ pub enum DeskError {
     },
 }
 
-impl fmt::Display for DeskError {
+impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            DeskError::Down(why) => write!(f, "the front desk cannot be reached: {why}"),
-            DeskError::Clock => f.write_str("the clock of this device is wrong"),
-            DeskError::Changed => f.write_str("the front desk has another key than before"),
-            DeskError::Newer => f.write_str("the front desk is newer than this Alan: please update Alan"),
-            DeskError::Conflict(_) => f.write_str("somebody else changed the same thing"),
-            DeskError::Refused { code, message } => write!(f, "{message} ({code})"),
+            ControlError::Down(why) => write!(f, "the control service cannot be reached: {why}"),
+            ControlError::Clock => f.write_str("the clock of this device is wrong"),
+            ControlError::Conflict(_) => f.write_str("somebody else changed the same thing"),
+            ControlError::Refused { code, message } => write!(f, "{message} ({code})"),
         }
     }
 }
 
-impl std::error::Error for DeskError {}
+impl std::error::Error for ControlError {}
 
-impl From<Refused> for DeskError {
-    fn from(e: Refused) -> Self {
-        DeskError::Refused {
-            code: e.code().into(),
-            message: e.to_string(),
-        }
+type Result<T> = std::result::Result<T, ControlError>;
+
+#[derive(Debug, Deserialize)]
+pub struct RoomView {
+    pub room: Envelope,
+    pub rules: Envelope,
+    pub members: Envelope,
+    pub invites: Vec<Envelope>,
+    pub joins: Vec<Envelope>,
+}
+
+impl RoomView {
+    /// In the order in which they can be accepted.
+    pub fn documents(self) -> Vec<Envelope> {
+        let mut all = vec![self.room, self.rules, self.members];
+        all.extend(self.invites);
+        all.extend(self.joins);
+        all
     }
 }
 
-type Result<T> = std::result::Result<T, DeskError>;
-
-fn lost(why: &str) -> DeskError {
-    DeskError::Down(why.into())
-}
-
-/// The first thing that a front desk says.
-#[derive(Debug, Clone)]
-pub struct Hello {
-    pub desk: Id,
-    /// For rooms that have none of their own.
-    pub relay: Option<RelayUrl>,
-    /// Whether this device may create rooms there.
-    pub create: bool,
-    /// Whether this device is its owner's.
-    pub owner: bool,
-}
-
-/// What a front desk says without being asked.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum News {
-    Doc {
-        room: Id,
-        doc: Envelope,
-    },
-    /// Who is connected, and at which relay: sealed for the room.
-    Online {
-        room: Id,
-        at: BTreeMap<Id, Option<String>>,
-    },
-    Closed {
-        room: Id,
-    },
-    Rights {
-        create: bool,
-    },
+pub enum Live {
+    Room { room: Id, doc: Envelope },
+    Join { room: Id, doc: Envelope },
+    Invite { room: Id, doc: Envelope },
+    Online { room: Id, ids: Vec<Id> },
+    Registry { doc: Envelope },
+    Closed { room: Id },
 }
 
-pub type Hear = dyn Fn(&Id, News) + Send + Sync;
+pub type Socket = WebSocketStream<reqwest::Upgraded>;
 
-/// How it stands between this device and a front desk.
-#[derive(Debug, Clone, Default)]
-pub struct Standing {
-    /// `None` without a connection.
-    pub hello: Option<Hello>,
-    /// Why the last attempt failed, or the last connection ended.
-    pub trouble: Option<DeskError>,
-}
-
-/// One front desk. Connects when something is to be asked, and ends the connection when nobody needs it.
-pub struct Line {
+#[derive(Clone)]
+pub struct Control {
     device: Secret,
-    pub address: String,
-    /// `None` until the first answer of a front desk that nobody has told us the key of.
-    key: Mutex<Option<Id>>,
+    url: Arc<Url>,
     client: Client,
-    hear: Arc<Hear>,
-    session: tokio::sync::Mutex<Option<mpsc::Sender<Call>>>,
-    standing: Arc<watch::Sender<Standing>>,
-    followers: Arc<AtomicUsize>,
     /// When the last requests were made.
-    recent: Mutex<VecDeque<Instant>>,
-    /// One change at a time: each builds on the one before.
-    pub changing: tokio::sync::Mutex<()>,
+    recent: Arc<Mutex<VecDeque<Instant>>>,
 }
 
-struct Call {
-    request: Value,
-    answer: oneshot::Sender<Result<Value>>,
-}
-
-type Socket = WebSocketStream<reqwest::Upgraded>;
-
-/// While this lives, the connection stays although nothing is asked.
-pub struct Following(Arc<AtomicUsize>);
-
-impl Drop for Following {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Relaxed);
-    }
-}
-
-/// `on_this_pc`: whether a front desk on this PC counts, which is for tests only.
-pub fn check(address: &str, on_this_pc: bool) -> std::result::Result<(), Refused> {
-    match on_this_pc && is_on_this_pc(address) {
-        true => Ok(()),
-        false => check_address(address),
-    }
-}
-
-impl Line {
-    /// `address` must have been checked.
-    pub fn new(address: &str, key: Option<Id>, device: Secret, hear: Arc<Hear>) -> Any<Self> {
+impl Control {
+    pub fn new(url: &str, device: Secret) -> Any<Self> {
+        let url: Url = url
+            .parse()
+            .context("the address of the control service is wrong")?;
+        ensure!(
+            matches!(url.scheme(), "https" | "http") && url.host_str().is_some() && url.path() == "/",
+            "the address of the control service is wrong"
+        );
         // An error only says that somebody has chosen one already.
         let _ = (*iroh_relay::tls::default_provider()).clone().install_default();
-        let here = is_on_this_pc(address);
-        let mut client = Client::builder()
+        let client = Client::builder()
             .http1_only()
-            .no_proxy()
-            .https_only(!here)
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(TIMEOUT);
-        if !here {
-            client = client.dns_resolver(Arc::new(PublicOnly));
-        }
-        Ok(Line {
+            .connect_timeout(TIMEOUT)
+            .build()
+            .context("cannot use HTTPS")?;
+        Ok(Control {
             device,
-            address: address.into(),
-            key: Mutex::new(key),
-            client: client.build().context("cannot use HTTPS")?,
-            hear,
-            session: Default::default(),
-            standing: Arc::new(watch::Sender::new(Standing::default())),
-            followers: Arc::default(),
-            recent: Mutex::default(),
-            changing: Default::default(),
+            url: Arc::new(url),
+            client,
+            recent: Arc::default(),
         })
     }
 
-    pub fn key(&self) -> Option<Id> {
-        *lock(&self.key)
-    }
-
-    /// `None` until its key is known.
-    pub fn desk(&self) -> Option<Desk> {
-        let address = self.address.clone();
-        self.key().map(|id| Desk { id, address })
-    }
-
-    pub fn standing(&self) -> watch::Receiver<Standing> {
-        self.standing.subscribe()
-    }
-
-    pub fn hello(&self) -> Option<Hello> {
-        self.standing.borrow().hello.clone()
-    }
-
-    pub fn follow(&self) -> Following {
-        self.followers.fetch_add(1, Relaxed);
-        Following(self.followers.clone())
-    }
-
-    /// Waits until the connection has ended.
-    pub async fn ended(&self) -> DeskError {
-        let mut standing = self.standing();
-        let end = standing.wait_for(|s| s.hello.is_none()).await;
-        let trouble = end.ok().and_then(|s| s.trouble.clone());
-        trouble.unwrap_or_else(|| lost("the connection ended"))
-    }
-
-    fn requests(&self) -> usize {
-        let mut recent = lock(&self.recent);
-        while recent.front().is_some_and(|t| t.elapsed() > PERIOD) {
-            recent.pop_front();
+    /// For links.
+    pub fn host(&self) -> String {
+        let host = self.url.host_str().unwrap_or_default();
+        match self.url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.into(),
         }
-        recent.len()
     }
 
     /// Whether there are requests left for something that the user did not ask for.
     pub fn has_reserve(&self) -> bool {
-        self.requests() < BY_ITSELF
-    }
-
-    /// Waits until a request that the user did not ask for is all right.
-    pub async fn reserve(&self) {
-        while !self.has_reserve() {
-            sleep(Duration::from_secs(1)).await;
+        let mut recent = lock(&self.recent);
+        while recent.front().is_some_and(|t| t.elapsed() > PERIOD) {
+            recent.pop_front();
         }
+        recent.len() < BY_ITSELF
     }
 
-    /// Makes sure that there is a connection. A device that the front desk does not know shows `invite`.
-    pub async fn connect(&self, invite: Option<&InviteCode>) -> Result<Hello> {
-        self.connected(invite).await.map(|(_, hello)| hello)
-    }
-
-    async fn connected(&self, invite: Option<&InviteCode>) -> Result<(mpsc::Sender<Call>, Hello)> {
-        let mut session = self.session.lock().await;
-        if let Some(open) = session.as_ref().filter(|s| !s.is_closed())
-            && let Some(hello) = self.hello()
-        {
-            return Ok((open.clone(), hello));
+    fn signed(&self, method: Method, path: &str, body: String) -> Result<reqwest::RequestBuilder> {
+        let mut recent = lock(&self.recent);
+        if recent.len() > BY_ITSELF {
+            recent.pop_front();
         }
-        let opened = timeout(TIMEOUT, self.open(invite)).await;
-        let opened = opened.unwrap_or_else(|_| Err(lost("no answer")));
-        let before = self.standing.borrow().trouble.clone();
-        let (socket, hello) = match opened {
-            Ok(opened) => opened,
-            Err(e) => {
-                if before.as_ref() != Some(&e) {
-                    warn!("{}: {e}", self.address);
-                }
-                self.stand(None, Some(e.clone()));
-                return Err(e);
-            }
-        };
-        if before.is_some() {
-            info!("{} can be reached again", self.address);
-        }
-        *lock(&self.key) = Some(hello.desk);
-        self.stand(Some(hello.clone()), None);
-        let (calls, asked) = mpsc::channel(8);
-        let talk = Talk {
-            socket,
-            desk: hello.desk,
-            hear: self.hear.clone(),
-            standing: self.standing.clone(),
-            followers: self.followers.clone(),
-            waiting: HashMap::new(),
-        };
-        tokio::spawn(talk.run(asked));
-        *session = Some(calls.clone());
-        Ok((calls, hello))
-    }
-
-    fn stand(&self, hello: Option<Hello>, trouble: Option<DeskError>) {
-        self.standing.send_replace(Standing { hello, trouble });
-    }
-
-    /// Asks for something, and waits for the answer.
-    pub async fn ask<T: DeserializeOwned>(&self, what: &str, fields: Value) -> Result<T> {
-        while self.requests() >= MOST {
-            sleep(Duration::from_secs(1)).await;
-        }
-        lock(&self.recent).push_back(Instant::now());
-        let mut request = fields;
-        request["do"] = what.into();
-        let mut tries = 0;
-        let answer = loop {
-            let (calls, _) = self.connected(None).await?;
-            let (answer, answered) = oneshot::channel();
-            let call = Call {
-                request: request.clone(),
-                answer,
-            };
-            tries += 1;
-            // One that was about to end has not sent it.
-            if calls.send(call).await.is_err() && tries < 3 {
-                sleep(Duration::from_millis(50)).await;
-                continue;
-            }
-            break timeout(TIMEOUT, answered).await;
-        };
-        let answer = match answer {
-            Ok(Ok(answer)) => answer?,
-            Ok(Err(_)) => return Err(lost("the connection ended")),
-            Err(_) => {
-                // The next one gets a new connection.
-                *self.session.lock().await = None;
-                return Err(lost("no answer"));
-            }
-        };
-        serde_json::from_value(answer).map_err(|_| lost("the answer makes no sense"))
-    }
-
-    async fn open(&self, invite: Option<&InviteCode>) -> Result<(Socket, Hello)> {
-        let url: Url = format!("{}{PATH}", self.address)
-            .parse()
-            .map_err(|_| Refused::BadDesk)?;
-        let nonce = random();
-        let mut request = self.client.get(url).header("Alan-Format", FORMAT);
-        for (name, value) in request::sign(&self.device, "GET", PATH, unix_now(), &nonce, b"") {
+        recent.push_back(Instant::now());
+        drop(recent);
+        let url = self
+            .url
+            .join(path)
+            .map_err(|e| ControlError::Down(e.to_string()))?;
+        let headers = request::sign(
+            &self.device,
+            method.as_str(),
+            path,
+            unix_now(),
+            &random(),
+            body.as_bytes(),
+        );
+        let mut request = self.client.request(method, url);
+        for (name, value) in headers {
             request = request.header(name, value);
         }
+        if !body.is_empty() {
+            request = request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body);
+        }
+        Ok(request)
+    }
+
+    async fn send(&self, method: Method, path: &str, body: String) -> Result<Vec<u8>> {
+        let request = self.signed(method, path, body)?.timeout(TIMEOUT);
+        let response = request.send().await.map_err(down)?;
+        let status = response.status();
+        let answer = read(response).await?;
+        if status.is_success() {
+            return Ok(answer);
+        }
+        Err(failure(status, &answer))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        parse(&self.send(Method::GET, path, String::new()).await?)
+    }
+
+    /// Finds this device's address, or gives it one if it holds an invite or is an admin of the service.
+    pub async fn register(&self, invite: Option<&InviteCode>) -> Result<Address> {
+        let mut body = json!({"version": env!("CARGO_PKG_VERSION")});
         if let Some(code) = invite {
             let proof = request::registration_proof(&code.key, &self.device.id());
-            let shown = format!("{}.{}.{proof}", code.room, code.key.id());
-            request = request.header("Alan-Invite", shown);
+            body["invite"] = json!({"room": code.room, "invite": code.key.id(), "proof": proof});
         }
-        let key = data_encoding::BASE64.encode(&random::<16>());
-        let request = request
+        let answer = self.send(Method::POST, "/v1/device", body.to_string()).await?;
+        parse(&answer)
+    }
+
+    /// `None` if there is none, or none for this device.
+    pub async fn registry(&self) -> Result<Option<Envelope>> {
+        match self.get("/v1/registry").await {
+            Err(ControlError::Refused { code, .. }) if code == "not_found" => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    pub async fn put_registry(&self, registry: &Envelope) -> Result<()> {
+        self.send(Method::PUT, "/v1/registry", registry.to_json())
+            .await
+            .map(drop)
+    }
+
+    pub async fn create_room(&self, room: &Envelope, rules: &Envelope, members: &Envelope) -> Result<()> {
+        let body = json!({"room": room, "rules": rules, "members": members}).to_string();
+        self.send(Method::POST, "/v1/rooms", body).await.map(drop)
+    }
+
+    pub async fn room(&self, room: &Id) -> Result<RoomView> {
+        self.get(&format!("/v1/rooms/{room}")).await
+    }
+
+    pub async fn delete_room(&self, room: &Id) -> Result<()> {
+        let path = format!("/v1/rooms/{room}");
+        self.send(Method::DELETE, &path, String::new()).await.map(drop)
+    }
+
+    /// Stores a new `room`, `rules`, `members` or `invite` document.
+    pub async fn publish(&self, room: &Id, document: &Envelope) -> Result<()> {
+        let (method, name) = match document.kind.as_str() {
+            "invite" => (Method::POST, "invites"),
+            kind => (Method::PUT, kind),
+        };
+        let path = format!("/v1/rooms/{room}/{name}");
+        self.send(method, &path, document.to_json()).await.map(drop)
+    }
+
+    pub async fn delete_invite(&self, room: &Id, invite: &Id) -> Result<()> {
+        let path = format!("/v1/rooms/{room}/invites/{invite}");
+        self.send(Method::DELETE, &path, String::new()).await.map(drop)
+    }
+
+    pub async fn join(&self, join: &Envelope) -> Result<RoomView> {
+        let body = json!({"join": join}).to_string();
+        parse(&self.send(Method::POST, "/v1/join", body).await?)
+    }
+
+    pub async fn admin(&self, what: &str) -> Result<Value> {
+        self.get(&format!("/v1/admin/{what}")).await
+    }
+
+    pub async fn live(&self) -> Result<Socket> {
+        const PATH: &str = "/v1/live";
+        let request = self
+            .signed(Method::GET, PATH, String::new())?
             .header(header::CONNECTION, "Upgrade")
             .header(header::UPGRADE, "websocket")
             .header(header::SEC_WEBSOCKET_VERSION, "13")
-            .header(header::SEC_WEBSOCKET_KEY, key);
-        let response = request.send().await.map_err(down)?;
-        let status = response.status();
-        if status != StatusCode::SWITCHING_PROTOCOLS {
-            return Err(refusal(status, &read(response).await?));
-        }
-        let stream = response.upgrade().await.map_err(down)?;
-        let limits = Limits::default().max_payload_len(Some(MAX_MESSAGE));
-        let mut socket = ClientBuilder::new().limits(limits).take_over(stream);
-        let first = socket.next().await;
-        let first = first
-            .and_then(|m| m.ok())
-            .ok_or_else(|| lost("it said nothing"))?;
-        let on_this_pc = is_on_this_pc(&self.address);
-        let hello = introduced(first.as_text(), self.key(), &self.device.id(), &nonce, on_this_pc)?;
-        Ok((socket, hello))
-    }
-}
-
-/// Checks who has answered.
-fn introduced(
-    text: Option<&str>,
-    known: Option<Id>,
-    device: &Id,
-    nonce: &[u8; 16],
-    on_this_pc: bool,
-) -> Result<Hello> {
-    #[derive(Deserialize)]
-    struct First {
-        kind: String,
-        format: u64,
-    }
-    #[derive(Deserialize)]
-    struct Said {
-        desk: Id,
-        sig: String,
-        relay: Option<String>,
-        #[serde(default)]
-        create: bool,
-        #[serde(default)]
-        owner: bool,
-    }
-    let text = text.unwrap_or_default();
-    let first = serde_json::from_str(text).ok();
-    let first = first
-        .filter(|f: &First| f.kind == "hello")
-        .ok_or_else(older_desk)?;
-    if first.format != FORMAT {
-        return Err(if first.format > FORMAT {
-            DeskError::Newer
-        } else {
-            older_desk()
-        });
-    }
-    let said: Said = serde_json::from_str(text).map_err(|_| lost("the answer makes no sense"))?;
-    if known.is_some_and(|known| known != said.desk)
-        || check_hello(&said.desk, device, nonce, &said.sig).is_err()
-    {
-        return Err(DeskError::Changed);
-    }
-    // It must not lead into the user's network either.
-    let good =
-        |r: &String| check_relay(r).is_ok() && (on_this_pc || check_address(r.trim_end_matches('/')).is_ok());
-    let relay = said.relay.filter(good).and_then(|r| r.parse().ok());
-    Ok(Hello {
-        desk: said.desk,
-        relay,
-        create: said.create,
-        owner: said.owner,
-    })
-}
-
-fn older_desk() -> DeskError {
-    DeskError::Refused {
-        code: "older_desk".into(),
-        message: "the front desk is older than this Alan, and its owner has to update it".into(),
-    }
-}
-
-/// An open connection, in a task of its own.
-struct Talk {
-    socket: Socket,
-    desk: Id,
-    hear: Arc<Hear>,
-    standing: Arc<watch::Sender<Standing>>,
-    followers: Arc<AtomicUsize>,
-    waiting: HashMap<u64, oneshot::Sender<Result<Value>>>,
-}
-
-impl Talk {
-    async fn run(mut self, mut calls: mpsc::Receiver<Call>) {
-        let end = self.talk(&mut calls).await;
-        calls.close();
-        // Before anybody hears that it failed, so that nobody takes this one for open.
-        self.standing.send_replace(Standing {
-            hello: None,
-            trouble: end.clone().err(),
-        });
-        let why = end.err().unwrap_or_else(|| lost("the connection ended"));
-        for (_, waiting) in self.waiting.drain() {
-            let _ = waiting.send(Err(why.clone()));
-        }
-        let _ = timeout(Duration::from_secs(1), self.socket.close()).await;
-    }
-
-    async fn talk(&mut self, calls: &mut mpsc::Receiver<Call>) -> Result<()> {
-        let start = tokio::time::Instant::now();
-        let mut ping = interval_at(start + PING, PING);
-        let mut sign_of_life = interval_at(start + SIGN_OF_LIFE, SIGN_OF_LIFE);
-        let mut look = interval(Duration::from_secs(2));
-        let (mut last_heard, mut last_asked) = (Instant::now(), Instant::now());
-        let mut number = 0;
-        loop {
-            tokio::select! {
-                call = calls.recv() => {
-                    let Some(Call { mut request, answer }) = call else {
-                        return Ok(());
-                    };
-                    number += 1;
-                    request["n"] = number.into();
-                    // Those whose question was given up meanwhile.
-                    self.waiting.retain(|_, waiting| !waiting.is_closed());
-                    self.waiting.insert(number, answer);
-                    last_asked = Instant::now();
-                    self.say(Message::text(request.to_string())).await?;
-                }
-                message = self.socket.next() => {
-                    let Some(Ok(message)) = message else {
-                        return Err(lost("the connection ended"));
-                    };
-                    last_heard = Instant::now();
-                    if let Some((code, _)) = message.as_close() {
-                        return Err(match u16::from(code) {
-                            4403 => refused("not_allowed".into(), "this device is blocked there".into()),
-                            4409 => lost("another Alan has the same key"),
-                            _ => lost("the connection ended"),
-                        });
-                    }
-                    if let Some(text) = message.as_text().filter(|t| *t != "pong") {
-                        self.heard(text);
-                    }
-                }
-                _ = ping.tick() => self.say(Message::ping(&b"alan"[..])).await?,
-                _ = sign_of_life.tick() => self.say(Message::text("ping")).await?,
-                _ = look.tick() => {
-                    if last_heard.elapsed() > SILENCE {
-                        return Err(lost("it fell silent"));
-                    }
-                    if self.followers.load(Relaxed) == 0 && last_asked.elapsed() > UNUSED {
-                        return Ok(());
-                    }
-                }
+            .header(
+                header::SEC_WEBSOCKET_KEY,
+                data_encoding::BASE64.encode(&random::<16>()),
+            );
+        let connect = async {
+            let response = request.send().await.map_err(down)?;
+            let status = response.status();
+            if status != StatusCode::SWITCHING_PROTOCOLS {
+                return Err(failure(status, &read(response).await?));
             }
-        }
-    }
-
-    async fn say(&mut self, message: Message) -> Result<()> {
-        let sent = timeout(TIMEOUT, self.socket.send(message)).await;
-        sent.ok()
-            .and_then(|s| s.ok())
-            .ok_or_else(|| lost("the connection ended"))
-    }
-
-    fn heard(&mut self, text: &str) {
-        let Ok(value) = serde_json::from_str::<Value>(text) else {
-            return info!("a front desk said something that makes no sense");
+            response.upgrade().await.map_err(down)
         };
-        if let Some(n) = value["n"].as_u64() {
-            if let Some(waiting) = self.waiting.remove(&n) {
-                let _ = waiting.send(answered(value));
-            }
-            return;
-        }
-        match serde_json::from_value(value) {
-            Ok(News::Rights { create }) => self.standing.send_modify(|s| {
-                s.hello.iter_mut().for_each(|h| h.create = create);
-            }),
-            Ok(news) => (self.hear)(&self.desk, news),
-            // Something that a later one has added.
-            Err(_) => {}
-        }
+        let stream = tokio::time::timeout(TIMEOUT, connect).await;
+        let stream = stream.map_err(|_| ControlError::Down("no answer".into()))??;
+        let limits = Limits::default().max_payload_len(Some(MAX_ENVELOPE + 1024));
+        Ok(ClientBuilder::new().limits(limits).take_over(stream))
     }
 }
 
-fn answered(answer: Value) -> Result<Value> {
-    match answer["ok"].as_bool() {
-        Some(true) => Ok(answer),
-        _ => Err(failure(answer).unwrap_or_else(|| lost("the answer makes no sense"))),
-    }
-}
-
-/// Looks up names, and leaves out what is not on the internet: an invite must not lead into the user's own network.
-struct PublicOnly;
-
-impl Resolve for PublicOnly {
-    fn resolve(&self, name: Name) -> Resolving {
-        Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = found.filter(|a| is_public(a.ip())).collect();
-            if public.is_empty() {
-                return Err("its name leads to no address on the internet".into());
-            }
-            Ok(Box::new(public.into_iter()) as Addrs)
-        })
-    }
-}
-
-fn down(e: reqwest::Error) -> DeskError {
+fn down(e: reqwest::Error) -> ControlError {
     // Without the address, and with the reason behind "error sending request".
     let e = e.without_url();
     let mut reason: &dyn std::error::Error = &e;
     while let Some(source) = reason.source() {
         reason = source;
     }
-    DeskError::Down(reason.to_string())
+    ControlError::Down(reason.to_string())
 }
 
 async fn read(mut response: Response) -> Result<Vec<u8>> {
@@ -600,26 +293,17 @@ async fn read(mut response: Response) -> Result<Vec<u8>> {
     while let Some(part) = response.chunk().await.map_err(down)? {
         answer.extend_from_slice(&part);
         if answer.len() > MAX_ANSWER {
-            return Err(lost("the answer is too long"));
+            return Err(ControlError::Down("the answer is too long".into()));
         }
     }
     Ok(answer)
 }
 
-/// Why there is no connection.
-fn refusal(status: StatusCode, answer: &[u8]) -> DeskError {
-    if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-        return lost(BUSY);
-    }
-    let answer = serde_json::from_slice(answer).ok().and_then(failure);
-    match answer {
-        Some(DeskError::Refused { code, .. }) if code == "limit" => lost(BUSY),
-        Some(answer) => answer,
-        None => DeskError::Down(format!("status {}", status.as_u16())),
-    }
+fn parse<T: DeserializeOwned>(answer: &[u8]) -> Result<T> {
+    serde_json::from_slice(answer).map_err(|_| ControlError::Down("the answer makes no sense".into()))
 }
 
-fn failure(answer: Value) -> Option<DeskError> {
+fn failure(status: StatusCode, answer: &[u8]) -> ControlError {
     #[derive(Deserialize)]
     struct Answer {
         error: String,
@@ -627,147 +311,82 @@ fn failure(answer: Value) -> Option<DeskError> {
         message: String,
         current: Option<Box<Envelope>>,
     }
-    let a: Answer = serde_json::from_value(answer).ok()?;
-    Some(match a.error.as_str() {
-        "clock" => DeskError::Clock,
-        "conflict" => DeskError::Conflict(a.current),
-        // From its side.
-        "older_format" => DeskError::Newer,
-        "newer_format" => older_desk(),
-        _ => refused(a.error, a.message),
-    })
+    let Ok(a) = serde_json::from_slice::<Answer>(answer) else {
+        return ControlError::Down(format!("status {}", status.as_u16()));
+    };
+    // The text of another computer, for the user's eyes: short and without control characters.
+    let clean = |s: String| {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect::<String>()
+    };
+    match a.error.as_str() {
+        "clock" => ControlError::Clock,
+        "conflict" => ControlError::Conflict(a.current),
+        "limit" => ControlError::Down("it is busy".into()),
+        _ if status.is_server_error() => ControlError::Down(format!("status {}", status.as_u16())),
+        _ => ControlError::Refused {
+            code: clean(a.error),
+            message: clean(a.message),
+        },
+    }
 }
 
-/// The text of another computer, for the user's eyes: short and without control characters.
-fn refused(code: String, message: String) -> DeskError {
-    let clean = |s: String| s.chars().filter(|c| !c.is_control()).take(200).collect();
-    DeskError::Refused {
-        code: clean(code),
-        message: clean(message),
+impl From<Refused> for ControlError {
+    fn from(e: Refused) -> Self {
+        ControlError::Refused {
+            code: e.code().into(),
+            message: e.to_string(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alan_core::desk::hello;
-    use serde_json::json;
-
     use super::*;
-    use crate::util::new_secret;
-
-    fn line() -> Line {
-        Line::new("http://127.0.0.1:9", None, new_secret(), Arc::new(|_, _| {})).unwrap()
-    }
 
     #[test]
     fn failures_are_told_apart() {
-        let fail = |status, text: &str| refusal(StatusCode::from_u16(status).unwrap(), text.as_bytes());
-        assert_eq!(fail(401, r#"{"error":"clock","message":""}"#), DeskError::Clock);
-        for busy in [
-            fail(503, r#"{"error":"limit"}"#),
-            fail(429, "<html>"),
-            fail(502, "<html>"),
-        ] {
-            assert_eq!(busy, lost(BUSY));
-        }
-        assert_eq!(fail(404, "<html>"), lost("status 404"));
-        assert_eq!(fail(409, r#"{"error":"conflict"}"#), DeskError::Conflict(None));
-        assert_eq!(fail(426, r#"{"error":"older_format"}"#), DeskError::Newer);
-        assert_eq!(fail(426, r#"{"error":"newer_format"}"#), older_desk());
+        let fail = |status, text: &str| failure(StatusCode::from_u16(status).unwrap(), text.as_bytes());
+        assert!(matches!(
+            fail(401, r#"{"error":"clock","message":""}"#),
+            ControlError::Clock
+        ));
+        assert!(matches!(fail(503, r#"{"error":"limit"}"#), ControlError::Down(_)));
+        assert!(matches!(fail(429, r#"{"error":"limit"}"#), ControlError::Down(_)));
+        assert!(matches!(fail(502, "<html>"), ControlError::Down(_)));
+        assert!(matches!(
+            fail(409, r#"{"error":"conflict"}"#),
+            ControlError::Conflict(None)
+        ));
         let refused = fail(403, "{\"error\":\"not_allowed\",\"message\":\"no\\u001b\"}");
         assert!(
-            matches!(refused, DeskError::Refused { code, message } if code == "not_allowed" && message == "no")
+            matches!(refused, ControlError::Refused { code, message } if code == "not_allowed" && message == "no")
         );
     }
 
     #[test]
     fn some_requests_are_left_for_the_user() {
-        let line = line();
+        let control = Control::new("http://127.0.0.1:9", crate::util::new_secret()).unwrap();
         for _ in 0..BY_ITSELF {
-            assert!(line.has_reserve());
-            lock(&line.recent).push_back(Instant::now());
+            assert!(control.has_reserve());
+            let _ = control.signed(Method::GET, "/", String::new());
         }
-        assert!(!line.has_reserve() && line.requests() < MOST);
+        assert!(!control.has_reserve());
+        for _ in 0..500 {
+            let _ = control.signed(Method::GET, "/", String::new());
+        }
+        assert!(lock(&control.recent).len() <= BY_ITSELF + 1);
     }
 
     #[test]
-    fn only_addresses_on_the_internet_are_front_desks() {
-        assert!(check("https://alan.example", false).is_ok());
-        for near in [
-            "http://127.0.0.1:8791",
-            "https://127.0.0.1",
-            "https://192.168.1.1",
-            "https://router.local",
-            "http://alan.example",
-            "https://alan.example/sub",
-        ] {
-            assert_eq!(check(near, false), Err(Refused::BadDesk), "{near}");
-        }
-        assert!(check("http://127.0.0.1:8791", true).is_ok());
-        assert!(check("http://192.168.1.1:80", true).is_err());
-    }
-
-    /// Whatever a name server says.
-    #[tokio::test]
-    async fn a_name_does_not_lead_to_this_pc() {
-        let found = PublicOnly.resolve("localhost".parse().unwrap()).await;
-        assert!(found.is_err());
-    }
-
-    #[test]
-    fn a_front_desk_proves_its_key() {
-        let (desk, device, nonce) = (new_secret(), new_secret().id(), [7; 16]);
-        let say = |change: &dyn Fn(&mut Value)| {
-            let sig = hello(&desk, &device, &nonce);
-            let mut said =
-                json!({"kind": "hello", "format": FORMAT, "desk": desk.id(), "sig": sig, "relay": null});
-            change(&mut said);
-            said.to_string()
-        };
-        let check = |text: &str, known| introduced(Some(text), known, &device, &nonce, false);
-        let good = check(&say(&|_| {}), Some(desk.id())).unwrap();
-        assert!(good.desk == desk.id() && !good.create && !good.owner);
-        assert!(check(&say(&|_| {}), None).is_ok());
-        assert!(
-            check(&say(&|s| s["news"] = 1.into()), None).is_ok(),
-            "later additions"
-        );
-
-        let other = new_secret();
-        assert_eq!(
-            check(&say(&|_| {}), Some(other.id())).unwrap_err(),
-            DeskError::Changed
-        );
-        // It names the right key without having it, or shows what it said to somebody else.
-        let forged = say(&|s| s["sig"] = hello(&other, &device, &nonce).into());
-        assert_eq!(check(&forged, Some(desk.id())).unwrap_err(), DeskError::Changed);
-        let old = say(&|s| s["sig"] = hello(&desk, &device, &[8; 16]).into());
-        assert_eq!(check(&old, Some(desk.id())).unwrap_err(), DeskError::Changed);
-
-        assert_eq!(
-            check(&say(&|s| s["format"] = 4.into()), None).unwrap_err(),
-            DeskError::Newer
-        );
-        assert_eq!(
-            check(&say(&|s| s["format"] = 2.into()), None).unwrap_err(),
-            older_desk()
-        );
-        assert_eq!(check(r#"{"kind":"room"}"#, None).unwrap_err(), older_desk());
-        assert_eq!(
-            introduced(None, None, &device, &nonce, false).unwrap_err(),
-            older_desk()
-        );
-
-        let relay = |url: &'static str| check(&say(&|s| s["relay"] = url.into()), None).unwrap().relay;
-        assert!(relay("https://relay.example").is_some());
-        for near in [
-            "http://127.0.0.1:3340",
-            "https://192.168.1.1",
-            "http://relay.example",
-            "https://nas.lan",
-            "x",
-        ] {
-            assert!(relay(near).is_none(), "{near}");
+    fn only_a_plain_address_is_a_service() {
+        let new = |url: &str| Control::new(url, crate::util::new_secret());
+        assert_eq!(new("https://alan.example").unwrap().host(), "alan.example");
+        assert_eq!(new("http://localhost:8787").unwrap().host(), "localhost:8787");
+        for bad in ["alan.example", "ftp://alan.example", "https://alan.example/sub"] {
+            assert!(new(bad).is_err(), "{bad}");
         }
     }
 }

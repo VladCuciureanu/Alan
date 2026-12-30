@@ -20,6 +20,10 @@ export interface Look {
   color?: string
   /** The system's accent color. */
   accent?: string
+  /** A newer version that is ready. */
+  update?: string
+  /** The code that comes of installing it. */
+  answer?: string
 }
 
 export async function open() {
@@ -68,6 +72,8 @@ export async function open() {
       const query = new URLSearchParams({ scenario: look.scenario ?? 'friends' })
       if (look.on) query.set('on', '')
       if (look.accent) query.set('accent', look.accent)
+      if (look.update) query.set('update', look.update)
+      if (look.answer) query.set('answer', look.answer)
       if (look.invite) query.set('invite', look.invite)
       await page.goto(`http://localhost:${server.config.server.port}/?${query}`)
       await page.waitForSelector('#page')
@@ -102,4 +108,4 @@ export async function choose(page: Page, menu: string, item: string) {
 }
 
 /** A complete invite; the stand-in refuses codes that end in 1, 2 and 3. */
-export const invite = (end = '0') => `0C${'0'.repeat(185)}${end}`
+export const invite = (end = '0') => `04${'0'.repeat(105)}${end}`

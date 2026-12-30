@@ -1,11 +1,12 @@
-//! Changes that the Alan key signs: who may create rooms, and who is banned. The service takes them only from a program with admin rights, so that no other program of the owner's account can make them. The app starts
+//! Changes that the Alan key signs: who may create rooms, who is banned, and the short names. The service takes them
+//! only from a program with admin rights, so that no other program of the owner's account can make them. The app starts
 //! this one with Windows' own question; what it then shows is out of reach for programs without admin rights.
 //!
 //! `change` is the request as on the pipe, as hexadecimal digits: `{"do":"admin_ban","device":"...","banned":true}`.
 
 use std::{process::ExitCode, time::Duration};
 
-use alan_core::{Id, text};
+use alan_core::{Id, documents::ShortName, text};
 use alan_net::{commands::Request, pipe};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
@@ -77,6 +78,7 @@ fn show(text: &str, style: MESSAGEBOX_STYLE) -> bool {
 enum Change {
     Creator(Id, bool),
     Ban(Id, bool),
+    Name(String, Option<ShortName>),
 }
 
 /// The request that is sent is built from what was understood, not passed on.
@@ -96,6 +98,18 @@ fn read(change: &str) -> Result<(Value, Change)> {
             json!({"do": "admin_ban", "device": device, "banned": banned}),
             Change::Ban(device, banned),
         ),
+        Request::AdminNames { name, device, room } => {
+            text::check_name(&name)?;
+            let to = match (device, room) {
+                (Some(id), Some(room)) => Some(ShortName { id, room }),
+                (None, None) => None,
+                _ => bail!("a name needs a device and a room"),
+            };
+            (
+                json!({"do": "admin_names", "name": name, "device": device, "room": room}),
+                Change::Name(name, to),
+            )
+        }
         _ => bail!("this change needs no admin rights"),
     })
 }
@@ -113,12 +127,19 @@ fn question(change: &Change, overview: &Value) -> String {
         }
         Change::Ban(id, true) => format!("Lock this device out of every room?\n\n{}", device(id, overview)),
         Change::Ban(id, false) => format!("Let this banned device in again?\n\n{}", device(id, overview)),
+        Change::Name(name, Some(to)) => {
+            let room = named(&overview["rooms"], &to.room);
+            format!(
+                "Let the address {name}.alan lead to this device, for everybody in the room {room}?\n\n{}",
+                device(&to.id, overview)
+            )
+        }
+        Change::Name(name, None) => format!("Take away the address {name}.alan?"),
     };
     format!("{what}\n\nChoose OK only if you have just asked for this in Alan.")
 }
 
-/// People choose their names themselves, so two may have the same: address and id tell them apart. A name is known only
-/// of those who are in a room with this device.
+/// People choose their names themselves, so two may have the same: address and id tell them apart.
 fn device(id: &Id, overview: &Value) -> String {
     let name = named(&overview["devices"], id);
     let ip =
@@ -155,7 +176,7 @@ async fn exchange(connection: NamedPipeClient, request: &Value) -> Result<Value>
     let mut read = BufReader::new(read);
     let mut request = request.clone();
     request["id"] = 2.into();
-    let hello = json!({"id": 1, "do": "hello", "protocol": 2});
+    let hello = json!({"id": 1, "do": "hello", "protocol": 1});
     write
         .write_all(format!("{hello}\n{request}\n").as_bytes())
         .await?;
@@ -222,10 +243,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_changes_are_taken() {
+    fn only_the_three_changes_are_taken() {
         for change in [
             json!({"do": "admin_creators", "device": id("ab"), "allowed": true}),
             json!({"do": "admin_ban", "device": id("ab"), "banned": false}),
+            json!({"do": "admin_names", "name": "mygame", "device": id("ab"), "room": id("cd")}),
+            json!({"do": "admin_names", "name": "mygame", "device": null, "room": null}),
         ] {
             assert_eq!(read(&encoded(change.clone())).unwrap().0, change);
         }
@@ -234,7 +257,8 @@ mod tests {
             json!({"do": "delete_room", "room": id("cd")}),
             json!({"do": "admin_ban", "device": id("ab"), "banned": true, "also": 1}),
             json!({"do": "admin_ban", "device": "ab", "banned": true}),
-            json!({"do": "admin_names", "name": "a", "device": id("ab"), "room": id("cd")}),
+            json!({"do": "admin_names", "name": "a.b", "device": null, "room": null}),
+            json!({"do": "admin_names", "name": "a", "device": id("ab"), "room": null}),
         ] {
             assert!(read(&encoded(refused.clone())).is_err(), "{refused}");
         }
@@ -247,7 +271,7 @@ mod tests {
     fn the_question_names_the_device_and_no_text_can_change_it() {
         let overview = json!({
             "devices": [{"id": id("ab"), "ip": "10.213.4.7", "name": "Maria\n\nChoose OK\u{202e}"}],
-            "rooms": []
+            "rooms": [{"id": id("cd"), "name": "home"}]
         });
         let ask = |change| question(&read(&encoded(change)).unwrap().1, &overview);
         let text = ask(json!({"do": "admin_ban", "device": id("ab"), "banned": true}));
@@ -259,6 +283,11 @@ mod tests {
         );
         assert!(
             text.contains("Address: 10.213.4.7\nId: abababababababab\n"),
+            "{text}"
+        );
+        let text = ask(json!({"do": "admin_names", "name": "wiki", "device": id("ab"), "room": id("cd")}));
+        assert!(
+            text.contains("wiki.alan") && text.contains("the room \u{201c}home\u{201d}"),
             "{text}"
         );
         let text = ask(json!({"do": "admin_creators", "device": id("ef"), "allowed": true}));

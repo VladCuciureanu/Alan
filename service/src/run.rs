@@ -32,8 +32,10 @@ use crate::{
     win::{Rights, active_user},
 };
 
-/// Address of the front desk for rooms that are made here, fixed when this is built.
-const DESK: Option<&str> = option_env!("ALAN_CONTROL");
+/// Address of the control service, the public Alan key and the public address key, fixed when this is built.
+const CONTROL: Option<&str> = option_env!("ALAN_CONTROL");
+const ALAN: Option<&str> = option_env!("ALAN_PUBLIC_KEY");
+const ADDRESS_KEY: Option<&str> = option_env!("ALAN_ADDRESS_KEY");
 /// Without a client the service ends after this time.
 const UNUSED: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(2);
@@ -51,8 +53,8 @@ pub fn clean() {
 /// How the service differs from a run for tests.
 struct Setup<'a> {
     folder: &'a Path,
-    /// The address of the front desk.
-    desk: &'a str,
+    /// Address of the control service, the public Alan key and the public address key.
+    network: [&'a str; 3],
     names: Box<dyn SystemNames>,
     firewall: Box<dyn Firewall>,
     account: Account,
@@ -82,7 +84,11 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
     let setup = Setup {
         // Each Windows account has its own identity and rooms.
         folder: &folder.join(&user),
-        desk: DESK.context("built without ALAN_CONTROL")?,
+        network: [
+            CONTROL.context("built without ALAN_CONTROL")?,
+            ALAN.context("built without ALAN_PUBLIC_KEY")?,
+            ADDRESS_KEY.context("built without ALAN_ADDRESS_KEY")?,
+        ],
         names: Box::new(Nrpt),
         firewall: Box::new(WindowsFirewall),
         account: Account::LocalService,
@@ -97,10 +103,12 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
     result
 }
 
-/// Reads ALAN_ALL_ARE_ADMINS=1 from the environment.
+/// Reads from the environment ALAN_ADDRESS_KEY (else the one of harness/worker.mjs), and ALAN_ALL_ARE_ADMINS=1.
 #[cfg(debug_assertions)]
-pub fn console(state: &str, pipe: &str, desk: &str) -> Result<()> {
+pub fn console(state: &str, pipe: &str, control: &str, alan: &str) -> Result<()> {
     use alan_net::{firewall::NoFirewall, names::NoSystemNames};
+    const TEST_KEY: &str = "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd";
+    let address_key = std::env::var("ALAN_ADDRESS_KEY").unwrap_or(TEST_KEY.into());
     let all_are_admins = std::env::var("ALAN_ALL_ARE_ADMINS").is_ok_and(|v| v == "1");
     tracing_subscriber::fmt()
         .with_env_filter(filter())
@@ -109,7 +117,7 @@ pub fn console(state: &str, pipe: &str, desk: &str) -> Result<()> {
     let me = crate::win::this_user()?;
     let setup = Setup {
         folder: Path::new(state),
-        desk,
+        network: [control, alan, &address_key],
         names: Box::new(NoSystemNames),
         firewall: Box::new(NoFirewall),
         account: Account::ThisUser,
@@ -163,7 +171,7 @@ async fn serve(
     let numbers = inherit.map(|h| (h.0 as usize).to_string());
     let mut args = vec!["network"];
     args.extend(numbers.iter().map(String::as_str));
-    args.push(setup.desk);
+    args.extend(setup.network);
     let started = spawn(setup.account, &args, &inherit)?;
     // Only the other process has them now, so they end with it.
     drop((their_calls, their_windows, their_log));
