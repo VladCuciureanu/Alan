@@ -2,9 +2,9 @@
 Installs Alan on this PC and tries it with a second machine, which is a container; then removes everything and shows
 that Windows is as it was before. LAN games in both directions, https in Edge and Chrome, an own relay, and speed.
 
-    1. As yourself: C:\src\alan\installer\trial\prepare.ps1
-    2. In a PowerShell with admin rights, signed in as the same user, with Docker running:
-       powershell -ExecutionPolicy Bypass -File C:\src\alan\target\trial-run\installer\test-trial.ps1
+    1. As yourself, in the root of the repository: installer\trial\prepare.ps1
+    2. In a PowerShell with admin rights, signed in as the same user, with Docker running, in the same folder:
+       powershell -ExecutionPolicy Bypass -File target\trial-run\installer\test-trial.ps1
 
 It asks nothing, does not restart Windows, and takes about three minutes. It stops at once if an Alan is already
 installed. Browsers start without a window, without admin rights and with an empty profile that is deleted again.
@@ -14,7 +14,7 @@ Containers, networks and volumes start with alan-trial-; others are left alone.
 -Rehearse <pipe>        without admin rights: a service without adapter that answers there; no data goes through Alan
 #>
 param(
-    [string] $Installer = (Join-Path (Split-Path $PSScriptRoot) 'Alan_0.3.3_x64-setup.exe'),
+    [string] $Installer = (Get-ChildItem (Join-Path (Split-Path $PSScriptRoot) 'Alan_*_x64-setup.exe') | Sort-Object LastWriteTime | Select-Object -Last 1).FullName,
     [string] $TestRoot = (Join-Path (Split-Path $PSScriptRoot) 'root.crt'),
     [int] $Port = 8793,
     [string] $Log = (Join-Path (Split-Path $PSScriptRoot) ("trial-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))),
