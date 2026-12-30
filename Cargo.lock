@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "alan-app"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "alan-core"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "data-encoding",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "alan-net"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "alan-core",
  "anyhow",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "alan-pki"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "alan-port"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "alan-service"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "alan-core",
  "alan-net",
