@@ -5,7 +5,7 @@
 //!     alan-service.exe install               after the files are in place; also over an older version
 //!     alan-service.exe stop                  before the files are replaced; `install` allows starting it again
 //!     alan-service.exe check <name=sum>...   whether the files beside this program are the ones the installer brought
-//!     alan-service.exe admin <change>        asks, and then has the Alan key sign a change; see admin.rs
+//!     alan-service.exe admin <change>        asks, and then has an owner key sign a change; see admin.rs
 //!     alan-service.exe uninstall [--forget]  --forget also deletes keys and rooms
 
 #[cfg(windows)]
@@ -71,7 +71,9 @@ fn main() -> std::process::ExitCode {
     }
     let result = match args[..] {
         ["service"] => scm::dispatch(),
-        ["network", calls, windows, log, desk] => network::run([calls, windows, log], desk),
+        ["network", calls, windows, log] => network::run([calls, windows, log], None),
+        #[cfg(debug_assertions)]
+        ["network", calls, windows, log, desk] => network::run([calls, windows, log], Some(desk)),
         ["install"] => setup::install(),
         ["stop"] => scm::stop(),
         ["check", ref sums @ ..] => setup::check(sums),
@@ -81,7 +83,9 @@ fn main() -> std::process::ExitCode {
         #[cfg(debug_assertions)]
         ["trial-inside", answers, ref what @ ..] => trial::inside(answers, what),
         #[cfg(debug_assertions)]
-        ["console", state, pipe, desk] => run::console(state, pipe, desk),
+        ["console", state, pipe] => run::console(state, pipe, None),
+        #[cfg(debug_assertions)]
+        ["console", state, pipe, desk] => run::console(state, pipe, Some(desk)),
         _ => Err(anyhow::anyhow!("Alan's service is started by the app Alan.")),
     };
     match result {

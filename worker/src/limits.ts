@@ -1,8 +1,8 @@
 export const LIMITS = {
 	/** Requests of one address per minute, per Worker instance. Checked before anything is computed. */
 	perAddressMinute: 240,
-	/** Refused attempts to register a new device, from one address per hour. */
-	failedDevicesPerAddressHour: 15,
+	/** Refused attempts of unknown devices, from one address per hour. */
+	failedDevicesPerAddressHour: 20,
 	/** Devices that one invite registers, whether they join in the end or not. */
 	devicesPerInvite: 3,
 	/**
@@ -17,6 +17,12 @@ export const LIMITS = {
 	devices: 20_000,
 	/** Connections of one device within the time in which its nonces are remembered. */
 	perDevice: 90,
+
+	/** Passes that still let somebody in, and new ones per day. */
+	passes: 100,
+	passesPerDay: 200,
+	/** In one answer. Those that end last come first. */
+	passesListed: 500,
 
 	rooms: 500,
 	roomsPerCreator: 20,

@@ -3,19 +3,14 @@
 	"name": "alan",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
-	"workers_dev": false,
-	"routes": [{ "pattern": "desk.example.com", "custom_domain": true }],
 	"preview_urls": false,
 	"send_metrics": false,
 	"observability": { "enabled": false },
 	"durable_objects": { "bindings": [{ "name": "CONTROL", "class_name": "Control" }] },
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Control"] }],
+	// The address comes from `npm run setup`, and so does SETUP, which makes somebody the owner.
 	"vars": {
-		// Public half of the Alan key, 64 hex digits. While empty, no registry is accepted and so no room is created.
-		"ALAN_KEY": "0000000000000000000000000000000000000000000000000000000000000000",
-		// Ids of the owner's devices, separated by commas.
-		"ADMIN_IDS": "0000000000000000000000000000000000000000000000000000000000000000",
-		// https address of the installer. While empty, the invite page has no download button.
+		// https address of the installer. While empty, the page behind links has no download button.
 		"DOWNLOAD_URL": "",
 		// A relay for rooms that have none of their own, such as "https://relay.example.com". While empty, iroh's free ones are used.
 		"RELAY_URL": ""

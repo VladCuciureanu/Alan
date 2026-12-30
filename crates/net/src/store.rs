@@ -1,13 +1,14 @@
 //! The files of a device: its settings and its keys.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
-use alan_core::{Refused, Secret, desk::Desk, rooms::LanRoom, text};
+use alan_core::{Id, Refused, Secret, desk::Desk, rooms::LanRoom, text};
 use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -110,6 +111,24 @@ pub struct Settings {
     /// The front desks that know this device.
     #[serde(default)]
     pub desks: Vec<Desk>,
+    /// Those of them that this device owns.
+    #[serde(default)]
+    pub owned: BTreeSet<Id>,
+    /// What their owners call them, from passes. Nothing proves it.
+    #[serde(default)]
+    pub desk_names: BTreeMap<Id, String>,
+    /// For whom each pass is that was made here.
+    #[serde(default)]
+    pub notes: BTreeMap<Id, Note>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub desk: Id,
+    pub text: String,
+    /// When the pass ends.
+    pub expires: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

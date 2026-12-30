@@ -800,18 +800,30 @@ async fn later_additions_do_not_disconnect() {
 
 /// Any program of the owner's account can open the pipe.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_alan_key_signs_only_for_admins() {
+async fn an_owner_key_signs_only_for_admins() {
     let world = World::new(NOWHERE);
     let one = world.known();
-    let alan = data_encoding::HEXLOWER.encode(&world.alan.to_bytes());
-    std::fs::write(one.folder.path().join("alan.key"), alan).unwrap();
+    let desk = nobody().id;
+    one.owns_desk(&nobody(), &new_secret());
+    let device = new_secret().id();
     let requests = [
         (
-            json!({"do": "admin_creators", "device": one.id, "allowed": true}),
+            json!({"do": "admin_creators", "desk": desk, "device": device, "allowed": true}),
             true,
         ),
-        (json!({"do": "admin_ban", "device": one.id, "banned": true}), true),
-        (json!({"do": "admin_overview"}), false),
+        (
+            json!({"do": "admin_ban", "desk": desk, "device": device, "banned": true}),
+            true,
+        ),
+        (
+            json!({"do": "desk_rules", "desk": desk, "invites_let_in": false}),
+            true,
+        ),
+        (json!({"do": "admin_overview", "desk": desk}), false),
+        (
+            json!({"do": "make_pass", "desk": desk, "name": "n", "uses": 1, "days": 1, "create": false, "note": ""}),
+            false,
+        ),
     ];
     for (mut request, signs) in requests {
         for admin in [false, true] {

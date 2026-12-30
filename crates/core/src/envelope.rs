@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     Id, Refused, Result, Secret, Signer,
-    documents::{FORMAT, Invite, Join, MAX_NUMBER, Members, Registry, RoomDoc, Rules},
+    documents::{FORMAT, Invite, Join, MAX_NUMBER, Members, Pass, Registry, RoomDoc, Rules},
     keys::hex,
 };
 
@@ -48,6 +48,7 @@ pub struct Signed<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Document {
     Registry(Signed<Registry>),
+    Pass(Signed<Pass>),
     Room(Signed<RoomDoc>),
     Rules(Signed<Rules>),
     Members(Signed<Members>),
@@ -72,6 +73,7 @@ impl Envelope {
     pub fn open(&self) -> Result<Document> {
         Ok(match self.kind.as_str() {
             Registry::TYPE => Document::Registry(self.open_as()?),
+            Pass::TYPE => Document::Pass(self.open_as()?),
             RoomDoc::TYPE => Document::Room(self.open_as()?),
             Rules::TYPE => Document::Rules(self.open_as()?),
             Members::TYPE => Document::Members(self.open_as()?),
@@ -184,7 +186,7 @@ pub fn check_for_room(room: &Id, kind: &str, payload: &[u8]) -> Result<()> {
         Rules::TYPE => room_in(payload, room, |d: &Rules| d.room)?,
         Members::TYPE => room_in(payload, room, |d: &Members| d.room)?,
         Invite::TYPE => room_in(payload, room, |d: &Invite| d.room)?,
-        Registry::TYPE | Join::TYPE => return Err(Refused::WrongSigner),
+        Registry::TYPE | Pass::TYPE | Join::TYPE => return Err(Refused::WrongSigner),
         _ => return Err(Refused::UnknownType),
     };
     (of == *room).then_some(()).ok_or(Refused::WrongSigner)

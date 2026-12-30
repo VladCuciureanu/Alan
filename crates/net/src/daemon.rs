@@ -61,8 +61,8 @@ type OpenAdapter = dyn Fn(&Id, Ipv4Addr) -> Result<Adapter> + Send + Sync;
 pub struct Options {
     /// Has the keys and what is on disk.
     pub vault: Arc<dyn Vault>,
-    /// The address of the front desk for rooms that are made here.
-    pub desk: String,
+    /// Only for a front desk on this PC, as in tests: without it, no code may lead to one. Others need nothing here.
+    pub desk: Option<String>,
     /// UDP port, 0 for any.
     pub port: u16,
     pub external: Vec<External>,
@@ -204,9 +204,9 @@ impl Daemon {
         let _ = timeout(CLOSE + TICK * 2, power.wait_for(|p| *p == "off")).await;
     }
 
-    /// A front desk must know this device, so it can fail at once; later problems are in the state.
-    pub async fn on(&self, owner: Option<u64>) -> std::result::Result<(), Failure> {
-        self.ensure_registered().await?;
+    /// Works without any front desk as well. Problems are in the state.
+    pub fn on(&self, owner: Option<u64>) -> std::result::Result<(), Failure> {
+        self.keeper()?;
         *lock(&self.0.owner) = owner;
         self.0.wanted.send_replace(true);
         Ok(())
@@ -226,15 +226,6 @@ impl Daemon {
             info!("the window was closed: switching off");
             self.off();
         }
-    }
-
-    pub async fn ensure_registered(&self) -> std::result::Result<(), Failure> {
-        let keeper = self.keeper()?;
-        if !keeper.book.settings().registered {
-            let home = keeper.home()?;
-            keeper.connect(&home, None).await?;
-        }
-        Ok(())
     }
 
     pub fn power(&self) -> watch::Receiver<&'static str> {
@@ -495,9 +486,11 @@ impl Drop for SystemRules<'_> {
 fn open(options: &Options, relay: watch::Receiver<Option<Home>>) -> Result<Keeper> {
     let loaded = options.vault.load()?;
     // A damaged one is to be known now, not when it is needed.
-    options.vault.has_alan_key()?;
+    for desk in &loaded.settings.owned {
+        options.vault.has_owner_key(desk)?;
+    }
     let book = Arc::new(Book::new(options.vault.clone(), loaded)?);
-    Keeper::new(book, &options.desk, relay)
+    Keeper::new(book, options.desk.as_deref(), relay)
 }
 
 /// Another program may have the port, or for a moment an earlier run of ours.

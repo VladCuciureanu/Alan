@@ -5,16 +5,19 @@
 mod common;
 
 use alan_core::{
-    Refused, Secret,
+    Id, Refused, Secret,
     addresses::address,
-    code::{InviteCode, encode_backup},
-    desk::{check_address, hello, open_hash, restore_proof},
-    documents::{FORMAT, Members, More, Registry, Rules, Who, check_relay},
+    code::{Code, InviteCode, PassCode},
+    desk::{
+        check_address, hello, new_owner_proof, open_hash, owner_proof, pass_proof, restore_proof, setup_proof,
+    },
+    documents::{FORMAT, Members, More, Pass, Registry, Rules, Who, check_relay},
     envelope::{Envelope, MAX_ENVELOPE, seal},
     request,
     rooms::Rooms,
     sealed::Kind,
     text::{REFUSED_IN_DISPLAY_NAMES, check_display_name, check_name},
+    words::words,
 };
 use common::*;
 use data_encoding::BASE64;
@@ -29,8 +32,22 @@ fn registry() -> Registry {
     Registry {
         format: FORMAT,
         version: 4,
-        creators: vec![id(1)],
+        owners: vec![id(1)],
+        creators: vec![id(1), id(2)],
+        no_creators: vec![id(3)],
         banned: vec![id(9)],
+        invites_let_in: None,
+        more: More::new(),
+    }
+}
+
+fn pass() -> Pass {
+    Pass {
+        format: FORMAT,
+        pass: id(PASS),
+        uses: 5,
+        expires: NOW + 7 * DAY,
+        create: true,
         more: More::new(),
     }
 }
@@ -58,7 +75,18 @@ fn valid() -> Vec<(&'static str, Envelope)> {
         .insert("colour".into(), json!({"a": [1, null, true, "x"]}));
     later.members[0].more.insert("person".into(), json!("somebody"));
     vec![
-        ("registry", sign(registry(), ALAN)),
+        ("registry", sign(registry(), OWNER)),
+        (
+            "registry under which invites let nobody in",
+            sign(
+                Registry {
+                    invites_let_in: Some(false),
+                    ..registry()
+                },
+                OWNER,
+            ),
+        ),
+        ("pass", sign(pass(), OWNER)),
         ("room", sign(room_doc(1), ROOM)),
         ("rules", sign(rules(3), ROOM)),
         ("members signed by the room key", sign(full_members(), ROOM)),
@@ -233,8 +261,30 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
     let hex = |n: u8| json!(id(n).to_string());
 
     let p = Refused::BadPayload;
-    let twice = edit(registry_, "/creators", json!([hex(1), hex(1)]));
-    bad("a creator twice", Refused::Duplicate, "registry", twice, ALAN);
+    for (name, field) in [
+        ("an owner twice", "owners"),
+        ("a creator twice", "creators"),
+        ("somebody twice who may not create rooms", "no_creators"),
+        ("a banned device twice", "banned"),
+    ] {
+        let twice = edit(registry_.clone(), &format!("/{field}"), json!([hex(1), hex(1)]));
+        bad(name, Refused::Duplicate, "registry", twice, OWNER);
+    }
+    let mut none = registry_.clone();
+    none.as_object_mut().unwrap().remove("owners");
+    bad("a registry without owners", p, "registry", none, OWNER);
+    let word = edit(registry_, "/invites_let_in", json!("no"));
+    bad("a word for whether invites let in", p, "registry", word, OWNER);
+    let pass_ = serde_json::to_value(pass()).unwrap();
+    for (name, why, path, value) in [
+        ("a pass for nobody", Refused::Limit, "/uses", json!(0)),
+        ("a pass for too many", Refused::Limit, "/uses", json!(51)),
+        ("a pass without its key", p, "/pass", json!("")),
+        ("a pass with a number for a right", p, "/create", json!(1)),
+        ("a pass without an end", p, "/expires", json!(null)),
+    ] {
+        bad(name, why, "pass", edit(pass_.clone(), path, value), OWNER);
+    }
     for (name, value) in [
         ("a fraction", json!(1.5)),
         ("a negative number", json!(-1)),
@@ -1050,6 +1100,7 @@ fn front_desk() -> Value {
     let nonce = [0xab; 16];
     let key_ = key(0x50);
     let invites = [(id(0x21), None), (id(INVITE), Some(id(4)))];
+    let some_keys = [key_.id(), id(1), Id::from_bytes([0; 32])];
     let addresses = [
         "https://alan.example",
         "https://alan.example:8443",
@@ -1061,6 +1112,13 @@ fn front_desk() -> Value {
     ];
     json!({
         "hello": {"desk": key_.id(), "device": id(1), "nonce": "ab".repeat(16), "sig": hello(&key_, &id(1), &nonce)},
+        "pass": {"desk": key_.id(), "pass": id(PASS), "device": id(1), "proof": pass_proof(&key(PASS), &key_.id(), &id(1))},
+        "setup": {
+            "desk": key_.id(), "setup": id(SETUP), "device": id(1), "proof": setup_proof(&key(SETUP), &key_.id(), &id(1)),
+            "owner": id(OWNER), "owner_proof": new_owner_proof(&key(SETUP), &key_.id(), &id(OWNER)),
+        },
+        "owner": {"desk": key_.id(), "owner": id(OWNER), "device": id(1), "proof": owner_proof(&key(OWNER), &key_.id(), &id(1))},
+        "words": some_keys.map(|id| json!({"key": id, "words": words(&id)})),
         "restore": {"room": id(ROOM), "device": id(1), "proof": restore_proof(&key(ROOM), &id(1))},
         "open": {"invites": invites, "hash": open_hash(invites), "of_none": open_hash([])},
         "addresses": addresses.map(|a| json!({"text": a, "ok": check_address(a).is_ok()})),
@@ -1099,6 +1157,28 @@ fn generate() -> Value {
         key: key(INVITE),
         desk: desk(),
     };
+    let backup = Code::RoomBackup {
+        key: key(ROOM),
+        desk: desk(),
+    };
+    let pass = PassCode {
+        key: key(PASS),
+        name: "Ana’s front desk".into(),
+        desk: desk(),
+    };
+    let setup = Code::Setup {
+        key: key(SETUP),
+        desk: desk(),
+    };
+    let owner = Code::OwnerBackup {
+        key: key(OWNER),
+        desk: desk(),
+    };
+    let others = [
+        ("pass", Code::Pass(pass)),
+        ("setup", setup),
+        ("owner_backup", owner),
+    ];
     let display_names = [
         "Vlad",
         "V",
@@ -1161,7 +1241,8 @@ fn generate() -> Value {
             known_key("creator's device", &key(1)), known_key("admin", &key(2)), known_key("member", &key(3)),
             known_key("newcomer", &key(4)), known_key("stranger", &key(5)), known_key("removed", &key(8)),
             known_key("blocked", &key(9)), known_key("room", &key(ROOM)), known_key("invite", &key(INVITE)),
-            known_key("closed invite", &key(0x21)), known_key("alan", &key(ALAN)),
+            known_key("closed invite", &key(0x21)), known_key("owner", &key(OWNER)),
+            known_key("pass", &key(PASS)), known_key("setup", &key(SETUP)),
         ],
         "valid": valid,
         "sealing": sealing(),
@@ -1180,7 +1261,8 @@ fn generate() -> Value {
         "registration_proofs": registration_proofs(),
         "codes": {
             "invite": code.encode(), "link": code.link(),
-            "room": id(ROOM), "invite_id": id(INVITE), "backup_of_room_key": encode_backup(&key(ROOM), &desk()),
+            "desk": desk(), "room": id(ROOM), "invite_id": id(INVITE), "backup_of_room_key": backup.encode(),
+            "others": others.map(|(kind, code)| json!({"kind": kind, "code": code.encode(), "link": code.link()})),
         },
         "rights": [Who::Owner, Who::Admins, Who::Members],
     })
