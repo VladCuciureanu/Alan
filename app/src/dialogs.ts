@@ -193,7 +193,7 @@ export function createDialog(at?: string, dismiss: () => void = closeDialog) {
             },
             { maxlength: 40, autofocus: true },
           ),
-          t('roomNameHelp', { room: slug || '…' }),
+          t('roomNameHelp', { room: slug || 'friends' }),
           bad ? t('roomNameBad') : task.error,
         ),
         several.length > 0 && field(t('whichDesk'), select('desk', deskChoices(several), desk ?? several[0]!.id, (value) => (desk = value)), t('whichDeskHelp')),
