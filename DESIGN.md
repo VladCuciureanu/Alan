@@ -221,6 +221,24 @@ Problem codes: `no_internet`, `control_down`, `range_in_use`, `adapter_failed`, 
 else made is moved aside unread; one of ours that was opened to others is refused. Keys are encrypted with DPAPI for SYSTEM. The
 owner's `alan.key` is put into that folder as a plain file by an administrator and encrypted at the first start.
 
+It is two processes of the same program:
+
+| | Part with rights | Internet part |
+|---|---|---|
+| Runs as | SYSTEM | LocalService without privileges, low integrity, only the groups Everyone, Users and Restricted; in a job that ends with the first part and allows no other program, on an empty desktop of its own (`sandbox.rs`) |
+| Does | the adapter, the name rule, the firewall, files and keys, the pipe `alan` and who there is an administrator | rooms, friends, relays, the control service, the name server's answers |
+| Has | the Alan key and the keys of rooms | the device key, in memory only: iroh needs it to connect |
+
+They talk over pipes that the internet part inherits; it has no name to open. It can ask for what the enum `Ask` in `guard.rs` lists.
+The part with rights checks each request again, because the other part may have been taken over:
+- A room's key signs only correct documents of that room. While the internet part runs, it can ask for those at any time.
+- The Alan key signs a change of the registry only within 60 seconds after an administrator asked for exactly that one at the pipe.
+- Packets enter Windows only from 10.213.0.0/16 and only to this device's address, multicast or broadcast.
+- Never-open ports stay closed, for hosted games and for a relay.
+- What it logs is marked `[internet]`, and limited to 1 MiB for each run.
+
+The backup code of a new room passes through the internet part once, when the room is made. If either part ends, the other does too.
+
 While on, and never otherwise: one name rule (NRPT, own id, gone after a restart of Windows) and firewall rules in the group
 `Alan` on our adapter only: a block for the never-open ports, and one permission per hosted port from `10.213.0.0/16`. A crash
 makes Windows start the service once more, which cleans up. One more rule of the group is not tied to the adapter, and exists

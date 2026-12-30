@@ -1,30 +1,34 @@
-//! The daemon of alan-net with Windows' parts, for as long as somebody uses it.
+//! The service: the part with rights, and the internet part that it starts, for as long as somebody uses them.
 
 use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Write},
+    os::windows::io::{AsRawHandle, OwnedHandle},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
-use alan_net::{
-    adapter,
-    daemon::{Daemon, Options},
-    firewall::Firewall,
-    names::SystemNames,
-    pipe,
-    vault::LocalVault,
+use alan_net::{adapter, firewall::Firewall, names::SystemNames, pipe, vault::LocalVault};
+use anyhow::{Context, Result, bail};
+use tokio::{
+    net::windows::named_pipe::{NamedPipeServer, ServerOptions},
+    sync::watch,
+    time::timeout,
 };
-use anyhow::{Context, Result};
-use iroh::{Endpoint, endpoint::presets};
-use tokio::{net::windows::named_pipe::NamedPipeServer, sync::watch, time::timeout};
 use tracing::info;
+use windows::Win32::Foundation::HANDLE;
 
 use crate::{
+    calls, channel,
     client::is_admin,
+    clients::Windows,
     firewall::WindowsFirewall,
     folder,
+    guard::{Ask, Grants, Guard},
     keys::ProtectedKeys,
     names::Nrpt,
+    sandbox::{Account, spawn},
     win::{Rights, active_user},
 };
 
@@ -35,7 +39,10 @@ const ADDRESS_KEY: Option<&str> = option_env!("ALAN_ADDRESS_KEY");
 /// Without a client the service ends after this time.
 const UNUSED: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(2);
+/// For the internet part, to switch off and say goodbye.
+const GOODBYE: Duration = Duration::from_secs(8);
 const MAX_LOG: u64 = 1024 * 1024;
+const MAX_LINE: u64 = 4096;
 
 /// What a crash, a kill or a power cut may have left behind.
 pub fn clean() {
@@ -43,23 +50,28 @@ pub fn clean() {
     WindowsFirewall.clear();
 }
 
+/// How the service differs from a run for tests.
+struct Setup<'a> {
+    folder: &'a Path,
+    /// Address of the control service, the public Alan key and the public address key.
+    network: [&'a str; 3],
+    names: Box<dyn SystemNames>,
+    firewall: Box<dyn Firewall>,
+    account: Account,
+    pipe: &'a str,
+    /// To the pipe, in SDDL.
+    rights: &'a str,
+    /// Gets what the internet part says.
+    log: Box<dyn Write + Send>,
+}
+
 /// Runs until `stop` is true, nobody is connected any more, or somebody else sits at this computer.
 pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
     clean();
     let folder = folder::path()?;
     folder::prepare(&folder, &folder::SYSTEM)?;
-    log_to(folder.join("service.log"))?;
+    let log = log_to(folder.join("service.log"))?;
     let user = active_user().context("nobody is signed in")?;
-    let options = Options {
-        control: CONTROL.context("built without ALAN_CONTROL")?.into(),
-        alan: Some(ALAN.context("built without ALAN_PUBLIC_KEY")?.parse()?),
-        address_key: Some(ADDRESS_KEY.context("built without ALAN_ADDRESS_KEY")?.parse()?),
-        names: Box::new(Nrpt),
-        firewall: Box::new(WindowsFirewall),
-        // Each Windows account has its own identity and rooms.
-        ..common(&folder.join(&user))?
-    };
-    let rights = pipe_rights("BA", &user);
     let other_user = async {
         loop {
             tokio::time::sleep(LOOK).await;
@@ -69,14 +81,22 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
             }
         }
     };
-    let result = run(serve(
-        options,
-        pipe::DEFAULT_PATH,
-        &rights,
-        is_admin,
-        stop,
-        other_user,
-    ));
+    let setup = Setup {
+        // Each Windows account has its own identity and rooms.
+        folder: &folder.join(&user),
+        network: [
+            CONTROL.context("built without ALAN_CONTROL")?,
+            ALAN.context("built without ALAN_PUBLIC_KEY")?,
+            ADDRESS_KEY.context("built without ALAN_ADDRESS_KEY")?,
+        ],
+        names: Box::new(Nrpt),
+        firewall: Box::new(WindowsFirewall),
+        account: Account::LocalService,
+        pipe: pipe::DEFAULT_PATH,
+        rights: &pipe_rights("BA", &user),
+        log: Box::new(log),
+    };
+    let result = block_on(serve(setup, is_admin, stop, other_user));
     if let Err(e) = &result {
         tracing::error!("{e:#}");
     }
@@ -94,47 +114,24 @@ pub fn console(state: &str, pipe: &str, control: &str, alan: &str) -> Result<()>
         .with_env_filter(filter())
         .with_writer(std::io::stderr)
         .init();
-    let options = Options {
-        control: control.into(),
-        alan: Some(alan.parse()?),
-        address_key: Some(address_key.parse()?),
+    let me = crate::win::this_user()?;
+    let setup = Setup {
+        folder: Path::new(state),
+        network: [control, alan, &address_key],
         names: Box::new(NoSystemNames),
         firewall: Box::new(NoFirewall),
-        ..common(Path::new(state))?
+        account: Account::ThisUser,
+        pipe,
+        // Here the user is also the one who runs the service, and adds the ends.
+        rights: &format!("{}(A;;GA;;;{me})", pipe_rights(&me, &me)),
+        log: Box::new(std::io::stderr()),
     };
-    let me = crate::win::this_user()?;
-    // Here the user is also the one who runs the service, and adds the ends.
-    let rights = format!("{}(A;;GA;;;{me})", pipe_rights(&me, &me));
     let (_stop, never) = watch::channel(false);
     let is_admin = move |end: &NamedPipeServer| all_are_admins || is_admin(end);
-    run(serve(
-        options,
-        pipe,
-        &rights,
-        is_admin,
-        never,
-        std::future::pending(),
-    ))
+    block_on(serve(setup, is_admin, never, std::future::pending()))
 }
 
-fn common(folder: &Path) -> Result<Options> {
-    Ok(Options {
-        vault: Arc::new(LocalVault::open(folder, Arc::new(ProtectedKeys(folder.into())))?),
-        control: String::new(),
-        alan: None,
-        address_key: None,
-        port: 0,
-        external: vec![],
-        endpoint: Box::new(|| Endpoint::builder(presets::N0)),
-        relays: true,
-        adapter: Box::new(adapter::open),
-        names: Box::new(Nrpt),
-        firewall: Box::new(WindowsFirewall),
-        persistent: false,
-    })
-}
-
-fn run(work: impl Future<Output = Result<()>>) -> Result<()> {
+pub fn block_on(work: impl Future<Output = Result<()>>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = runtime.block_on(work);
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -148,30 +145,70 @@ fn pipe_rights(owner: &str, user: &str) -> String {
 }
 
 async fn serve(
-    options: Options,
-    path: &str,
-    rights: &str,
+    setup: Setup<'_>,
     is_admin: impl Fn(&NamedPipeServer) -> bool,
     mut stop: watch::Receiver<bool>,
     other_user: impl Future<Output = ()>,
 ) -> Result<()> {
-    let rights = Rights::parse(rights)?;
-    let daemon = Daemon::new(options)?;
-    daemon.start();
-    let clients = watch::Sender::new(0);
-    let create = |options: &tokio::net::windows::named_pipe::ServerOptions| {
+    let (calls, their_calls) = channel::pair().await?;
+    let (windows, their_windows) = channel::pair().await?;
+    let (said, their_log) = std::io::pipe()?;
+    let their_log = OwnedHandle::from(their_log);
+    let grants = Grants::default();
+    let child = Arc::new(OnceLock::new());
+    let guard = Arc::new(Guard {
+        vault: LocalVault::open(setup.folder, Arc::new(ProtectedKeys(setup.folder.into())))?,
+        adapter: Box::new(adapter::open),
+        names: setup.names,
+        firewall: setup.firewall,
+        grants: grants.clone(),
+        child: child.clone(),
+        carrying: Default::default(),
+        runtime: tokio::runtime::Handle::current(),
+    });
+
+    let inherit = [their_calls.0, their_windows.0, HANDLE(their_log.as_raw_handle())];
+    let numbers = inherit.map(|h| (h.0 as usize).to_string());
+    let mut args = vec!["network"];
+    args.extend(numbers.iter().map(String::as_str));
+    args.extend(setup.network);
+    let started = spawn(setup.account, &args, &inherit)?;
+    // Only the other process has them now, so they end with it.
+    drop((their_calls, their_windows, their_log));
+    let child = child.get_or_init(|| started);
+    std::thread::spawn(move || write_down(said, setup.log));
+
+    let answering = calls::answer(calls, move |ask: Ask| guard.answer(ask));
+    let mut answering = tokio::spawn(answering);
+    let (windows, carrying) = Windows::new(windows);
+    let carrying = tokio::spawn(carrying);
+
+    let rights = Rights::parse(setup.rights)?;
+    let create = |options: &ServerOptions| {
         let mut attributes = rights.attributes();
         // SAFETY: valid for the whole call.
-        unsafe { options.create_with_security_attributes_raw(path, (&raw mut attributes).cast()) }
+        unsafe { options.create_with_security_attributes_raw(setup.pipe, (&raw mut attributes).cast()) }
     };
-    let serve = |stream, admin| pipe::serve_connection(daemon.clone(), stream, admin);
+    let serve = |stream, admin| {
+        let (windows, seen) = (windows.clone(), grants.reader(admin));
+        async move { windows.serve(stream, admin, seen).await }
+    };
+    let count = watch::Sender::new(0);
     let result = tokio::select! {
-        result = pipe::listen_with(path, create, is_admin, &clients, serve) => result.context("the pipe"),
-        () = unused(clients.subscribe()) => { info!("nobody is connected: the service ends"); Ok(()) }
+        result = pipe::listen_with(setup.pipe, create, is_admin, &count, serve) => result.context("the pipe"),
+        code = child.wait() => bail!("the internet part ended by itself ({code:#x})"),
+        result = &mut answering => bail!("the internet part broke the rules: {result:?}"),
+        () = unused(count.subscribe()) => { info!("nobody is connected: the service ends"); Ok(()) }
         () = other_user => { info!("somebody else uses this computer now: the service ends"); Ok(()) }
         _ = stop.wait_for(|stop| *stop) => { info!("Windows ends the service"); Ok(()) }
     };
-    daemon.stop().await;
+    // That tells it to end. Until then it still gets answers, for taking its rules back.
+    carrying.abort();
+    if timeout(GOODBYE, child.wait()).await.is_err() {
+        tracing::warn!("the internet part did not end by itself");
+        child.kill();
+        child.wait().await;
+    }
     result
 }
 
@@ -184,29 +221,47 @@ async fn unused(mut clients: watch::Receiver<usize>) {
     }
 }
 
-fn filter() -> &'static str {
+pub fn filter() -> &'static str {
     "error,alan_net=info,alan_service=info"
 }
 
 /// The log of the last run stays when the file becomes too long.
-fn log_to(path: PathBuf) -> Result<()> {
+fn log_to(path: PathBuf) -> Result<File> {
     if path.metadata().is_ok_and(|m| m.len() > MAX_LOG) {
         let _ = std::fs::rename(&path, path.with_extension("old.log"));
     }
     let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
     let file = file.with_context(|| format!("cannot write {}", path.display()))?;
+    let other = file.try_clone()?;
     tracing_subscriber::fmt()
         .with_env_filter(filter())
         .with_ansi(false)
         .with_writer(std::sync::Mutex::new(file))
         .init();
-    Ok(())
+    Ok(other)
+}
+
+/// Line by line, marked as the internet part's. It cannot fill the disk, and has to be read to its end in any case: it
+/// would wait otherwise.
+fn write_down(said: impl Read, mut log: impl Write) {
+    let (mut said, mut left) = (BufReader::new(said), MAX_LOG);
+    loop {
+        let mut line = Vec::new();
+        match (&mut said).take(MAX_LINE).read_until(b'\n', &mut line) {
+            Ok(n) if n > 0 => {}
+            _ => return,
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text: String = text.trim_end().chars().filter(|c| !c.is_control()).collect();
+        if left > 0 {
+            left = left.saturating_sub(line.len() as u64);
+            let _ = writeln!(log, "[internet] {text}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
     use super::*;
 
     /// As the service makes it, except that this user is the owner: the owner has no rights of his own to the data.
@@ -229,5 +284,15 @@ mod tests {
         assert_eq!(another.unwrap_err().raw_os_error(), Some(5));
         let mut open = std::fs::OpenOptions::new();
         open.access_mode(0x12_019b).open(&path).unwrap();
+    }
+
+    #[test]
+    fn the_internet_part_cannot_forge_or_flood_the_log() {
+        let mut log = Vec::new();
+        write_down(&b"one\r\x1b[2J\n\xff\n"[..], &mut log);
+        assert_eq!(log, "[internet] one[2J\n[internet] \u{fffd}\n".as_bytes());
+        log.clear();
+        write_down(&vec![b'a'; 3 * MAX_LOG as usize][..], &mut log);
+        assert!(log.len() < 2 * MAX_LOG as usize);
     }
 }
