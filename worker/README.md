@@ -101,6 +101,9 @@ In one SQLite-backed Durable Object:
 What a pass is for stays on the PC of its owner. Names of rooms, people, games and sites, labels and relays are in there only as sealed texts that it cannot open; a test
 searches the whole storage and all messages for them. Where somebody can be reached stays with the connection.
 
+Errors that should not happen are written nowhere, but shown while somebody signed in to the account watches:
+`npx wrangler tail alan`. An Alan then only says "That was a lot in a short time".
+
 Not stored and not logged: internet addresses (counted in memory for the rate limits), traffic, what somebody plays. The
 Worker's logs are switched off. A device is never forgotten; the Worker stops at 20,000.
 

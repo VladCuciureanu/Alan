@@ -1,7 +1,7 @@
 import type { Control } from "./control";
 import { isHex, requestMessage, sha256Hex, verify } from "./crypto";
 import { FORMAT } from "./docs";
-import { ApiError, json } from "./errors";
+import { ApiError, json, unexpected } from "./errors";
 import { addressKey, CLOCK, Counter, LIMITS } from "./limits";
 import { linkPage } from "./page";
 
@@ -25,7 +25,7 @@ export default {
 		} catch (error) {
 			if (error instanceof ApiError) return error.response();
 			// Anything unexpected, such as a used up daily quota: no detail.
-			return json(new ApiError("limit").body(), 503);
+			return json(unexpected("a request", error).body(), 503);
 		}
 	},
 } satisfies ExportedHandler<Env>;
