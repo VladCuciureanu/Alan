@@ -115,13 +115,16 @@ impl Keeper {
 
     /// For the window.
     pub fn desks(&self) -> Vec<Value> {
-        let names = self.book.settings().desk_names;
+        let settings = self.book.settings();
+        let names = &settings.desk_names;
         let shown = |desk: &Desk| {
             let rights = self.line(desk).ok().and_then(|l| l.hello()).map(|h| h.rights);
             let may = |right: fn(&Rights) -> bool| rights.as_ref().is_some_and(right);
             json!({
                 "id": desk.id, "address": desk.address, "words": words(&desk.id), "name": names.get(&desk.id),
-                "up": rights.is_some(), "create": may(|r| r.create), "owner": may(|r| r.owner),
+                "up": rights.is_some(), "create": may(|r| r.create),
+                // Also without a connection, which there is not always while Alan is off.
+                "owner": rights.as_ref().map_or(settings.owned.contains(&desk.id), |r| r.owner),
                 "invites_let_in": rights.as_ref().is_none_or(|r| r.invites_let_in),
             })
         };
