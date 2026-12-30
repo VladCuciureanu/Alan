@@ -3,14 +3,16 @@ import { isHex, requestMessage, sha256Hex, verify } from "./crypto";
 import { FORMAT } from "./docs";
 import { ApiError, json } from "./errors";
 import { addressKey, CLOCK, Counter, LIMITS } from "./limits";
-import { linkPage } from "./page";
+import { invitePage } from "./page";
 
 export { Control } from "./control";
 
 export interface Env {
 	CONTROL: DurableObjectNamespace<Control>;
-	/** Public half of the key in the setup link, a dot, and the Unix time when it ends. Means nothing once there is an owner. */
-	SETUP?: string;
+	/** Public half of the Alan key. */
+	ALAN_KEY: string;
+	/** The devices of this front desk's owner, separated by commas. */
+	ADMIN_IDS: string;
 	DOWNLOAD_URL: string;
 	/** For rooms that have none of their own. */
 	RELAY_URL?: string;
@@ -33,7 +35,7 @@ export default {
 async function answer(request: Request, env: Env): Promise<Response> {
 	const url = new URL(request.url);
 	if (request.method !== "GET") throw new ApiError("not_found");
-	if (url.pathname === "/i") return linkPage(request, env.DOWNLOAD_URL);
+	if (url.pathname === "/i") return invitePage(request, env.DOWNLOAD_URL);
 	if (url.pathname === "/v1/health") return json({ ok: true });
 	if (url.pathname !== "/v1/live" && url.pathname !== "/v1/desk") throw new ApiError("not_found");
 
@@ -42,7 +44,7 @@ async function answer(request: Request, env: Env): Promise<Response> {
 	if (!requests.take(address, now)) throw new ApiError("limit");
 	// Not the object "control": that one belongs to the first Alan, whose rooms had open names.
 	const desk = env.CONTROL.get(env.CONTROL.idFromName("desk"));
-	if (url.pathname === "/v1/desk") return json({ format: FORMAT, ...(await desk.about()) });
+	if (url.pathname === "/v1/desk") return json({ format: FORMAT, desk: await desk.deskKey() });
 
 	const { headers } = request;
 	const format = headers.get("Alan-Format") ?? "";
@@ -52,30 +54,15 @@ async function answer(request: Request, env: Env): Promise<Response> {
 	const time = headers.get("Alan-Time") ?? "";
 	const nonce = headers.get("Alan-Nonce");
 	const signature = headers.get("Alan-Sig");
-	const shown = introduction(headers);
-	const good = isHex(id, 32) && isHex(nonce, 16) && isHex(signature, 64) && /^\d{1,12}$/.test(time);
-	if (!good || shown === null || headers.get("Upgrade")?.toLowerCase() !== "websocket") throw new ApiError("bad_request");
+	const invite = headers.get("Alan-Invite") ?? "";
+	const good =
+		isHex(id, 32) && isHex(nonce, 16) && isHex(signature, 64) && /^\d{1,12}$/.test(time) && /^[0-9a-f.]{0,258}$/.test(invite);
+	if (!good || headers.get("Upgrade")?.toLowerCase() !== "websocket") throw new ApiError("bad_request");
 	if (Math.abs(now - Number(time)) > CLOCK) throw new ApiError("clock");
 	const message = requestMessage("GET", url.pathname + url.search, time, nonce, await sha256Hex(new Uint8Array()));
 	if (!(await verify(id, signature, message))) throw new ApiError("bad_signature");
 
 	return desk.fetch("https://desk/live", {
-		headers: { Upgrade: "websocket", "X-Id": id, "X-Time": time, "X-Nonce": nonce, "X-Address": address, "X-Shown": shown },
+		headers: { Upgrade: "websocket", "X-Id": id, "X-Time": time, "X-Nonce": nonce, "X-Address": address, "X-Invite": invite },
 	});
-}
-
-/** What a device shows that is not known here: one of these, with its kind in front. */
-const SHOWN = [
-	["Alan-Invite", "invite.", /^([0-9a-f]{64}\.){2}[0-9a-f]{128}$/],
-	["Alan-Pass", "pass.", /^[0-9a-f]{64}\.[0-9a-f]{128}$/],
-	["Alan-Owner", "", /^(setup|owner)\.[0-9a-f]{128}$/],
-] as const;
-
-/** Null if it is not as it has to be. */
-function introduction(headers: Headers): string | null {
-	const shown = SHOWN.filter(([name]) => headers.has(name));
-	if (!shown.length) return "";
-	const [name, kind, form] = shown[0]!;
-	const value = headers.get(name)!;
-	return shown.length === 1 && form.test(value) ? kind + value : null;
 }

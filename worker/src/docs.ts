@@ -9,7 +9,7 @@ export const FORMAT = 3;
 export const MAX_ENVELOPE = 256 * 1024;
 export const MAX_MEMBERS = 250;
 
-export type Type = "registry" | "pass" | "room" | "rules" | "members" | "invite" | "join";
+export type Type = "registry" | "room" | "rules" | "members" | "invite" | "join";
 export type Level = "owner" | "admins" | "members";
 
 export interface Envelope {
@@ -24,22 +24,8 @@ interface Any {
 }
 export interface Registry extends Any {
 	version: number;
-	/** The devices that count as owner. */
-	owners: string[];
-	/** Who may create rooms, besides those that a pass allows it. */
 	creators: string[];
-	/** Who may not, although a pass allows it. */
-	no_creators: string[];
 	banned: string[];
-	/** Whether an invite to a room also lets a device in that is new here. Missing: yes. */
-	invites_let_in?: boolean;
-}
-export interface Pass extends Any {
-	pass: string;
-	uses: number;
-	expires: number;
-	/** Whether who comes with it may create rooms. */
-	create: boolean;
 }
 export interface Room extends Any {
 	room: string;
@@ -106,7 +92,6 @@ export interface Join extends Any {
 
 interface Payloads {
 	registry: Registry;
-	pass: Pass;
 	room: Room;
 	rules: Rules;
 	members: Members;
@@ -163,8 +148,7 @@ function shape(fields: Record<string, Check>): Check {
 
 const ids = listOf(id);
 const SHAPES: Record<Type, Check> = {
-	registry: shape({ version: whole, owners: ids, creators: ids, no_creators: ids, banned: ids, "invites_let_in?": yesNo }),
-	pass: shape({ pass: id, uses: whole, expires: whole, create: yesNo }),
+	registry: shape({ version: whole, creators: ids, banned: ids }),
 	room: shape({ room: id, version: whole, created_by: id }),
 	rules: shape({ room: id, version: whole, admins: ids, invite: who, remove: who, names_by: who, about: text }),
 	members: shape({
@@ -225,11 +209,8 @@ export function isRelay(v: string): boolean {
 const CONTENT: { [T in Type]: (body: Payloads[T], by: string) => void } = {
 	registry(body) {
 		version(body.version);
-		for (const list of [body.owners, body.creators, body.no_creators, body.banned]) unique(list);
-	},
-	pass(body) {
-		must(body.uses >= 1 && body.uses <= 50, "limit");
-		time(body.expires);
+		unique(body.creators);
+		unique(body.banned);
 	},
 	room(body, by) {
 		signedBy(body.room, by);

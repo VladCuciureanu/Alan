@@ -1,6 +1,6 @@
 //! Two whole services, each split in two processes, with the real front desk on this PC:
 //!
-//!     node harness/worker.mjs        (prints when it is ready; anew for each run, as only one can set it up)
+//!     node harness/worker.mjs        (prints when it is ready)
 //!     ALAN_TEST_CONTROL=http://127.0.0.1:8791 cargo test -p alan-service --test split -- --ignored
 //!
 //! Without admin rights there is no adapter, so they get as far as switching on.
@@ -13,7 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alan_core::code::Code;
+use alan_core::Secret;
+use data_encoding::HEXLOWER;
 use serde_json::{Value, json};
 
 struct Service {
@@ -30,8 +31,11 @@ impl Drop for Service {
     }
 }
 
-fn start(name: &str) -> Service {
+fn start(name: &str, keys: &[(&str, &Secret)]) -> Service {
     let state = tempfile::tempdir().unwrap();
+    for (file, key) in keys {
+        fs::write(state.path().join(file), HEXLOWER.encode(&key.to_bytes())).unwrap();
+    }
     let path = format!(r"\\.\pipe\alan-test-split-{name}-{}", std::process::id());
     let control = std::env::var("ALAN_TEST_CONTROL").expect("ALAN_TEST_CONTROL is not set");
     let child = Command::new(env!("CARGO_BIN_EXE_alan-service"))
@@ -92,35 +96,21 @@ impl Service {
 #[test]
 #[ignore = "needs harness/worker.mjs"]
 fn a_room_is_made_shared_and_ruled_without_its_keys() {
-    let mut one = start("one");
-    let mut two = start("two");
+    // Those that harness/worker.mjs knows.
+    let (alan, device) = (Secret::from_bytes(&[2; 32]), Secret::from_bytes(&[11; 32]));
+    let mut one = start("one", &[("alan.key", &alan), ("device.key", &device)]);
+    let mut two = start("two", &[]);
 
-    // Set up with a key that stays in the part with rights.
-    let control = std::env::var("ALAN_TEST_CONTROL").unwrap();
-    let port = control.rsplit(':').next().unwrap();
-    let link = fs::read_to_string(format!("../harness/run/worker-{port}/setup-link")).unwrap();
-    let added = one.done(json!({"do": "add_desk", "code": link}));
-    let backup = Code::parse(added["backup"].as_str().unwrap()).unwrap();
-    assert!(matches!(backup, Code::OwnerBackup { .. }));
-    let desk = added["desk"].clone();
-    // Signed with it, then with the new room's.
-    let device = "22".repeat(32);
-    one.done(json!({"do": "admin_ban", "desk": desk, "device": device, "banned": true}));
-    one.done(json!({"do": "desk_rules", "desk": desk, "invites_let_in": false}));
-    let pass = one.done(json!({
-        "do": "make_pass", "desk": desk, "name": "Friends", "uses": 1, "days": 1, "create": false, "note": "Two",
-    }));
-    two.done(json!({"do": "add_desk", "code": pass["link"]}));
-    let known = one.done(json!({"do": "passes", "desk": desk}))["passes"][0].clone();
-    assert_eq!((&known["note"], &known["used"]), (&json!("Two"), &json!(1)));
+    // Signed with the Alan key, then with the new room's.
+    one.done(json!({"do": "admin_creators", "device": device.id(), "allowed": true}));
     let room = one.done(json!({"do": "create_room", "name": "home"}))["room"].clone();
     one.done(json!({"do": "rules", "room": room, "invite": "members"}));
     let link = one.done(json!({"do": "invite", "room": room, "label": "", "hours": 24}))["link"].clone();
     assert_eq!(two.done(json!({"do": "join", "code": link}))["room"], room);
 
     for file in [
+        "alan.key",
         "device.key",
-        &format!("owner-{}.key", desk.as_str().unwrap()),
         &format!("room-{}.key", room.as_str().unwrap()),
     ] {
         let key = fs::read(one.state.path().join(file)).unwrap();

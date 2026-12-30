@@ -5,18 +5,16 @@
 //! members back in and lose the user's rooms.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
 };
 
 use alan_core::{
     Id, Refused, Secret, Signer,
-    code::Code,
-    desk::{Desk, owner_proof},
-    documents::{FORMAT, More, Pass, Registry},
+    code::encode_backup,
+    desk::Desk,
+    documents::{FORMAT, More, Registry},
     envelope::{Envelope, Signed, check_for_room},
     rooms::LanRoom,
 };
@@ -27,14 +25,11 @@ use crate::{
     store::{
         KeyStore, Result, Settings, StoreError, name_of_this_computer, read, read_json, write_atomically,
     },
-    util::{lock, new_secret, unix_now},
+    util::{lock, new_secret},
 };
 
 const DEVICE: &str = "device";
-/// Of all front desks together, so that whoever takes over the network's part of Alan cannot let in everybody.
-const PASSES_PER_HOUR: usize = 20;
-const HOUR: Duration = Duration::from_secs(3600);
-const LONGEST_PASS: u64 = 30 * 24 * 3600;
+const ALAN: &str = "alan";
 
 /// None of the calls waits for anything but the disk, or the process that has it.
 pub trait Vault: Send + Sync {
@@ -43,32 +38,16 @@ pub trait Vault: Send + Sync {
     fn save_rooms(&self, rooms: &[u8]) -> Result<()>;
     fn save_settings(&self, settings: &Settings) -> Result<()>;
 
+    fn has_alan_key(&self) -> Result<bool>;
     fn has_room_key(&self, room: &Id) -> Result<bool>;
     /// The new room's id, and the backup code of its key, which is shown once and names the front desk of the room.
     fn create_room_key(&self, desk: &Desk) -> Result<(Id, String)>;
-    /// The key of a room from its backup code.
-    fn restore_room_key(&self, key: &Secret) -> Result<()>;
     fn delete_room_key(&self, room: &Id) -> Result<()>;
-
-    fn has_owner_key(&self, desk: &Id) -> Result<bool>;
-    /// The public half, and the backup code, which is shown once. Never replaces a key.
-    fn create_owner_key(&self, desk: &Desk) -> Result<(Id, String)>;
-    /// The owner key from its backup code. False if it is here already. Never replaces another one.
-    fn restore_owner_key(&self, desk: &Id, key: &Secret) -> Result<bool>;
-    fn delete_owner_key(&self, desk: &Id) -> Result<()>;
-    /// Shows this front desk that this device, and no other, acts for its owner.
-    fn owner_proof(&self, desk: &Id) -> Result<String>;
 
     /// Signs a correct document of the room `key`, with that room's key, and nothing else.
     fn sign(&self, key: &Id, kind: &str, payload: &[u8]) -> Result<[u8; 64]>;
-    /// Signs the next registry of a front desk with its owner key: `on_top_of` with one change.
-    fn sign_registry(
-        &self,
-        desk: &Id,
-        change: &RegistryChange,
-        on_top_of: Option<&Envelope>,
-    ) -> Result<Envelope>;
-    fn sign_pass(&self, desk: &Id, terms: &Terms) -> Result<Envelope>;
+    /// Signs the next registry with the Alan key: `on_top_of` with one change.
+    fn sign_registry(&self, change: &RegistryChange, on_top_of: Option<&Envelope>) -> Result<Envelope>;
 }
 
 pub struct Loaded {
@@ -82,32 +61,12 @@ pub struct Loaded {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RegistryChange {
-    /// Adds this device itself. It has the key already, so nobody has to ask an administrator for this.
-    Join,
-    Creator {
-        device: Id,
-        allowed: bool,
-    },
-    Ban {
-        device: Id,
-        banned: bool,
-    },
-    InvitesLetIn(bool),
-}
-
-/// What a pass is good for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Terms {
-    /// The public half of its key.
-    pub pass: Id,
-    pub uses: u64,
-    pub expires: u64,
-    pub create: bool,
+    Creator { device: Id, allowed: bool },
+    Ban { device: Id, banned: bool },
 }
 
 impl RegistryChange {
-    fn apply(&self, registry: &mut Registry, me: Id) {
+    fn apply(&self, registry: &mut Registry) {
         let set = |ids: &mut Vec<Id>, id: &Id, present: bool| {
             ids.retain(|i| i != id);
             if present {
@@ -115,14 +74,8 @@ impl RegistryChange {
             }
         };
         match self {
-            RegistryChange::Join => set(&mut registry.owners, &me, true),
-            RegistryChange::Creator { device, allowed } => {
-                set(&mut registry.creators, device, *allowed);
-                // Else a pass would still allow it.
-                set(&mut registry.no_creators, device, !allowed);
-            }
+            RegistryChange::Creator { device, allowed } => set(&mut registry.creators, device, *allowed),
             RegistryChange::Ban { device, banned } => set(&mut registry.banned, device, *banned),
-            RegistryChange::InvitesLetIn(yes) => registry.invites_let_in = Some(*yes),
         }
     }
 }
@@ -153,10 +106,8 @@ impl Signer for RoomKey {
 pub struct LocalVault {
     folder: PathBuf,
     keys: Arc<dyn KeyStore>,
-    /// The highest version of each front desk's registry that was signed here.
-    signed: Mutex<BTreeMap<Id, u64>>,
-    /// When the last passes were signed.
-    passes: Mutex<VecDeque<Instant>>,
+    /// The highest version of a registry that was signed here.
+    signed: Mutex<u64>,
     /// Locked for as long as this lives.
     _lock: File,
 }
@@ -172,7 +123,6 @@ impl LocalVault {
             folder: folder.into(),
             keys,
             signed: Mutex::default(),
-            passes: Mutex::default(),
             _lock: lock,
         })
     }
@@ -185,29 +135,25 @@ impl LocalVault {
         self.folder.join("settings.json")
     }
 
-    fn me(&self) -> Result<Id> {
-        let key = self.keys.read(DEVICE)?;
-        Ok(key
-            .ok_or(StoreError::Damaged(self.folder.join("device.key")))?
-            .id())
+    /// The public Alan key, if the secret one is here.
+    pub fn alan_id(&self) -> Result<Option<Id>> {
+        Ok(self.keys.read(ALAN)?.map(|key| key.id()))
     }
 
-    fn owner_key(&self, desk: &Id) -> Result<Secret> {
-        Ok(self
-            .keys
-            .read(&name_of_owner_key(desk))?
-            .ok_or(Refused::NotAllowed)?)
+    /// Never replaces one that exists.
+    pub fn create_alan_key(&self) -> Result<Id> {
+        if let Some(id) = self.alan_id()? {
+            return Ok(id);
+        }
+        let key = new_secret();
+        self.keys.write(ALAN, &key)?;
+        Ok(key.id())
     }
 }
 
 /// The name under which the key of a room is kept.
 pub fn name_of_room_key(room: &Id) -> String {
     format!("room-{room}")
-}
-
-/// The name under which the owner key of a front desk is kept.
-pub fn name_of_owner_key(desk: &Id) -> String {
-    format!("owner-{desk}")
 }
 
 impl Vault for LocalVault {
@@ -238,9 +184,6 @@ impl Vault for LocalVault {
             machine: false,
             registered: rooms.is_some(),
             desks: Vec::new(),
-            owned: BTreeSet::new(),
-            desk_names: BTreeMap::new(),
-            notes: BTreeMap::new(),
         });
         Ok(Loaded {
             device,
@@ -258,6 +201,10 @@ impl Vault for LocalVault {
         write_atomically(&self.settings_file(), &json)
     }
 
+    fn has_alan_key(&self) -> Result<bool> {
+        Ok(self.alan_id()?.is_some())
+    }
+
     fn has_room_key(&self, room: &Id) -> Result<bool> {
         Ok(self.keys.read(&name_of_room_key(room))?.is_some())
     }
@@ -265,47 +212,11 @@ impl Vault for LocalVault {
     fn create_room_key(&self, desk: &Desk) -> Result<(Id, String)> {
         let key = new_secret();
         self.keys.write(&name_of_room_key(&key.id()), &key)?;
-        let (id, desk) = (key.id(), desk.clone());
-        Ok((id, Code::RoomBackup { key, desk }.encode()))
-    }
-
-    fn restore_room_key(&self, key: &Secret) -> Result<()> {
-        self.keys.write(&name_of_room_key(&key.id()), key)
+        Ok((key.id(), encode_backup(&key, desk)))
     }
 
     fn delete_room_key(&self, room: &Id) -> Result<()> {
         self.keys.delete(&name_of_room_key(room))
-    }
-
-    fn has_owner_key(&self, desk: &Id) -> Result<bool> {
-        Ok(self.keys.read(&name_of_owner_key(desk))?.is_some())
-    }
-
-    fn create_owner_key(&self, desk: &Desk) -> Result<(Id, String)> {
-        if self.has_owner_key(&desk.id)? {
-            return Err(Refused::Conflict.into());
-        }
-        let key = new_secret();
-        self.keys.write(&name_of_owner_key(&desk.id), &key)?;
-        let (id, desk) = (key.id(), desk.clone());
-        Ok((id, Code::OwnerBackup { key, desk }.encode()))
-    }
-
-    fn restore_owner_key(&self, desk: &Id, key: &Secret) -> Result<bool> {
-        let name = name_of_owner_key(desk);
-        match self.keys.read(&name)? {
-            Some(known) if known.id() == key.id() => Ok(false),
-            Some(_) => Err(Refused::Conflict.into()),
-            None => self.keys.write(&name, key).map(|()| true),
-        }
-    }
-
-    fn delete_owner_key(&self, desk: &Id) -> Result<()> {
-        self.keys.delete(&name_of_owner_key(desk))
-    }
-
-    fn owner_proof(&self, desk: &Id) -> Result<String> {
-        Ok(owner_proof(&self.owner_key(desk)?, desk, &self.me()?))
     }
 
     fn sign(&self, key: &Id, kind: &str, payload: &[u8]) -> Result<[u8; 64]> {
@@ -315,17 +226,12 @@ impl Vault for LocalVault {
         Ok(secret.sign_document(kind, payload)?)
     }
 
-    fn sign_registry(
-        &self,
-        desk: &Id,
-        change: &RegistryChange,
-        on_top_of: Option<&Envelope>,
-    ) -> Result<Envelope> {
-        let owner = self.owner_key(desk)?;
+    fn sign_registry(&self, change: &RegistryChange, on_top_of: Option<&Envelope>) -> Result<Envelope> {
+        let alan = self.keys.read(ALAN)?.ok_or(Refused::NotAllowed)?;
         let mut registry = match on_top_of {
             Some(known) => {
                 let known = known.open_as::<Registry>()?;
-                if *known.by() != owner.id() {
+                if *known.by() != alan.id() {
                     return Err(Refused::WrongSigner.into());
                 }
                 known.content().clone()
@@ -333,60 +239,29 @@ impl Vault for LocalVault {
             None => Registry {
                 format: FORMAT,
                 version: 0,
-                owners: vec![],
                 creators: vec![],
-                no_creators: vec![],
                 banned: vec![],
-                invites_let_in: None,
                 more: More::new(),
             },
         };
-        change.apply(&mut registry, self.me()?);
+        change.apply(&mut registry);
         registry.version += 1;
         // An old registry with one change would undo everything since. The same version again is all right: the last one
         // may not have reached the front desk.
         let mut signed = lock(&self.signed);
-        let highest = signed.entry(*desk).or_default();
-        if registry.version < *highest {
+        if registry.version < *signed {
             return Err(Refused::Older.into());
         }
         let version = registry.version;
-        let envelope = Signed::new(registry, &owner)?.into_envelope();
-        *highest = version;
-        Ok(envelope)
-    }
-
-    fn sign_pass(&self, desk: &Id, terms: &Terms) -> Result<Envelope> {
-        let owner = self.owner_key(desk)?;
-        let now = unix_now();
-        if terms.expires <= now {
-            return Err(Refused::Expired.into());
-        }
-        if terms.expires > now + LONGEST_PASS {
-            return Err(Refused::TooFarAhead.into());
-        }
-        let mut signed = lock(&self.passes);
-        signed.retain(|at| at.elapsed() < HOUR);
-        if signed.len() >= PASSES_PER_HOUR {
-            return Err(Refused::Limit.into());
-        }
-        let pass = Pass {
-            format: FORMAT,
-            pass: terms.pass,
-            uses: terms.uses,
-            expires: terms.expires,
-            create: terms.create,
-            more: More::new(),
-        };
-        let envelope = Signed::new(pass, &owner)?.into_envelope();
-        signed.push_back(Instant::now());
+        let envelope = Signed::new(registry, &alan)?.into_envelope();
+        *signed = version;
         Ok(envelope)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alan_core::documents::{MAX_USES, RoomDoc};
+    use alan_core::{code::parse_backup, documents::RoomDoc};
     use serde_json::json;
 
     use super::*;
@@ -405,22 +280,6 @@ mod tests {
 
     fn load(folder: &Path) -> Result<Loaded> {
         open(folder)?.load()
-    }
-
-    /// The key that is in a backup code, and of which front desk.
-    fn read_backup(code: &str) -> (Secret, Desk) {
-        match Code::parse(code).unwrap() {
-            Code::RoomBackup { key, desk } | Code::OwnerBackup { key, desk } => (key, desk),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// One that owns a front desk, whose id and key come with it.
-    fn owner(folder: &Path) -> (LocalVault, Id, Secret) {
-        let vault = open(folder).unwrap();
-        vault.load().unwrap();
-        let (_, backup) = vault.create_owner_key(&desk()).unwrap();
-        (vault, desk().id, read_backup(&backup).0)
     }
 
     fn is_damaged(result: Result<Loaded>) -> bool {
@@ -474,41 +333,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = open(dir.path()).unwrap();
         let (room, backup) = vault.create_room_key(&desk()).unwrap();
-        let (key, of) = read_backup(&backup);
+        let (key, of) = parse_backup(&backup).unwrap();
         assert_eq!((key.id(), of), (room, desk()));
         assert!(vault.has_room_key(&room).unwrap());
         assert!(!vault.has_room_key(&new_secret().id()).unwrap());
         vault.delete_room_key(&room).unwrap();
         assert!(!vault.has_room_key(&room).unwrap());
-        vault.restore_room_key(&key).unwrap();
-        assert!(vault.has_room_key(&room).unwrap());
-    }
 
-    #[test]
-    fn each_front_desk_has_an_owner_key_of_its_own() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = open(dir.path()).unwrap();
-        let me = vault.load().unwrap().device.id();
-        let other = new_secret().id();
-        assert!(!vault.has_owner_key(&desk().id).unwrap());
-        assert_eq!(refusal(vault.owner_proof(&desk().id)), Refused::NotAllowed);
-        let (id, backup) = vault.create_owner_key(&desk()).unwrap();
-        let (key, of) = read_backup(&backup);
-        assert_eq!((key.id(), of), (id, desk()));
-        assert!(vault.has_owner_key(&desk().id).unwrap() && !vault.has_owner_key(&other).unwrap());
-        let proof = vault.owner_proof(&desk().id).unwrap();
-        assert_eq!(proof, owner_proof(&key, &desk().id, &me));
-
-        // Nothing replaces it, or the front desk would have no owner any more.
-        assert_eq!(refusal(vault.create_owner_key(&desk())), Refused::Conflict);
-        let stranger = vault.restore_owner_key(&desk().id, &new_secret());
-        assert_eq!(refusal(stranger), Refused::Conflict);
-        assert!(!vault.restore_owner_key(&desk().id, &key).unwrap());
-        assert_eq!(vault.owner_proof(&desk().id).unwrap(), proof);
-
-        vault.delete_owner_key(&desk().id).unwrap();
-        assert!(!vault.has_owner_key(&desk().id).unwrap());
-        assert!(vault.restore_owner_key(&desk().id, &key).unwrap());
+        assert!(!vault.has_alan_key().unwrap());
+        let alan = vault.create_alan_key().unwrap();
+        assert_eq!(vault.create_alan_key().unwrap(), alan);
+        assert!(vault.has_alan_key().unwrap());
     }
 
     fn payload(content: &impl Serialize) -> Vec<u8> {
@@ -538,7 +373,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(open(dir.path()).unwrap());
         let (room, backup) = vault.create_room_key(&desk()).unwrap();
-        let (secret, _) = read_backup(&backup);
+        let (secret, _) = parse_backup(&backup).unwrap();
         let key = RoomKey { vault, room };
         let far = Signed::new(room_doc(room), &key).unwrap();
         assert_eq!(far, Signed::new(room_doc(room), &secret).unwrap());
@@ -548,9 +383,10 @@ mod tests {
     #[test]
     fn a_room_key_signs_only_documents_of_its_room() {
         let dir = tempfile::tempdir().unwrap();
-        let (vault, _, owner) = owner(dir.path());
+        let vault = open(dir.path()).unwrap();
         let (room, _) = vault.create_room_key(&desk()).unwrap();
         let (other, _) = vault.create_room_key(&desk()).unwrap();
+        vault.create_alan_key().unwrap();
         let sign = |kind: &str, payload: &[u8]| vault.sign(&room, kind, payload);
 
         let base64 = |bytes: &[u8]| data_encoding::BASE64.encode(bytes);
@@ -566,12 +402,8 @@ mod tests {
         let refused = |kind: &str, payload: &[u8]| refusal(sign(kind, payload));
         assert_eq!(refused("room", &payload(&room_doc(other))), Refused::WrongSigner);
         assert_eq!(refused("invite", &invite(other)), Refused::WrongSigner);
-        let registry = payload(&json!({
-            "format": 3, "version": 1, "owners": [], "creators": [], "no_creators": [], "banned": [],
-        }));
+        let registry = payload(&json!({"format": 3, "version": 1, "creators": [], "banned": []}));
         assert_eq!(refused("registry", &registry), Refused::WrongSigner);
-        let pass = json!({"format": 3, "pass": room, "uses": 1, "expires": 2_000_000_000, "create": true});
-        assert_eq!(refused("pass", &payload(&pass)), Refused::WrongSigner);
         assert_eq!(refused("room", &registry), Refused::BadPayload);
         let join = payload(&json!({
             "format": 3, "room": room, "invite": room, "id": room, "name": base64(&[0; 76]), "device_sig": "00".repeat(64),
@@ -588,103 +420,75 @@ mod tests {
         let absent = new_secret().id();
         let no_key = vault.sign(&absent, "room", &payload(&room_doc(absent)));
         assert_eq!(refusal(no_key), Refused::NotAllowed);
-        // Not with the owner key either.
-        let with_owner = vault.sign(&owner.id(), "room", &payload(&room_doc(owner.id())));
-        assert_eq!(refusal(with_owner), Refused::NotAllowed);
+        // Not with the Alan key either.
+        let alan = vault.alan_id().unwrap().unwrap();
+        let with_alan = vault.sign(&alan, "room", &payload(&room_doc(alan)));
+        assert_eq!(refusal(with_alan), Refused::NotAllowed);
     }
 
     #[test]
     fn a_registry_grows_by_one_change_at_a_time() {
         let dir = tempfile::tempdir().unwrap();
-        let (vault, at, _) = owner(dir.path());
-        let me = vault.load().unwrap().device.id();
+        let vault = open(dir.path()).unwrap();
         let device = Id::from_bytes([7; 32]);
         let ban = |banned| RegistryChange::Ban { device, banned };
-        let creator = |allowed| RegistryChange::Creator { device, allowed };
-        let content = |e: &Envelope| e.open_as::<Registry>().unwrap().content().clone();
-        let sign = |change: &RegistryChange, base: &Envelope| vault.sign_registry(&at, change, Some(base));
-        let elsewhere = vault.sign_registry(&device, &ban(true), None);
-        assert_eq!(refusal(elsewhere), Refused::NotAllowed);
+        assert_eq!(
+            refusal(vault.sign_registry(&ban(true), None)),
+            Refused::NotAllowed
+        );
+        vault.create_alan_key().unwrap();
 
-        let first = vault.sign_registry(&at, &RegistryChange::Join, None).unwrap();
-        assert_eq!((content(&first).version, content(&first).owners), (1, vec![me]));
-        let second = sign(&creator(true), &first).unwrap();
-        assert_eq!((content(&second).version, content(&second).owners), (2, vec![me]));
+        let content = |e: &Envelope| e.open_as::<Registry>().unwrap().content().clone();
+        let first = vault.sign_registry(&ban(true), None).unwrap();
+        assert_eq!(
+            (content(&first).version, content(&first).banned),
+            (1, vec![device])
+        );
+        let creator = RegistryChange::Creator {
+            device,
+            allowed: true,
+        };
+        let second = vault.sign_registry(&creator, Some(&first)).unwrap();
+        assert_eq!(content(&second).version, 2);
+        assert_eq!(content(&second).banned, [device]);
         assert_eq!(content(&second).creators, [device]);
         // Again, because the front desk did not get it.
-        assert!(sign(&creator(true), &first).is_ok());
-        let third = sign(&creator(false), &second).unwrap();
-        assert!(content(&third).creators.is_empty());
-        assert_eq!(content(&third).no_creators, [device]);
-        let fourth = sign(&creator(true), &third).unwrap();
-        assert!(content(&fourth).no_creators.is_empty());
-        let fifth = sign(&ban(true), &fourth).unwrap();
-        assert_eq!(content(&fifth).banned, [device]);
-        let sixth = sign(&RegistryChange::InvitesLetIn(false), &fifth).unwrap();
-        assert_eq!(content(&sixth).invites_let_in, Some(false));
-        assert_eq!(content(&sixth).banned, [device]);
-        assert!(content(&sign(&ban(false), &sixth).unwrap()).banned.is_empty());
+        assert!(vault.sign_registry(&creator, Some(&first)).is_ok());
+        let third = vault.sign_registry(&ban(false), Some(&second)).unwrap();
+        assert!(content(&third).banned.is_empty());
 
         // An old one would undo what came after it.
-        assert_eq!(refusal(sign(&creator(true), &first)), Refused::Older);
-        let from_nothing = vault.sign_registry(&at, &creator(true), None);
-        assert_eq!(refusal(from_nothing), Refused::Older);
-        // Another front desk counts for itself.
-        let other = Desk { id: device, ..desk() };
-        vault.create_owner_key(&other).unwrap();
-        assert!(vault.sign_registry(&device, &RegistryChange::Join, None).is_ok());
+        assert_eq!(
+            refusal(vault.sign_registry(&creator, Some(&first))),
+            Refused::Older
+        );
+        assert_eq!(refusal(vault.sign_registry(&creator, None)), Refused::Older);
     }
 
     #[test]
     fn a_registry_of_somebody_else_is_no_base() {
         let dir = tempfile::tempdir().unwrap();
-        let (vault, at, owner) = owner(dir.path());
-        let first = vault.sign_registry(&at, &RegistryChange::Join, None).unwrap();
-        let registry = first.open_as::<Registry>().unwrap().content().clone();
+        let vault = open(dir.path()).unwrap();
+        vault.create_alan_key().unwrap();
+        let registry = Registry {
+            format: FORMAT,
+            version: 5,
+            creators: vec![],
+            banned: vec![],
+            more: More::new(),
+        };
         let forged = Signed::new(registry, &new_secret()).unwrap().into_envelope();
         let change = RegistryChange::Ban {
             device: Id::from_bytes([7; 32]),
             banned: true,
         };
-        let sign = |base: &Envelope| refusal(vault.sign_registry(&at, &change, Some(base)));
+        let sign = |base: &Envelope| refusal(vault.sign_registry(&change, Some(base)));
         assert_eq!(sign(&forged), Refused::WrongSigner);
         let altered = Envelope {
-            by: owner.id().to_string(),
+            by: vault.alan_id().unwrap().unwrap().to_string(),
             ..forged
         };
         assert_eq!(sign(&altered), Refused::BadSignature);
-    }
-
-    #[test]
-    fn a_pass_has_the_right_shape_and_there_are_not_many() {
-        let dir = tempfile::tempdir().unwrap();
-        let (vault, at, owner) = owner(dir.path());
-        let good = Terms {
-            pass: new_secret().id(),
-            uses: 1,
-            expires: unix_now() + 3600,
-            create: false,
-        };
-        let sign = |terms: Terms| vault.sign_pass(&at, &terms);
-        let with = |uses, expires| Terms {
-            uses,
-            expires,
-            ..good.clone()
-        };
-        assert_eq!(refusal(vault.sign_pass(&good.pass, &good)), Refused::NotAllowed);
-        assert_eq!(refusal(sign(with(0, good.expires))), Refused::Limit);
-        assert_eq!(refusal(sign(with(MAX_USES + 1, good.expires))), Refused::Limit);
-        assert_eq!(refusal(sign(with(1, unix_now()))), Refused::Expired);
-        let far = unix_now() + LONGEST_PASS + 60;
-        assert_eq!(refusal(sign(with(1, far))), Refused::TooFarAhead);
-        let signed = sign(good.clone()).unwrap().open_as::<Pass>().unwrap();
-        assert_eq!((*signed.by(), signed.content().pass), (owner.id(), good.pass));
-
-        // What was refused did not count.
-        for _ in 1..PASSES_PER_HOUR {
-            sign(good.clone()).unwrap();
-        }
-        assert_eq!(refusal(sign(good)), Refused::Limit);
     }
 
     #[test]

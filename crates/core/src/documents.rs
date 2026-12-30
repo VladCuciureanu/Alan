@@ -30,41 +30,17 @@ pub const MAX_CLOSED_INVITES: usize = 1000;
 pub const MAX_SITES: usize = 100;
 pub const MAX_RELAYS: usize = 4;
 pub const MAX_LABEL: usize = 64;
-/// Devices that one pass lets in.
-pub const MAX_USES: u64 = 50;
 
 /// What a later Alan has added and this one does not know. Whoever makes the next version carries it over.
 pub type More = BTreeMap<String, Value>;
 
-/// Signed by the owner key of a front desk, for that front desk only.
+/// Signed by the Alan key of a front desk's owner, for that front desk only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registry {
     pub format: u64,
     pub version: u64,
-    /// The devices that count as owner.
-    pub owners: Vec<Id>,
-    /// Who may create rooms, besides those that a pass allows it.
     pub creators: Vec<Id>,
-    /// Who may not, although a pass allows it.
-    pub no_creators: Vec<Id>,
     pub banned: Vec<Id>,
-    /// Whether an invite to a room also lets a device in that is new to the front desk. Missing: yes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invites_let_in: Option<bool>,
-    #[serde(flatten)]
-    pub more: More,
-}
-
-/// Signed by the owner key. Lets devices in that the front desk does not know. Says nothing about whom it is for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pass {
-    pub format: u64,
-    /// Its key. The secret half is in the link.
-    pub pass: Id,
-    pub uses: u64,
-    pub expires: u64,
-    /// Whether who comes with it may create rooms.
-    pub create: bool,
     #[serde(flatten)]
     pub more: More,
 }
@@ -223,20 +199,8 @@ impl Payload for Registry {
 
     fn check(&self, _by: &Id) -> Result<()> {
         check_version(self.version)?;
-        [&self.owners, &self.creators, &self.no_creators, &self.banned]
-            .into_iter()
-            .try_for_each(|ids| unique(ids).map(drop))
-    }
-}
-
-impl Payload for Pass {
-    const TYPE: &'static str = "pass";
-
-    fn check(&self, _by: &Id) -> Result<()> {
-        if !(1..=MAX_USES).contains(&self.uses) {
-            return Err(Refused::Limit);
-        }
-        check_time(self.expires)
+        unique(&self.creators)?;
+        unique(&self.banned).map(drop)
     }
 }
 

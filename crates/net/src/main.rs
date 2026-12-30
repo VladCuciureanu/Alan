@@ -19,7 +19,7 @@ use alan_net::{
     pipe,
     serve::{self, For},
     store::KeyFiles,
-    vault::{LocalVault, Vault},
+    vault::{LocalVault, RegistryChange, Vault},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -54,7 +54,7 @@ enum Command {
         /// Switches on at once and stays on without an app
         #[arg(long)]
         on: bool,
-        /// Everybody who can open the socket may use owner keys, for tests
+        /// Everybody who can open the socket may use the Alan key, for tests
         #[cfg(debug_assertions)]
         #[arg(long)]
         all_are_admins: bool,
@@ -102,10 +102,38 @@ enum Command {
         #[arg(long, default_value_t = serve::PORT)]
         port: u16,
     },
-    /// Prints this device's id
+    /// Prints this device's id, for example for the front desk's ADMIN_IDS
     Id {
         #[arg(long)]
         state: PathBuf,
+    },
+    /// The owner's key, which decides who may create rooms
+    #[command(subcommand)]
+    AlanKey(AlanKey),
+}
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
+enum AlanKey {
+    /// Creates the key if there is none, and prints its public half
+    Create {
+        #[arg(long)]
+        state: PathBuf,
+    },
+    /// Signs the next registry and publishes it. Without changes, publishes the first one
+    Publish {
+        #[command(flatten)]
+        device: Device,
+        /// May create rooms
+        #[arg(long)]
+        creator: Vec<Id>,
+        /// May no longer create rooms
+        #[arg(long)]
+        no_creator: Vec<Id>,
+        #[arg(long)]
+        ban: Vec<Id>,
+        #[arg(long)]
+        unban: Vec<Id>,
     },
 }
 
@@ -114,9 +142,9 @@ struct Device {
     /// Folder for keys and rooms
     #[arg(long)]
     state: PathBuf,
-    /// Address of a front desk on this PC, for tests: without it, no code may lead to one. Others come from codes alone
+    /// Address of the front desk
     #[arg(long, env = "ALAN_CONTROL")]
-    control: Option<String>,
+    control: String,
 }
 
 #[derive(Args)]
@@ -216,13 +244,13 @@ async fn main() -> Result<()> {
             daemon.start();
             let switching_on = async {
                 if on {
-                    daemon.on(None)?;
+                    until_done("switching on", || daemon.on(None)).await;
                 }
-                std::future::pending::<Result<()>>().await
+                std::future::pending::<()>().await
             };
             tokio::select! {
                 result = pipe::listen(&daemon, &socket, all_are_admins) => result?,
-                result = switching_on => result?,
+                () = switching_on => {}
                 () = stop_signal() => {}
             }
             daemon.stop().await;
@@ -255,6 +283,38 @@ async fn main() -> Result<()> {
         Command::Relay { device, join, port } => relay(options(device, None, true)?, &join, port).await,
         Command::Id { state } => {
             println!("{}", vault(&state)?.load()?.device.id());
+            Ok(())
+        }
+        Command::AlanKey(AlanKey::Create { state }) => {
+            println!("{}", vault(&state)?.create_alan_key()?);
+            Ok(())
+        }
+        Command::AlanKey(AlanKey::Publish {
+            device,
+            creator,
+            no_creator,
+            ban,
+            unban,
+        }) => {
+            let daemon = Daemon::new(options(device, None, false)?)?;
+            let creators = |ids: Vec<Id>, allowed| {
+                ids.into_iter()
+                    .map(move |device| RegistryChange::Creator { device, allowed })
+            };
+            let bans = |ids: Vec<Id>, banned| {
+                ids.into_iter()
+                    .map(move |device| RegistryChange::Ban { device, banned })
+            };
+            let changes: Vec<RegistryChange> = creators(no_creator, false)
+                .chain(creators(creator, true))
+                .chain(bans(unban, false))
+                .chain(bans(ban, true))
+                .collect();
+            ensure!(!changes.is_empty(), "nothing to change");
+            for change in &changes {
+                daemon.change_registry(change).await?;
+            }
+            println!("published");
             Ok(())
         }
     }
@@ -317,7 +377,7 @@ async fn gateway(
         };
         let hosting: Vec<Hosting> = book.room_ids().into_iter().map(of_room).collect();
         book.change_hosting(|all| *all = hosting)?;
-        daemon.on(None)?;
+        until_done("switching on", || daemon.on(None)).await;
 
         let (mut power, ip) = (daemon.power(), book.ip());
         loop {

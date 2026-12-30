@@ -30,7 +30,7 @@ use alan_net::{
     node::ALPN,
     store::{KeyFiles, KeyStore},
     util::{endpoint_id, endpoint_key, fill, new_secret, random, unix_now},
-    vault::{LocalVault, name_of_owner_key, name_of_room_key},
+    vault::{LocalVault, name_of_room_key},
 };
 use etherparse::PacketBuilder;
 use iroh::{
@@ -56,6 +56,7 @@ pub struct World {
     pub lookup: MemoryLookup,
     /// The address of the front desk.
     pub desk: String,
+    pub alan: Secret,
 }
 
 type Ends = Arc<Mutex<Option<(mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>)>>>;
@@ -90,6 +91,7 @@ impl World {
         World {
             lookup: MemoryLookup::new(),
             desk: desk.into(),
+            alan: Secret::from_bytes(&[2; 32]),
         }
     }
 
@@ -118,7 +120,7 @@ impl World {
         let keys = Arc::new(KeyFiles(folder.path().into()));
         let daemon = Daemon::new(Options {
             vault: Arc::new(LocalVault::open(folder.path(), keys).unwrap()),
-            desk: Some(self.desk.clone()),
+            desk: self.desk.clone(),
             port: fixed,
             external: vec![],
             endpoint: Box::new(move || {
@@ -183,18 +185,6 @@ impl Device {
         keys.write(&name_of_room_key(&key.id()), key).unwrap();
     }
 
-    /// Makes this device the owner of a front desk, without asking there.
-    pub fn owns_desk(&self, desk: &Desk, key: &Secret) {
-        let keys = KeyFiles(self.folder.path().into());
-        keys.write(&name_of_owner_key(&desk.id), key).unwrap();
-        self.book()
-            .change_settings(|s| {
-                s.owned.insert(desk.id);
-            })
-            .unwrap();
-        self.book().registered(desk).unwrap();
-    }
-
     pub fn accept(&self, documents: &[Envelope]) {
         for document in documents {
             let room = room_of(document).unwrap();
@@ -232,12 +222,6 @@ impl Device {
 
     pub fn state(&self) -> Value {
         serde_json::from_str(&self.daemon.states().borrow()).unwrap()
-    }
-
-    /// The state as it is now, not as it was shown last.
-    pub async fn now(&self) -> Value {
-        let hello = self.ask(json!({"do": "hello", "protocol": 2})).await;
-        hello.unwrap()["state"].clone()
     }
 
     /// With whom packets can be exchanged now.

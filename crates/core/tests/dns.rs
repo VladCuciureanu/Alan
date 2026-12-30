@@ -45,7 +45,7 @@ fn state() -> Rooms {
             site("game", 2),
             site("mine", 1),
             short("gate", 4),
-            short("my-game", 3),
+            short("mygame", 3),
         ],
     );
     list.members[3].only = Some(vec![id(2)]);
@@ -77,12 +77,12 @@ fn names_of_members() {
     assert_eq!(ask(&names, "game.treehouse.alan", 1), (0, Some(ip(2))));
     assert_eq!(ask(&names, "GaMe.TreeHouse.ALAN.", 1), (0, Some(ip(2))));
     assert_eq!(ask(&names, "mine.treehouse.alan", 1), (0, Some(ip(1))));
-    assert_eq!(ask(&names, "my-game.alan", 1), (0, Some(ip(3))));
+    assert_eq!(ask(&names, "mygame.alan", 1), (0, Some(ip(3))));
     for kind in [28, 65, 255, 16, 5] {
-        assert_eq!(ask(&names, "my-game.alan", kind), (0, None));
+        assert_eq!(ask(&names, "mygame.alan", kind), (0, None));
         assert_eq!(ask(&names, "nothing.alan", kind), NXDOMAIN);
     }
-    assert_eq!(ask(&names, "my-game.treehouse.alan", 1), (0, Some(ip(3))));
+    assert_eq!(ask(&names, "mygame.treehouse.alan", 1), (0, Some(ip(3))));
     // `gate` talks to device 2 only.
     let hidden = ["gate.alan", "gate.treehouse.alan"];
     let missing = ["alan", "treehouse.alan", "game.alan", "x.game.treehouse.alan"];
@@ -117,17 +117,17 @@ fn a_later_room_of_the_same_name_takes_nothing_away() {
 #[test]
 fn a_short_name_that_two_rooms_want_belongs_to_neither() {
     let mut r = state();
-    with_other_room(&mut r, &[short("my-game", 5), short("wiki", 5)]);
+    with_other_room(&mut r, &[short("mygame", 5), short("wiki", 5)]);
     let names = r.visible_names(NOW);
-    assert_eq!(ask(&names, "my-game.alan", 1), NXDOMAIN);
-    assert_eq!(ask(&names, "my-game.treehouse.alan", 1), (0, Some(ip(3))));
-    assert_eq!(ask(&names, "my-game.treehouse-2.alan", 1), (0, Some(ip(5))));
+    assert_eq!(ask(&names, "mygame.alan", 1), NXDOMAIN);
+    assert_eq!(ask(&names, "mygame.treehouse.alan", 1), (0, Some(ip(3))));
+    assert_eq!(ask(&names, "mygame.treehouse-2.alan", 1), (0, Some(ip(5))));
     assert_eq!(ask(&names, "wiki.alan", 1), (0, Some(ip(5))));
     // Still so when one of them is off, until this device leaves it.
     r.switch(&id(OTHER), false).unwrap();
-    assert_eq!(ask(&r.visible_names(NOW), "my-game.alan", 1), NXDOMAIN);
+    assert_eq!(ask(&r.visible_names(NOW), "mygame.alan", 1), NXDOMAIN);
     r.leave(&id(OTHER)).unwrap();
-    assert_eq!(ask(&r.visible_names(NOW), "my-game.alan", 1), (0, Some(ip(3))));
+    assert_eq!(ask(&r.visible_names(NOW), "mygame.alan", 1), (0, Some(ip(3))));
 }
 
 #[test]

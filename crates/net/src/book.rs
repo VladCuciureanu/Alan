@@ -139,14 +139,8 @@ impl Book {
 
     /// This front desk knows this device now.
     pub fn registered(&self, desk: &Desk) -> Result<(), StoreError> {
-        self.registered_as(desk, None)
-    }
-
-    /// The same, and how somebody calls it.
-    pub fn registered_as(&self, desk: &Desk, name: Option<&str>) -> Result<(), StoreError> {
         let mut inner = lock(&self.inner);
-        let same_name = |name| inner.settings.desk_names.get(&desk.id).map(String::as_str) == Some(name);
-        if inner.settings.registered && inner.settings.desks.contains(desk) && name.is_none_or(same_name) {
+        if inner.settings.registered && inner.settings.desks.contains(desk) {
             return Ok(());
         }
         self.vault.save_rooms(&inner.rooms.save())?;
@@ -154,9 +148,6 @@ impl Book {
         settings.registered = true;
         if !settings.desks.contains(desk) {
             settings.desks.push(desk.clone());
-        }
-        if let Some(name) = name {
-            settings.desk_names.insert(desk.id, name.into());
         }
         self.vault.save_settings(&settings)?;
         inner.settings = settings;
@@ -178,26 +169,14 @@ impl Book {
     }
 
     /// Forgets a front desk that keeps no room of this device. False if it keeps one.
-    pub fn forget_desk(&self, desk: &Desk) -> Result<bool, StoreError> {
+    pub fn forget_desk(&self, desk: &Desk) -> bool {
         if !self.rooms_at(&desk.id).is_empty() {
-            return Ok(false);
+            return false;
         }
-        self.change_settings(|s| {
-            s.desks.retain(|d| d != desk);
-            s.owned.remove(&desk.id);
-            s.desk_names.remove(&desk.id);
-            s.notes.retain(|_, note| note.desk != desk.id);
-        })?;
-        Ok(true)
-    }
-
-    /// Whether a front desk is here only because of a room that this device has left. Others stay until the user
-    /// removes them.
-    pub fn is_left_over(&self, desk: &Desk) -> bool {
-        let settings = self.settings();
-        self.rooms_at(&desk.id).is_empty()
-            && !settings.desk_names.contains_key(&desk.id)
-            && !settings.owned.contains(&desk.id)
+        if let Err(e) = self.change_settings(|s| s.desks.retain(|d| d != desk)) {
+            warn!("cannot store the settings: {e}");
+        }
+        true
     }
 
     pub fn rooms_at(&self, desk: &Id) -> Vec<Id> {

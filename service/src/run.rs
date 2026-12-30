@@ -32,6 +32,8 @@ use crate::{
     win::{Rights, active_user},
 };
 
+/// Address of the front desk for rooms that are made here, fixed when this is built.
+const DESK: Option<&str> = option_env!("ALAN_CONTROL");
 /// Without a client the service ends after this time.
 const UNUSED: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(2);
@@ -49,8 +51,8 @@ pub fn clean() {
 /// How the service differs from a run for tests.
 struct Setup<'a> {
     folder: &'a Path,
-    /// The address of a front desk on this PC, for tests.
-    desk: Option<&'a str>,
+    /// The address of the front desk.
+    desk: &'a str,
     names: Box<dyn SystemNames>,
     firewall: Box<dyn Firewall>,
     account: Account,
@@ -80,7 +82,7 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
     let setup = Setup {
         // Each Windows account has its own identity and rooms.
         folder: &folder.join(&user),
-        desk: None,
+        desk: DESK.context("built without ALAN_CONTROL")?,
         names: Box::new(Nrpt),
         firewall: Box::new(WindowsFirewall),
         account: Account::LocalService,
@@ -97,7 +99,7 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
 
 /// Reads ALAN_ALL_ARE_ADMINS=1 from the environment.
 #[cfg(debug_assertions)]
-pub fn console(state: &str, pipe: &str, desk: Option<&str>) -> Result<()> {
+pub fn console(state: &str, pipe: &str, desk: &str) -> Result<()> {
     use alan_net::{firewall::NoFirewall, names::NoSystemNames};
     let all_are_admins = std::env::var("ALAN_ALL_ARE_ADMINS").is_ok_and(|v| v == "1");
     tracing_subscriber::fmt()
@@ -161,7 +163,7 @@ async fn serve(
     let numbers = inherit.map(|h| (h.0 as usize).to_string());
     let mut args = vec!["network"];
     args.extend(numbers.iter().map(String::as_str));
-    args.extend(setup.desk);
+    args.push(setup.desk);
     let started = spawn(setup.account, &args, &inherit)?;
     // Only the other process has them now, so they end with it.
     drop((their_calls, their_windows, their_log));

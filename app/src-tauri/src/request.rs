@@ -39,40 +39,6 @@ pub enum Request {
     },
     CreateRoom {
         name: String,
-        /// Only needed if several front desks allow it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        desk: Option<String>,
-    },
-    ReadCode {
-        text: String,
-    },
-    AddDesk {
-        code: String,
-    },
-    RestoreRoom {
-        code: String,
-    },
-    ForgetDesk {
-        desk: String,
-    },
-    MakePass {
-        desk: String,
-        name: String,
-        uses: u32,
-        days: u32,
-        create: bool,
-        note: String,
-    },
-    ClosePass {
-        desk: String,
-        pass: String,
-    },
-    Passes {
-        desk: String,
-    },
-    DeskRules {
-        desk: String,
-        invites_let_in: bool,
     },
     Rules(Rules),
     Invite {
@@ -116,16 +82,12 @@ pub enum Request {
         on: bool,
         url: String,
     },
-    AdminOverview {
-        desk: String,
-    },
+    AdminOverview {},
     AdminCreators {
-        desk: String,
         device: String,
         allowed: bool,
     },
     AdminBan {
-        desk: String,
         device: String,
         banned: bool,
     },
@@ -198,20 +160,6 @@ mod tests {
         same(json!({"do": "set_site", "room": "r", "name": "minecraft", "device": "a", "short": false}));
         same(json!({"do": "remove_site", "room": "r", "site": "s"}));
         same(json!({"do": "unhost", "game": "g"}));
-        same(json!({"do": "create_room", "name": "attic"}));
-        same(json!({"do": "create_room", "name": "attic", "desk": "d"}));
-        same(json!({"do": "read_code", "text": "t"}));
-        same(json!({"do": "add_desk", "code": "c"}));
-        same(json!({"do": "restore_room", "code": "c"}));
-        same(json!({"do": "forget_desk", "desk": "d"}));
-        same(
-            json!({"do": "make_pass", "desk": "d", "name": "n", "uses": 1, "days": 7, "create": false, "note": ""}),
-        );
-        same(json!({"do": "close_pass", "desk": "d", "pass": "p"}));
-        same(json!({"do": "passes", "desk": "d"}));
-        same(json!({"do": "desk_rules", "desk": "d", "invites_let_in": false}));
-        same(json!({"do": "admin_overview", "desk": "d"}));
-        same(json!({"do": "admin_ban", "desk": "d", "device": "a", "banned": true}));
     }
 
     #[test]
@@ -224,7 +172,6 @@ mod tests {
             json!({"do": "rules", "room": "r", "relays": 5}),
             json!({"do": "remove_member", "room": "r", "device": "a", "id": "a"}),
             json!({"do": "cancel_invite", "room": "r"}),
-            json!({"do": "add_desk", "code": "c", "address": "https://example.com"}),
             json!({"room": "r"}),
         ] {
             assert!(

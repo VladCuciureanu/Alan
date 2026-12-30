@@ -80,16 +80,6 @@ export const helloMessage = (id: string, nonce: string) => prefixed("alan/v3/des
 /** What a room's key signs so that a device may have the room's documents. */
 export const restoreMessage = (id: string) => prefixed("alan/v3/restore\0", fromHex(id));
 
-/** What the key of a pass signs for one device and one front desk. */
-export const passMessage = (desk: string, id: string) => prefixed("alan/v3/pass\0", fromHex(desk + id));
-
-/** What the setup key signs: for the device that shows it, and for the key that becomes the owner's. */
-export const setupMessage = (desk: string, id: string) => prefixed("alan/v3/setup\0", fromHex(desk + id));
-export const newOwnerMessage = (desk: string, owner: string) => prefixed("alan/v3/new-owner\0", fromHex(desk + owner));
-
-/** What the owner key signs so that a device may act as owner. */
-export const ownerMessage = (desk: string, id: string) => prefixed("alan/v3/owner\0", fromHex(desk + id));
-
 /** Names a set of open invites, each with the device that joined with it. */
 export async function openHash(invites: [invite: string, joined: string | null][]): Promise<string> {
 	const all = [...invites].sort(([a], [b]) => (a < b ? -1 : 1)).map(([invite, joined]) => invite + (joined ?? "00".repeat(32)));

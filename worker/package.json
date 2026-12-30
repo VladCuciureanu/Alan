@@ -8,7 +8,6 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "try": "node scripts/try.mjs",
-    "setup": "node scripts/setup.mjs",
     "size": "wrangler deploy --dry-run --outdir dist"
   },
   "devDependencies": {

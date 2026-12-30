@@ -43,7 +43,7 @@ impl Rooms {
 }
 
 impl Names {
-    /// Such as `my-game` or `minecraft.treehouse`.
+    /// Such as `mygame` or `minecraft.treehouse`.
     pub fn iter(&self) -> impl Iterator<Item = (&str, Ipv4Addr)> {
         self.0.iter().map(|(name, ip)| (name.as_str(), *ip))
     }

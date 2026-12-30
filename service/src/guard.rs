@@ -9,7 +9,7 @@ use std::{
 };
 
 use alan_core::{
-    Id, Secret,
+    Id,
     addresses::home,
     desk::Desk,
     envelope::Envelope,
@@ -22,7 +22,7 @@ use alan_net::{
     names::SystemNames,
     store::{Settings, StoreError},
     util::lock,
-    vault::{LocalVault, RegistryChange, Terms, Vault},
+    vault::{LocalVault, RegistryChange, Vault},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -39,35 +39,19 @@ pub enum Ask {
     Load,
     SaveRooms(String),
     SaveSettings(Settings),
+    HasAlanKey,
     HasRoomKey(Id),
     /// For a room at this front desk, which the backup code names.
     CreateRoomKey(Desk),
-    /// From its backup code, which the user has given to the internet part.
-    RestoreRoomKey([u8; 32]),
     DeleteRoomKey(Id),
-    HasOwnerKey(Id),
-    CreateOwnerKey(Desk),
-    /// As above, for a front desk that has none here.
-    RestoreOwnerKey {
-        desk: Id,
-        key: [u8; 32],
-    },
-    DeleteOwnerKey(Id),
-    /// For this device only.
-    OwnerProof(Id),
     Sign {
         room: Id,
         kind: String,
         payload: String,
     },
     SignRegistry {
-        desk: Id,
         change: RegistryChange,
         on_top_of: Option<Envelope>,
-    },
-    SignPass {
-        desk: Id,
-        terms: Terms,
     },
     OpenAdapter(Ipv4Addr),
     SetNames,
@@ -136,36 +120,20 @@ impl Guard {
             }
             Ask::SaveRooms(rooms) => self.vault.save_rooms(rooms.as_bytes())?.into(),
             Ask::SaveSettings(settings) => self.vault.save_settings(&settings)?.into(),
+            Ask::HasAlanKey => self.vault.has_alan_key()?.into(),
             Ask::HasRoomKey(room) => self.vault.has_room_key(&room)?.into(),
             Ask::CreateRoomKey(desk) => json(serde_json::to_value(self.vault.create_room_key(&desk)?))?,
-            Ask::RestoreRoomKey(key) => self.vault.restore_room_key(&Secret::from_bytes(&key))?.into(),
-            Ask::HasOwnerKey(desk) => self.vault.has_owner_key(&desk)?.into(),
-            Ask::CreateOwnerKey(desk) => json(serde_json::to_value(self.vault.create_owner_key(&desk)?))?,
-            Ask::RestoreOwnerKey { desk, key } => {
-                let key = Secret::from_bytes(&key);
-                self.vault.restore_owner_key(&desk, &key)?.into()
-            }
-            Ask::DeleteOwnerKey(desk) => self.vault.delete_owner_key(&desk)?.into(),
-            Ask::OwnerProof(desk) => self.vault.owner_proof(&desk)?.into(),
             Ask::DeleteRoomKey(room) => self.vault.delete_room_key(&room)?.into(),
             Ask::Sign { room, kind, payload } => {
                 self.vault.sign(&room, &kind, payload.as_bytes())?.to_vec().into()
             }
-            Ask::SignRegistry {
-                desk,
-                change,
-                on_top_of,
-            } => {
-                // Whoever has the key can make this device an owner anyway.
-                if change != RegistryChange::Join && !self.grants.allow(&desk, &change) {
-                    warn!("an owner key was to sign something that no administrator asked for: refused");
+            Ask::SignRegistry { change, on_top_of } => {
+                if !self.grants.allow(&change) {
+                    warn!("the Alan key was to sign something that no administrator asked for: refused");
                     return Err(StoreError::Refused(alan_core::Refused::NotAllowed).into());
                 }
-                let signed = self.vault.sign_registry(&desk, &change, on_top_of.as_ref())?;
+                let signed = self.vault.sign_registry(&change, on_top_of.as_ref())?;
                 json(serde_json::to_value(signed))?
-            }
-            Ask::SignPass { desk, terms } => {
-                json(serde_json::to_value(self.vault.sign_pass(&desk, &terms)?))?
             }
             Ask::OpenAdapter(ip) => self.open_adapter(ip)?.into(),
             Ask::SetNames => self.names.set()?.into(),
@@ -220,26 +188,20 @@ fn check_ports(hosted: &BTreeSet<Port>, relay: Option<u16>) -> Result<()> {
     Ok(())
 }
 
-/// What administrators have just asked for, as the part with rights has seen it itself. Only that is signed with an
-/// owner key, whatever the internet part says.
+/// What administrators have just asked for, as the part with rights has seen it itself. Only that is signed with the Alan
+/// key, whatever the internet part says.
 #[derive(Clone, Default)]
-pub struct Grants(Arc<Mutex<Vec<Granted>>>);
-
-struct Granted {
-    desk: Id,
-    change: RegistryChange,
-    since: Instant,
-}
+pub struct Grants(Arc<Mutex<Vec<(RegistryChange, Instant)>>>);
 
 impl Grants {
     /// Another admin may be faster, and then it is signed again on top of theirs.
     const VALID: Duration = Duration::from_secs(60);
     const LONGEST: usize = 64 * 1024;
 
-    fn allow(&self, desk: &Id, change: &RegistryChange) -> bool {
+    fn allow(&self, change: &RegistryChange) -> bool {
         let mut all = lock(&self.0);
-        all.retain(|g| g.since.elapsed() < Self::VALID);
-        all.iter().any(|g| g.desk == *desk && g.change == *change)
+        all.retain(|(_, since)| since.elapsed() < Self::VALID);
+        all.iter().any(|(granted, _)| granted == change)
     }
 
     fn grant(&self, line: &[u8]) {
@@ -248,10 +210,9 @@ impl Grants {
         };
         request.remove("id");
         if let Ok(request) = Request::parse(request.into())
-            && let Some((desk, change)) = request.registry_change()
+            && let Ok(Some(change)) = request.registry_change()
         {
-            let since = Instant::now();
-            lock(&self.0).push(Granted { desk, change, since });
+            lock(&self.0).push((change, Instant::now()));
         }
     }
 
@@ -290,16 +251,11 @@ mod tests {
         }
     }
 
-    fn at(n: u8) -> Id {
-        Id::from_bytes([n; 32])
-    }
-
-    /// For the front desk 9.
     fn line(n: u8) -> String {
         let device = Id::from_bytes([n; 32]);
         format!(
             "{}\n",
-            json!({"id": 1, "do": "admin_ban", "desk": at(9), "device": device, "banned": true})
+            json!({"id": 1, "do": "admin_ban", "device": device, "banned": true})
         )
     }
 
@@ -307,26 +263,21 @@ mod tests {
     fn only_what_an_administrator_asked_for_is_granted() {
         let grants = Grants::default();
         grants.reader(false)(line(1).as_bytes());
-        assert!(!grants.allow(&at(9), &ban(1)));
+        assert!(!grants.allow(&ban(1)));
 
         let mut read = grants.reader(true);
         let text = format!("{}{}", json!({"id": 1, "do": "hello", "protocol": 2}), "\n") + &line(2);
         for byte in text.as_bytes() {
-            assert!(!grants.allow(&at(9), &ban(2)));
+            assert!(!grants.allow(&ban(2)));
             read(&[*byte]);
         }
-        assert!(grants.allow(&at(9), &ban(2)) && grants.allow(&at(9), &ban(2)));
-        assert!(!grants.allow(&at(9), &ban(3)));
+        assert!(grants.allow(&ban(2)) && grants.allow(&ban(2)));
+        assert!(!grants.allow(&ban(3)));
         let other_way = RegistryChange::Ban {
             device: Id::from_bytes([2; 32]),
             banned: false,
         };
-        assert!(!grants.allow(&at(9), &other_way));
-        assert!(!grants.allow(&at(8), &ban(2)), "another front desk");
-        let rules = json!({"id": 1, "do": "desk_rules", "desk": at(9), "invites_let_in": false});
-        read(format!("{rules}\n").as_bytes());
-        assert!(grants.allow(&at(9), &RegistryChange::InvitesLetIn(false)));
-        assert!(!grants.allow(&at(9), &RegistryChange::InvitesLetIn(true)));
+        assert!(!grants.allow(&other_way));
     }
 
     /// What a taken-over internet part would try. Its process is tried in tests/sandbox.rs.
@@ -335,7 +286,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let keys = Arc::new(crate::keys::ProtectedKeys(dir.path().into()));
         let vault = LocalVault::open(dir.path(), keys).unwrap();
-        vault.load().unwrap();
+        let alan = vault.create_alan_key().unwrap();
         let guard = Guard {
             vault,
             adapter: Box::new(|_, _| panic!("no adapter without the internet part")),
@@ -351,45 +302,28 @@ mod tests {
             answer.map_err(|e| serde_json::to_value(e).unwrap())
         };
 
-        let desk = json!({"id": at(9), "address": "https://desk.example"});
+        let desk = json!({"id": Id::from_bytes([9; 32]), "address": "https://desk.example"});
         let (room, _): (Id, String) =
-            serde_json::from_value(ask(json!({"create_room_key": desk.clone()})).unwrap()).unwrap();
+            serde_json::from_value(ask(json!({"create_room_key": desk})).unwrap()).unwrap();
         assert_eq!(ask(json!({"has_room_key": room})).unwrap(), true);
         let given = ask(json!("load")).unwrap();
         let fields: Vec<_> = given.as_object().unwrap().keys().cloned().collect();
         assert_eq!(fields, ["device", "rooms", "settings"]);
 
-        // An owner key signs nothing but what an administrator asked for, and this device as an owner.
-        let (owner, _): (Id, String) =
-            serde_json::from_value(ask(json!({"create_owner_key": desk.clone()})).unwrap()).unwrap();
-        let not_allowed = json!({"store": {"refused": "not_allowed"}});
-        let registry =
-            |change: Value| json!({"sign_registry": {"desk": at(9), "change": change, "on_top_of": null}});
-        ask(registry(json!("join"))).unwrap();
-        for wrong in [json!(ban(1)), json!({"invites_let_in": false})] {
-            assert_eq!(ask(registry(wrong)).unwrap_err(), not_allowed);
-        }
-        guard.grants.reader(false)(line(1).as_bytes());
-        assert!(ask(registry(json!(ban(1)))).is_err());
+        // The Alan key signs nothing but what an administrator asked for.
+        let change = json!({"sign_registry": {"change": ban(1), "on_top_of": null}});
+        assert_eq!(
+            ask(change.clone()).unwrap_err(),
+            json!({"store": {"refused": "not_allowed"}})
+        );
         guard.grants.reader(true)(line(1).as_bytes());
-        ask(registry(json!(ban(1)))).unwrap();
-        assert!(ask(registry(json!(ban(2)))).is_err());
-        let content = r#"{"format":3,"version":9,"owners":[],"creators":[],"no_creators":[],"banned":[]}"#;
-        for key in [owner, room] {
-            let sign = json!({"sign": {"room": key, "kind": "registry", "payload": content}});
-            assert!(ask(sign).is_err());
+        ask(change).unwrap();
+        let other = json!({"sign_registry": {"change": ban(2), "on_top_of": null}});
+        assert!(ask(other).is_err());
+        let registry = r#"{"format":3,"version":9,"creators":[],"banned":[]}"#;
+        for key in [alan, room] {
+            assert!(ask(json!({"sign": {"room": key, "kind": "registry", "payload": registry}})).is_err());
         }
-        // Nor can another key take its place.
-        assert!(ask(json!({"create_owner_key": desk})).is_err());
-        let other = vec![1; 32];
-        assert!(ask(json!({"restore_owner_key": {"desk": at(9), "key": other}})).is_err());
-        let pass = |days: u64, uses: u64| {
-            let expires = alan_net::util::unix_now() + days * 24 * 3600;
-            let terms = json!({"pass": at(1), "uses": uses, "expires": expires, "create": true});
-            ask(json!({"sign_pass": {"desk": at(9), "terms": terms}}))
-        };
-        assert!(pass(31, 1).is_err() && pass(1, 51).is_err() && pass(1, 0).is_err());
-        assert_eq!((0..100).filter(|_| pass(30, 50).is_ok()).count(), 20);
 
         let open = |ip: &str| ask(json!({"open_adapter": ip})).unwrap_err().to_string();
         for ip in [
@@ -425,8 +359,8 @@ mod tests {
     #[test]
     fn nothing_else_can_be_asked() {
         for wrong in [
-            json!("owner_key"),
-            json!({"read_key": "owner"}),
+            json!("alan_key"),
+            json!({"read_key": "alan"}),
             json!({"sign": {"room": "x", "kind": "room", "payload": ""}}),
             json!({"load": null, "also": 1}),
         ] {

@@ -10,7 +10,6 @@
 mod common;
 
 use std::{
-    collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -18,17 +17,8 @@ use std::{
     time::Duration,
 };
 
-use alan_core::{
-    Id, Secret,
-    code::{Code, InviteCode},
-    documents::Join,
-    envelope::Signed,
-    rooms::Rooms,
-};
-use alan_net::{
-    daemon::Failure,
-    util::{fill, new_secret, unix_now},
-};
+use alan_core::{Id, Secret, code::InviteCode, documents::Join, envelope::Signed, rooms::Rooms};
+use alan_net::util::{fill, new_secret, unix_now};
 use common::{Device, World, connected, dial, frame, twins, until};
 use serde_json::{Value, json};
 use tokio::{
@@ -40,81 +30,18 @@ fn world() -> World {
     World::new(&std::env::var("ALAN_TEST_CONTROL").expect("ALAN_TEST_CONTROL is not set"))
 }
 
-/// Which is not to be disturbed by a front desk that takes no invites for a while.
-static SECOND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn second_world() -> World {
-    World::new(&std::env::var("ALAN_TEST_CONTROL_2").expect("ALAN_TEST_CONTROL_2 is not set"))
-}
-
-/// The code, but over the address that this world uses, which can be a tap's.
-fn over(world: &World, code: &str) -> String {
-    let mut code = Code::parse(code).unwrap();
-    match &mut code {
-        Code::Setup { desk, .. } | Code::OwnerBackup { desk, .. } => desk.address = world.desk.clone(),
-        Code::Pass(pass) => pass.desk.address = world.desk.clone(),
-        _ => panic!("{code:?}"),
-    }
-    code.link()
-}
-
-/// An owner of the front desk. The first one sets it up, and the others come with its backup code.
+/// `n` is one of those that `harness/worker.mjs` makes admins of the service.
 async fn creator(world: &World, n: u8) -> Device {
-    static BACKUPS: tokio::sync::Mutex<BTreeMap<Id, String>> = tokio::sync::Mutex::const_new(BTreeMap::new());
     let creator = world.device(Secret::from_bytes(&[n; 32]));
-    let (link, desk) = setup_link(world);
-    let mut backups = BACKUPS.lock().await;
-    let code = match backups.get(&desk) {
-        Some(backup) => over(world, backup),
-        None => link,
-    };
-    let added = creator
-        .ask(json!({"do": "add_desk", "code": code}))
-        .await
-        .unwrap();
-    assert_eq!(added["desk"], json!(desk));
-    if let Some(backup) = added["backup"].as_str() {
-        backups.insert(desk, backup.into());
-    }
+    let folder = creator.folder.path();
+    std::fs::write(
+        folder.join("alan.key"),
+        data_encoding::HEXLOWER.encode(&world.alan.to_bytes()),
+    )
+    .unwrap();
+    let allow = json!({"do": "admin_creators", "device": creator.id, "allowed": true});
+    creator.ask(allow).await.unwrap();
     creator
-}
-
-/// As `harness/worker.mjs` has written it, and the key of the front desk.
-fn setup_link(world: &World) -> (String, Id) {
-    let real = match world.desk.as_str() {
-        second if Ok(second.into()) == std::env::var("ALAN_TEST_CONTROL_2") => second.to_string(),
-        _ => std::env::var("ALAN_TEST_CONTROL").unwrap(),
-    };
-    let port = real.rsplit(':').next().unwrap();
-    let link = std::fs::read_to_string(format!("../../harness/run/worker-{port}/setup-link")).unwrap();
-    (over(world, &link), Code::parse(&link).unwrap().desk().id)
-}
-
-fn desk_of(device: &Device) -> Value {
-    json!(device.book().desks()[0].id)
-}
-
-async fn add(world: &World, code: &str) -> (Device, Result<Value, Failure>) {
-    let device = world.device(new_secret());
-    let added = device.ask(json!({"do": "add_desk", "code": code})).await;
-    (device, added)
-}
-
-async fn pass(owner: &Device, uses: u32, create: bool, note: &str) -> (Value, String) {
-    let asked = json!({
-        "do": "make_pass", "desk": desk_of(owner), "name": "Pangolindesk", "uses": uses, "days": 7,
-        "create": create, "note": note,
-    });
-    let made = owner.ask(asked).await.unwrap();
-    (made["pass"].clone(), made["link"].as_str().unwrap().into())
-}
-
-async fn passes(owner: &Device) -> Vec<Value> {
-    let asked = json!({"do": "passes", "desk": desk_of(owner)});
-    owner.ask(asked).await.unwrap()["passes"]
-        .as_array()
-        .unwrap()
-        .clone()
 }
 
 async fn room(creator: &Device, name: &str) -> Id {
@@ -150,7 +77,7 @@ fn listed(device: &Device, room: &Id) -> usize {
     with_room(device, room, |_, r| r.member_list().unwrap().members.len())
 }
 
-fn code(result: Result<Value, Failure>) -> String {
+fn code(result: Result<Value, alan_net::daemon::Failure>) -> String {
     result.unwrap_err().code
 }
 
@@ -246,10 +173,7 @@ async fn the_life_of_a_room() {
     let protected = json!({"do": "remove_member", "room": home, "device": one.id});
     assert_eq!(code(one.ask(protected).await), "protected");
 
-    let overview = one
-        .ask(json!({"do": "admin_overview", "desk": desk_of(&one)}))
-        .await
-        .unwrap();
+    let overview = one.ask(json!({"do": "admin_overview"})).await.unwrap();
     let shown = overview["rooms"]
         .as_array()
         .unwrap()
@@ -257,11 +181,7 @@ async fn the_life_of_a_room() {
         .find(|r| r["id"] == home.to_string());
     assert_eq!(shown.unwrap()["members"], 2);
     assert_eq!(
-        code(
-            three
-                .ask(json!({"do": "admin_overview", "desk": desk_of(&three)}))
-                .await
-        ),
+        code(three.ask(json!({"do": "admin_overview"})).await),
         "not_allowed"
     );
     one.ask(json!({"do": "delete_room", "room": home})).await.unwrap();
@@ -474,8 +394,8 @@ async fn a_member_who_was_offline_during_a_removal() {
 #[ignore]
 async fn two_front_desks_at_once() {
     let first = world();
-    let _alone = SECOND.lock().await;
-    let mut second = second_world();
+    let mut second =
+        World::new(&std::env::var("ALAN_TEST_CONTROL_2").expect("ALAN_TEST_CONTROL_2 is not set"));
     second.lookup = first.lookup.clone();
     let one = creator(&first, 17).await;
     let host = creator(&second, 17 + 1).await;
@@ -719,11 +639,6 @@ async fn the_front_desk_sees_no_name() {
     one.ask(json!({"do": "remove_member", "room": home, "device": three.id}))
         .await
         .unwrap();
-    let (_, by_pass) = pass(&one, 2, true, "Narwhalnote").await;
-    let (four, added) = add(&world, &by_pass).await;
-    added.unwrap();
-    assert_eq!(four.now().await["desks"][0]["name"], "Pangolindesk");
-    assert_eq!(passes(&one).await[0]["note"], "Narwhalnote");
     // The friends have it all.
     let shown = two.state().to_string();
     until(5, "two sees the new name", || {
@@ -781,8 +696,6 @@ async fn the_front_desk_sees_no_name() {
         "ibexrelay",
         "ocelothome",
         "yakfriend",
-        "narwhalnote",
-        "pangolindesk",
     ] {
         for (file, all) in &kept {
             assert!(!finds(all, name), "{name} in {file}");
@@ -791,12 +704,6 @@ async fn the_front_desk_sees_no_name() {
     }
     // Nor the invites' keys, which would open all of it.
     let code = InviteCode::parse(&link).unwrap();
-    let key = data_encoding::HEXLOWER.encode(&code.key.to_bytes());
-    assert!(!kept.iter().any(|(_, all)| finds(all, &key)) && !said.iter().any(|all| finds(all, &key)));
-    // Nor the key of a pass.
-    let Ok(Code::Pass(code)) = Code::parse(&by_pass) else {
-        panic!()
-    };
     let key = data_encoding::HEXLOWER.encode(&code.key.to_bytes());
     assert!(!kept.iter().any(|(_, all)| finds(all, &key)) && !said.iter().any(|all| finds(all, &key)));
 }
@@ -841,214 +748,5 @@ async fn connections_that_break_all_the_time() {
     until(70, "both have all", || sites(&one) == 5 && sites(&two) == 5).await;
     let versions = |d: &Device| with_room(d, &home, |_, r| r.versions());
     until(70, "of the same version", || versions(&one) == versions(&two)).await;
-    one.ask(json!({"do": "delete_room", "room": home})).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn passes_let_in_as_many_as_they_say() {
-    let world = world();
-    let one = creator(&world, 21).await;
-    let (id, link) = pass(&one, 1, true, "for Ana").await;
-    let (two, added) = add(&world, &link).await;
-    assert_eq!(added.unwrap(), json!({"desk": desk_of(&one)}));
-    let shown = two.now().await["desks"][0].clone();
-    assert_eq!(shown["name"], "Pangolindesk");
-    assert_eq!((&shown["create"], &shown["owner"]), (&json!(true), &json!(false)));
-    let read = two.ask(json!({"do": "read_code", "text": link})).await.unwrap();
-    assert_eq!(read["words"], shown["words"]);
-    assert_eq!((&read["kind"], &read["known"]), (&json!("pass"), &json!(true)));
-    room(&two, "from-a-pass").await;
-    // The same device again takes no second use, and nobody else gets the first.
-    two.ask(json!({"do": "add_desk", "code": link})).await.unwrap();
-    let (late, refused) = add(&world, &link).await;
-    assert_eq!(code(refused), "not_let_in");
-    assert_eq!(late.now().await["desks"], json!([]));
-    let listed = |all: Vec<Value>| all.into_iter().find(|p| p["pass"] == id);
-    let shown = listed(passes(&one).await).unwrap();
-    assert_eq!((&shown["used"], &shown["note"]), (&json!(1), &json!("for Ana")));
-
-    // Withdrawn, never known, and of another front desk: the same answer to all that reach this one.
-    let (id, link) = pass(&one, 5, false, "").await;
-    let close = json!({"do": "close_pass", "desk": desk_of(&one), "pass": id});
-    assert_eq!(code(two.ask(close.clone()).await), "not_allowed");
-    one.ask(close).await.unwrap();
-    assert_eq!(code(add(&world, &link).await.1), "not_let_in");
-    let Ok(Code::Pass(mut other)) = Code::parse(&link) else {
-        panic!()
-    };
-    other.key = new_secret();
-    assert_eq!(
-        code(add(&world, &Code::Pass(other.clone()).link()).await.1),
-        "not_let_in"
-    );
-    other.desk.id = new_secret().id();
-    assert_eq!(code(add(&world, &Code::Pass(other).link()).await.1), "not_let_in");
-
-    // A pass without the right to create rooms gives none.
-    let (_, link) = pass(&one, 1, false, "").await;
-    let (three, added) = add(&world, &link).await;
-    added.unwrap();
-    let asked = json!({"do": "create_room", "name": "none"});
-    assert_eq!(code(three.ask(asked).await), "not_allowed");
-    let make = json!({
-        "do": "make_pass", "desk": desk_of(&three), "name": "x", "uses": 1, "days": 1, "create": true, "note": "",
-    });
-    assert_eq!(code(three.ask(make).await), "not_allowed");
-    three
-        .ask(json!({"do": "forget_desk", "desk": desk_of(&three)}))
-        .await
-        .unwrap();
-    assert_eq!(three.now().await["desks"], json!([]));
-    let forget = json!({"do": "forget_desk", "desk": desk_of(&two)});
-    assert_eq!(code(two.ask(forget).await), "has_rooms");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn one_of_two_gets_the_last_use() {
-    let world = world();
-    let one = creator(&world, 22).await;
-    for _ in 0..3 {
-        let (_, link) = pass(&one, 1, false, "").await;
-        let ((_, a), (_, b)) = tokio::join!(add(&world, &link), add(&world, &link));
-        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
-        assert_eq!(code(if a.is_ok() { b } else { a }), "not_let_in");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn owners_change_the_registry_at_once() {
-    let world = world();
-    let (one, two) = (creator(&world, 23).await, creator(&world, 24).await);
-    // The setup link is over for everybody, also for an owner.
-    let (link, desk) = setup_link(&world);
-    assert_eq!(code(add(&world, &link).await.1), "setup_over");
-    let again = one.ask(json!({"do": "add_desk", "code": link})).await;
-    assert_eq!(code(again), "setup_over");
-    let wrong = Code::OwnerBackup {
-        key: new_secret(),
-        desk: alan_core::desk::Desk {
-            id: desk,
-            address: world.desk.clone(),
-        },
-    };
-    let (stranger, refused) = add(&world, &wrong.encode()).await;
-    assert_eq!(code(refused), "not_allowed");
-    assert_eq!(stranger.now().await["desks"], json!([]));
-
-    let (_, link) = pass(&one, 4, false, "").await;
-    let mut friends = Vec::new();
-    for _ in 0..4 {
-        let (friend, added) = add(&world, &link).await;
-        added.unwrap();
-        friends.push(friend);
-    }
-    let allow = |id: Id| json!({"do": "admin_creators", "desk": desk, "device": id, "allowed": true});
-    let ban = |id: Id| json!({"do": "admin_ban", "desk": desk, "device": id, "banned": true});
-    let done = tokio::join!(
-        one.ask(allow(friends[0].id)),
-        two.ask(allow(friends[1].id)),
-        one.ask(ban(friends[2].id)),
-        two.ask(ban(friends[3].id)),
-    );
-    for result in [done.0, done.1, done.2, done.3] {
-        result.unwrap();
-    }
-    let all = two
-        .ask(json!({"do": "admin_overview", "desk": desk}))
-        .await
-        .unwrap();
-    for (n, friend) in friends.iter().enumerate() {
-        let devices = all["devices"].as_array().unwrap();
-        let shown = devices.iter().find(|d| d["id"] == json!(friend.id)).unwrap();
-        assert_eq!(
-            (&shown["creator"], &shown["banned"]),
-            (&json!(n < 2), &json!(n > 1))
-        );
-    }
-    room(&friends[0], "allowed").await;
-    let (_, link) = pass(&one, 4, false, "").await;
-    let back = friends[2].ask(json!({"do": "add_desk", "code": link})).await;
-    assert_eq!(code(back), "not_let_in");
-    assert_eq!(code(one.ask(ban(one.id)).await), "protected");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn a_front_desk_that_takes_no_invites() {
-    let _alone = SECOND.lock().await;
-    let world = second_world();
-    let one = creator(&world, 25).await;
-    let home = room(&one, "home").await;
-    let let_in = |yes: bool| json!({"do": "desk_rules", "desk": desk_of(&one), "invites_let_in": yes});
-    one.ask(let_in(false)).await.unwrap();
-    until(3, "it is shown", || {
-        one.state()["desks"][0]["invites_let_in"] == false
-    })
-    .await;
-    let link = invite(&one, &home).await;
-    let two = world.device(new_secret());
-    let join = json!({"do": "join", "code": link});
-    assert_eq!(code(two.ask(join.clone()).await), "pass_needed");
-    let (_, by_pass) = pass(&one, 1, false, "").await;
-    two.ask(json!({"do": "add_desk", "code": by_pass})).await.unwrap();
-    two.ask(join).await.unwrap();
-    one.ask(let_in(true)).await.unwrap();
-    friend(&world, &invite(&one, &home).await, "Three").await;
-    one.ask(json!({"do": "delete_room", "room": home})).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn a_room_comes_back_from_its_backup_code() {
-    let world = world();
-    let one = creator(&world, 26).await;
-    let made = one
-        .ask(json!({"do": "create_room", "name": "attic"}))
-        .await
-        .unwrap();
-    let (home, backup): (Id, _) = (made["room"].as_str().unwrap().parse().unwrap(), &made["backup"]);
-    let two = friend(&world, &invite(&one, &home).await, "Two").await;
-    two.on().await;
-    one.on().await;
-    until(15, "two is listed", || listed(&one, &home) == 2).await;
-
-    // One that the front desk has never seen, and one that was removed from the room.
-    let new = world.device(new_secret());
-    let restore = json!({"do": "restore_room", "code": backup});
-    assert_eq!(new.ask(restore.clone()).await.unwrap()["room"], json!(home));
-    let shown = new.now().await["rooms"][0].clone();
-    assert_eq!(
-        (&shown["name"], &shown["role"]),
-        (&json!("attic"), &json!("owner"))
-    );
-    assert_eq!(shown["members"].as_array().unwrap().len(), 3);
-    until(5, "two sees it", || listed(&two, &home) == 3).await;
-    one.ask(json!({"do": "remove_member", "room": home, "device": two.id}))
-        .await
-        .unwrap();
-    until(5, "two is out", || two.state()["rooms"][0]["dead"] == true).await;
-    two.ask(restore).await.unwrap();
-    until(5, "it is back", || listed(&one, &home) == 3).await;
-    two.ask(json!({"do": "rules", "room": home, "name": "loft"}))
-        .await
-        .unwrap();
-    until(5, "with the key of the room", || {
-        one.state()["rooms"][0]["name"] == "loft"
-    })
-    .await;
-
-    let wrong = Code::RoomBackup {
-        key: new_secret(),
-        desk: Code::parse(backup.as_str().unwrap()).unwrap().desk().clone(),
-    };
-    let nobody = world.device(new_secret());
-    let refused = nobody
-        .ask(json!({"do": "restore_room", "code": wrong.encode()}))
-        .await;
-    assert_eq!(code(refused), "not_allowed");
-    assert_eq!(nobody.now().await["rooms"], json!([]));
     one.ask(json!({"do": "delete_room", "room": home})).await.unwrap();
 }

@@ -35,35 +35,7 @@ fn every_request_of_the_window_is_understood() {
             label: "OpenTTD".into(),
         },
         Asked::Unhost { game: uuid() },
-        Asked::CreateRoom {
-            name: "home".into(),
-            desk: None,
-        },
-        Asked::CreateRoom {
-            name: "home".into(),
-            desk: Some(id()),
-        },
-        Asked::ReadCode { text: "text".into() },
-        Asked::AddDesk { code: "code".into() },
-        Asked::RestoreRoom { code: "code".into() },
-        Asked::ForgetDesk { desk: id() },
-        Asked::MakePass {
-            desk: id(),
-            name: "Desk of friends".into(),
-            uses: 1,
-            days: 7,
-            create: false,
-            note: "".into(),
-        },
-        Asked::ClosePass {
-            desk: id(),
-            pass: id(),
-        },
-        Asked::Passes { desk: id() },
-        Asked::DeskRules {
-            desk: id(),
-            invites_let_in: false,
-        },
+        Asked::CreateRoom { name: "home".into() },
         Asked::Rules(Rules {
             room: id(),
             name: None,
@@ -110,14 +82,12 @@ fn every_request_of_the_window_is_understood() {
             on: true,
             url: "http://pc.example:3340".into(),
         },
-        Asked::AdminOverview { desk: id() },
+        Asked::AdminOverview {},
         Asked::AdminCreators {
-            desk: id(),
             device: id(),
             allowed: true,
         },
         Asked::AdminBan {
-            desk: id(),
             device: id(),
             banned: true,
         },
@@ -165,18 +135,6 @@ async fn the_state_has_every_field() {
         "rooms",
     ];
     assert_eq!(keys(state), all);
-    let desk = [
-        "address",
-        "create",
-        "id",
-        "invites_let_in",
-        "name",
-        "owner",
-        "up",
-        "words",
-    ];
-    assert_eq!(keys(&state["desks"][0]), desk);
-    assert_eq!(state["desks"][0]["name"], Value::Null);
     let room = &state["rooms"][0];
     let all = [
         "dead", "desk", "expires", "hosted", "id", "invites", "may", "members", "name", "on", "role",
