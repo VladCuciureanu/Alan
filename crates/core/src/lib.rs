@@ -17,6 +17,7 @@ pub mod request;
 pub mod rooms;
 pub mod sealed;
 pub mod text;
+pub mod words;
 
 pub use builders::{NewRoom, RulesChange};
 pub use error::{Refused, Result};

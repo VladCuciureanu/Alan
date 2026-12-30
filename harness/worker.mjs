@@ -1,33 +1,32 @@
-// Runs a front desk on this PC for tests, with the public keys that the tests use.
+// Runs a front desk on this PC for tests.
 //
-//     node worker.mjs [port] [Alan key] [admin ids]
+//     node worker.mjs [port]
 //
-// Its data goes to harness/run/, which Git ignores, and starts empty.
+// Its data goes to harness/run/, which Git ignores, and starts empty. So does the link that makes somebody its owner:
+// harness/run/worker-<port>/setup-link. The key in it is public knowledge, 32 times the same byte.
 import { spawn } from 'node:child_process'
-import { createPrivateKey, createPublicKey } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { newSetup, setupLink, waitForDesk } from '../worker/scripts/link.mjs'
 
-const [port = '8791', alan, admins] = process.argv.slice(2)
+const [port = '8791'] = process.argv.slice(2)
 const folder = fileURLToPath(new URL('../worker/', import.meta.url))
 const data = fileURLToPath(new URL(`run/worker-${port}`, import.meta.url))
 if (!process.env.KEEP) rmSync(data, { recursive: true, force: true })
-// The tests' keys are public knowledge: 32 times the same byte. The front desk gets their public halves.
-const publicHalf = (byte) => {
-  const pkcs8 = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, byte)])
-  const key = createPublicKey(createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' }))
-  return key.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex')
-}
-const testAlan = publicHalf(2)
-const testAdmins = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map(publicHalf).join(',')
+mkdirSync(data, { recursive: true })
+const { secret, setting } = newSetup(Buffer.alloc(32, 2))
 const wrangler = fileURLToPath(new URL('../worker/node_modules/wrangler/bin/wrangler.js', import.meta.url))
 const child = spawn(
   process.execPath,
   [
     wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', port, '--persist-to', data, '--show-interactive-dev-session=false',
-    '--var', `ALAN_KEY:${alan ?? testAlan}`, '--var', `ADMIN_IDS:${admins ?? testAdmins}`,
+    '--var', `SETUP:${setting}`,
   ],
   { cwd: folder, stdio: 'inherit', env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } },
 )
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill())
 child.on('exit', (code) => process.exit(code ?? 1))
+const address = `http://127.0.0.1:${port}`
+const about = await waitForDesk(address, 60)
+if (about) writeFileSync(`${data}/setup-link`, setupLink(about.desk, secret, address))
+console.log(about ? `Setup link: ${data}/setup-link` : 'The front desk does not answer.')

@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 use crate::{Refused, Result, envelope::signed_bytes};
 
-/// A public key: of a device, a room, an invite, or Alan. For iroh: `EndpointId::from_bytes(id.as_bytes())`.
+/// A public key: of a device, a room, an invite, a pass, a front desk or its owner. For iroh: `EndpointId::from_bytes(id.as_bytes())`.
 ///
 /// Holding one does not mean that the bytes are a usable key; `verify` and iroh find that out.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,7 +95,7 @@ impl Signer for Secret {
     }
 }
 
-/// A secret key: of a device, a room, an invite, or Alan. The caller supplies the random bytes.
+/// A secret key: of a device, a room, an invite, a pass, a front desk or its owner. The caller supplies the random bytes.
 #[derive(Clone)]
 pub struct Secret(SigningKey);
 

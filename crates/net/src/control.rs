@@ -15,7 +15,7 @@ use std::{
 use alan_core::{
     Id, Refused, Secret,
     code::InviteCode,
-    desk::{Desk, check_address, check_hello, is_on_this_pc, is_public},
+    desk::{Desk, check_address, check_hello, is_on_this_pc, is_public, pass_proof, setup_proof},
     documents::{FORMAT, check_relay},
     envelope::Envelope,
     request,
@@ -110,16 +110,43 @@ fn lost(why: &str) -> DeskError {
     DeskError::Down(why.into())
 }
 
+/// With what a device asks to be let in that a front desk does not know.
+#[derive(Clone, Copy)]
+pub enum Shown<'a> {
+    Nothing,
+    /// Also the key of a room itself, as if it were an invite.
+    Invite(&'a InviteCode),
+    Pass(&'a Secret),
+    Setup(&'a Secret),
+    /// The proof that the vault makes.
+    Owner(&'a str),
+}
+
+/// What a front desk allows this device.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Rights {
+    /// To create rooms there.
+    #[serde(default)]
+    pub create: bool,
+    /// All that its owner may.
+    #[serde(default)]
+    pub owner: bool,
+    /// Whether an invite of this device is enough for somebody who is new there.
+    #[serde(default = "yes")]
+    pub invites_let_in: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
 /// The first thing that a front desk says.
 #[derive(Debug, Clone)]
 pub struct Hello {
     pub desk: Id,
     /// For rooms that have none of their own.
     pub relay: Option<RelayUrl>,
-    /// Whether this device may create rooms there.
-    pub create: bool,
-    /// Whether this device is its owner's.
-    pub owner: bool,
+    pub rights: Rights,
 }
 
 /// What a front desk says without being asked.
@@ -138,9 +165,7 @@ pub enum News {
     Closed {
         room: Id,
     },
-    Rights {
-        create: bool,
-    },
+    Rights(Rights),
 }
 
 pub type Hear = dyn Fn(&Id, News) + Send + Sync;
@@ -157,9 +182,7 @@ pub struct Standing {
 /// One front desk. Connects when something is to be asked, and ends the connection when nobody needs it.
 pub struct Line {
     device: Secret,
-    pub address: String,
-    /// `None` until the first answer of a front desk that nobody has told us the key of.
-    key: Mutex<Option<Id>>,
+    pub desk: Desk,
     client: Client,
     hear: Arc<Hear>,
     session: tokio::sync::Mutex<Option<mpsc::Sender<Call>>>,
@@ -196,11 +219,11 @@ pub fn check(address: &str, on_this_pc: bool) -> std::result::Result<(), Refused
 }
 
 impl Line {
-    /// `address` must have been checked.
-    pub fn new(address: &str, key: Option<Id>, device: Secret, hear: Arc<Hear>) -> Any<Self> {
+    /// The address must have been checked.
+    pub fn new(desk: Desk, device: Secret, hear: Arc<Hear>) -> Any<Self> {
         // An error only says that somebody has chosen one already.
         let _ = (*iroh_relay::tls::default_provider()).clone().install_default();
-        let here = is_on_this_pc(address);
+        let here = is_on_this_pc(&desk.address);
         let mut client = Client::builder()
             .http1_only()
             .no_proxy()
@@ -212,8 +235,7 @@ impl Line {
         }
         Ok(Line {
             device,
-            address: address.into(),
-            key: Mutex::new(key),
+            desk,
             client: client.build().context("cannot use HTTPS")?,
             hear,
             session: Default::default(),
@@ -222,16 +244,6 @@ impl Line {
             recent: Mutex::default(),
             changing: Default::default(),
         })
-    }
-
-    pub fn key(&self) -> Option<Id> {
-        *lock(&self.key)
-    }
-
-    /// `None` until its key is known.
-    pub fn desk(&self) -> Option<Desk> {
-        let address = self.address.clone();
-        self.key().map(|id| Desk { id, address })
     }
 
     pub fn standing(&self) -> watch::Receiver<Standing> {
@@ -245,6 +257,10 @@ impl Line {
     pub fn follow(&self) -> Following {
         self.followers.fetch_add(1, Relaxed);
         Following(self.followers.clone())
+    }
+
+    pub fn has_rights(&self, rights: &Rights) {
+        has_rights(&self.standing, rights);
     }
 
     /// Waits until the connection has ended.
@@ -275,35 +291,50 @@ impl Line {
         }
     }
 
-    /// Makes sure that there is a connection. A device that the front desk does not know shows `invite`.
-    pub async fn connect(&self, invite: Option<&InviteCode>) -> Result<Hello> {
-        self.connected(invite).await.map(|(_, hello)| hello)
+    /// Makes sure that there is a connection. Nothing needs to be shown over one that is open already, except by
+    /// somebody who comes as the owner.
+    pub async fn connect(&self, shown: Shown<'_>) -> Result<Hello> {
+        self.connected(shown).await.map(|(_, hello)| hello)
     }
 
-    async fn connected(&self, invite: Option<&InviteCode>) -> Result<(mpsc::Sender<Call>, Hello)> {
+    /// Ends the connection, and waits for its end.
+    async fn hang_up(&self, session: &mut Option<mpsc::Sender<Call>>) {
+        if session.take().is_some_and(|s| !s.is_closed()) {
+            let mut standing = self.standing();
+            let _ = timeout(TIMEOUT, standing.wait_for(|s| s.hello.is_none())).await;
+        }
+    }
+
+    pub async fn close(&self) {
+        self.hang_up(&mut *self.session.lock().await).await;
+    }
+
+    async fn connected(&self, shown: Shown<'_>) -> Result<(mpsc::Sender<Call>, Hello)> {
         let mut session = self.session.lock().await;
+        if matches!(shown, Shown::Setup(_) | Shown::Owner(_)) {
+            self.hang_up(&mut session).await;
+        }
         if let Some(open) = session.as_ref().filter(|s| !s.is_closed())
             && let Some(hello) = self.hello()
         {
             return Ok((open.clone(), hello));
         }
-        let opened = timeout(TIMEOUT, self.open(invite)).await;
+        let opened = timeout(TIMEOUT, self.open(shown)).await;
         let opened = opened.unwrap_or_else(|_| Err(lost("no answer")));
         let before = self.standing.borrow().trouble.clone();
         let (socket, hello) = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 if before.as_ref() != Some(&e) {
-                    warn!("{}: {e}", self.address);
+                    warn!("{}: {e}", self.desk.address);
                 }
                 self.stand(None, Some(e.clone()));
                 return Err(e);
             }
         };
         if before.is_some() {
-            info!("{} can be reached again", self.address);
+            info!("{} can be reached again", self.desk.address);
         }
-        *lock(&self.key) = Some(hello.desk);
         self.stand(Some(hello.clone()), None);
         let (calls, asked) = mpsc::channel(8);
         let talk = Talk {
@@ -333,7 +364,7 @@ impl Line {
         request["do"] = what.into();
         let mut tries = 0;
         let answer = loop {
-            let (calls, _) = self.connected(None).await?;
+            let (calls, _) = self.connected(Shown::Nothing).await?;
             let (answer, answered) = oneshot::channel();
             let call = Call {
                 request: request.clone(),
@@ -359,8 +390,8 @@ impl Line {
         serde_json::from_value(answer).map_err(|_| lost("the answer makes no sense"))
     }
 
-    async fn open(&self, invite: Option<&InviteCode>) -> Result<(Socket, Hello)> {
-        let url: Url = format!("{}{PATH}", self.address)
+    async fn open(&self, shown: Shown<'_>) -> Result<(Socket, Hello)> {
+        let url: Url = format!("{}{PATH}", self.desk.address)
             .parse()
             .map_err(|_| Refused::BadDesk)?;
         let nonce = random();
@@ -368,10 +399,22 @@ impl Line {
         for (name, value) in request::sign(&self.device, "GET", PATH, unix_now(), &nonce, b"") {
             request = request.header(name, value);
         }
-        if let Some(code) = invite {
-            let proof = request::registration_proof(&code.key, &self.device.id());
-            let shown = format!("{}.{}.{proof}", code.room, code.key.id());
-            request = request.header("Alan-Invite", shown);
+        let (desk, me) = (&self.desk.id, self.device.id());
+        let header = match shown {
+            Shown::Nothing => None,
+            Shown::Invite(code) => {
+                let proof = request::registration_proof(&code.key, &me);
+                Some(("Alan-Invite", format!("{}.{}.{proof}", code.room, code.key.id())))
+            }
+            Shown::Pass(key) => {
+                let proof = pass_proof(key, desk, &me);
+                Some(("Alan-Pass", format!("{}.{proof}", key.id())))
+            }
+            Shown::Setup(key) => Some(("Alan-Owner", format!("setup.{}", setup_proof(key, desk, &me)))),
+            Shown::Owner(proof) => Some(("Alan-Owner", format!("owner.{proof}"))),
+        };
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
         }
         let key = data_encoding::BASE64.encode(&random::<16>());
         let request = request
@@ -391,8 +434,8 @@ impl Line {
         let first = first
             .and_then(|m| m.ok())
             .ok_or_else(|| lost("it said nothing"))?;
-        let on_this_pc = is_on_this_pc(&self.address);
-        let hello = introduced(first.as_text(), self.key(), &self.device.id(), &nonce, on_this_pc)?;
+        let on_this_pc = is_on_this_pc(&self.desk.address);
+        let hello = introduced(first.as_text(), desk, &me, &nonce, on_this_pc)?;
         Ok((socket, hello))
     }
 }
@@ -400,7 +443,7 @@ impl Line {
 /// Checks who has answered.
 fn introduced(
     text: Option<&str>,
-    known: Option<Id>,
+    known: &Id,
     device: &Id,
     nonce: &[u8; 16],
     on_this_pc: bool,
@@ -415,10 +458,8 @@ fn introduced(
         desk: Id,
         sig: String,
         relay: Option<String>,
-        #[serde(default)]
-        create: bool,
-        #[serde(default)]
-        owner: bool,
+        #[serde(flatten)]
+        rights: Rights,
     }
     let text = text.unwrap_or_default();
     let first = serde_json::from_str(text).ok();
@@ -433,9 +474,7 @@ fn introduced(
         });
     }
     let said: Said = serde_json::from_str(text).map_err(|_| lost("the answer makes no sense"))?;
-    if known.is_some_and(|known| known != said.desk)
-        || check_hello(&said.desk, device, nonce, &said.sig).is_err()
-    {
+    if said.desk != *known || check_hello(known, device, nonce, &said.sig).is_err() {
         return Err(DeskError::Changed);
     }
     // It must not lead into the user's network either.
@@ -445,8 +484,7 @@ fn introduced(
     Ok(Hello {
         desk: said.desk,
         relay,
-        create: said.create,
-        owner: said.owner,
+        rights: said.rights,
     })
 }
 
@@ -552,14 +590,16 @@ impl Talk {
             return;
         }
         match serde_json::from_value(value) {
-            Ok(News::Rights { create }) => self.standing.send_modify(|s| {
-                s.hello.iter_mut().for_each(|h| h.create = create);
-            }),
+            Ok(News::Rights(rights)) => has_rights(&self.standing, &rights),
             Ok(news) => (self.hear)(&self.desk, news),
             // Something that a later one has added.
             Err(_) => {}
         }
     }
+}
+
+fn has_rights(standing: &watch::Sender<Standing>, rights: &Rights) {
+    standing.send_modify(|s| s.hello.iter_mut().for_each(|h| h.rights = rights.clone()));
 }
 
 fn answered(answer: Value) -> Result<Value> {
@@ -656,7 +696,11 @@ mod tests {
     use crate::util::new_secret;
 
     fn line() -> Line {
-        Line::new("http://127.0.0.1:9", None, new_secret(), Arc::new(|_, _| {})).unwrap()
+        let desk = Desk {
+            id: new_secret().id(),
+            address: "http://127.0.0.1:9".into(),
+        };
+        Line::new(desk, new_secret(), Arc::new(|_, _| {})).unwrap()
     }
 
     #[test]
@@ -724,41 +768,44 @@ mod tests {
             change(&mut said);
             said.to_string()
         };
-        let check = |text: &str, known| introduced(Some(text), known, &device, &nonce, false);
-        let good = check(&say(&|_| {}), Some(desk.id())).unwrap();
-        assert!(good.desk == desk.id() && !good.create && !good.owner);
-        assert!(check(&say(&|_| {}), None).is_ok());
+        let check = |text: &str, known: &Id| introduced(Some(text), known, &device, &nonce, false);
+        let known = desk.id();
+        let good = check(&say(&|_| {}), &known).unwrap();
+        assert!(good.desk == known && !good.rights.create && !good.rights.owner);
+        assert!(good.rights.invites_let_in);
         assert!(
-            check(&say(&|s| s["news"] = 1.into()), None).is_ok(),
+            check(&say(&|s| s["news"] = 1.into()), &known).is_ok(),
             "later additions"
+        );
+        let nonsense = say(&|s| s["invites_let_in"] = "x".into());
+        assert_eq!(
+            check(&nonsense, &known).unwrap_err(),
+            lost("the answer makes no sense")
         );
 
         let other = new_secret();
-        assert_eq!(
-            check(&say(&|_| {}), Some(other.id())).unwrap_err(),
-            DeskError::Changed
-        );
+        assert_eq!(check(&say(&|_| {}), &other.id()).unwrap_err(), DeskError::Changed);
         // It names the right key without having it, or shows what it said to somebody else.
         let forged = say(&|s| s["sig"] = hello(&other, &device, &nonce).into());
-        assert_eq!(check(&forged, Some(desk.id())).unwrap_err(), DeskError::Changed);
+        assert_eq!(check(&forged, &known).unwrap_err(), DeskError::Changed);
         let old = say(&|s| s["sig"] = hello(&desk, &device, &[8; 16]).into());
-        assert_eq!(check(&old, Some(desk.id())).unwrap_err(), DeskError::Changed);
+        assert_eq!(check(&old, &known).unwrap_err(), DeskError::Changed);
 
         assert_eq!(
-            check(&say(&|s| s["format"] = 4.into()), None).unwrap_err(),
+            check(&say(&|s| s["format"] = 4.into()), &known).unwrap_err(),
             DeskError::Newer
         );
         assert_eq!(
-            check(&say(&|s| s["format"] = 2.into()), None).unwrap_err(),
+            check(&say(&|s| s["format"] = 2.into()), &known).unwrap_err(),
             older_desk()
         );
-        assert_eq!(check(r#"{"kind":"room"}"#, None).unwrap_err(), older_desk());
+        assert_eq!(check(r#"{"kind":"room"}"#, &known).unwrap_err(), older_desk());
         assert_eq!(
-            introduced(None, None, &device, &nonce, false).unwrap_err(),
+            introduced(None, &known, &device, &nonce, false).unwrap_err(),
             older_desk()
         );
 
-        let relay = |url: &'static str| check(&say(&|s| s["relay"] = url.into()), None).unwrap().relay;
+        let relay = |url: &'static str| check(&say(&|s| s["relay"] = url.into()), &known).unwrap().relay;
         assert!(relay("https://relay.example").is_some());
         for near in [
             "http://127.0.0.1:3340",

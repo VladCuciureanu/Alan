@@ -52,7 +52,8 @@ All have `format`. **Sealed** fields are texts that only the members of the room
 | `members` | room key or an admin of the current rules | `room`, `version`, `rules` (version of the rules it was made under), `expires`, `secret`, `room_lock`, `older?`: sealed, `members: [{id, name: sealed, ip_n, lock, only?, machine?}]`, `removed: [device id]`, `closed_invites: [invite key]`, `sites?`: sealed `[{id: uuid, name, device, short?}]` |
 | `invite` | room key, or whoever the rules allow to invite | `room`, `invite` (public key), `expires`, `secret`, `lock`, `label?`: sealed text |
 | `join` | the invite's key | `room`, `invite`, `id`, `name`: sealed, `device_sig`, `machine?` |
-| `registry` | Alan key of the front desk's owner | `version`, `creators: [device id]`, `banned: [device id]`. Only between the owner and the front desk; no room knows it |
+| `registry` | owner key of the front desk | `version`, `owners`, `creators`, `no_creators` and `banned`, each `[device id]`, and `invites_let_in: bool` (missing: yes). Only between the owners and the front desk; no room knows it |
+| `pass` | owner key of the front desk | `pass`, `uses`, `expires`, `create: bool`. See "Joining a front desk" |
 
 - Names of rooms and sites: 1 to 32 of `a-z 0-9 -`, not starting or ending with `-`. Display names: 1 to 32
   characters, no control or text-direction characters.
@@ -215,28 +216,28 @@ address from anybody.
 **No way into the user's network.** An invite is a stranger's text. So Alan refuses addresses with another scheme, with an IP address instead of a name, with a name
 of one label or under `localhost`, `local`, `internal`, `lan`, `home.arpa` and `alan`; follows no redirects; uses no proxy; and
 connects only to public addresses, checked for each address that the name leads to, right before the connection is made. `http://127.0.0.1:<port>` counts only in
-tests: when the front desk that Alan was started with is itself there.
+tests: when `--control` names one there.
 
 **One connection.** `GET /v1/live` becomes a WebSocket, and everything goes over it. So a start costs one request, with one room or thirty.
 
 | Path | |
 |---|---|
 | `GET /v1/live` | the connection |
-| `GET /v1/desk` | unsigned: `{format, desk: its key}` |
+| `GET /v1/desk` | unsigned: `{format, desk: its key, owned: bool}`, `owned` when it has an owner |
 | `GET /v1/health` | unsigned |
-| `GET /i` | the page behind an invite link |
+| `GET /i` | the page behind a link of any kind |
 
 `GET /v1/live` is signed by the device key, in headers: `Alan-Id`, `Alan-Time` (Unix seconds, at most
 120 s off), `Alan-Nonce` (32 hex digits, single use), `Alan-Sig` over
 `"alan/v1/request\0" + METHOD + "\n" + PATH_WITH_QUERY + "\n" + time + "\n" + nonce + "\n" + hex(sha256(body))`. `Alan-Format` is 3; another one gets status 426 and
 `newer_format` or `older_format`. A device that the front desk does not know yet adds `Alan-Invite: <room>.<invite>.<proof>` for a stored, valid and
-unused invite, or is in `ADMIN_IDS`, and is registered with that. `proof` is the invite key's signature over `"alan/v1/device\0"` and the
+unused invite, or one of the headers in "Joining a front desk", and is registered with that. More than one is refused. `proof` is the invite key's signature over `"alan/v1/device\0"` and the
 32 bytes of the device id. An invite is used up by joining, not by registering; it registers at most 3 devices. For a restore with the backup code,
 `<invite>` is the room's id itself and the proof is by the room key.
 
-**First message**, from the front desk: `{"kind":"hello","format":3,"desk":KEY,"sig":S,"relay":url|null,"create":bool,"owner":bool}`. `S` signs
+**First message**, from the front desk: `{"kind":"hello","format":3,"desk":KEY,"sig":S,"relay":url|null,"create":bool,"owner":bool,"invites_let_in":bool}`. `S` signs
 `"alan/v3/desk\0"`, the 32 bytes of the device id and the 16 of the nonce. `relay` is its default relay, `create` whether this device may
-create rooms, `owner` whether it is in `ADMIN_IDS`.
+create rooms, `owner` whether it is in `owners`. Owners may always create rooms.
 
 **Requests** are `{"n": number, "do": NAME, ...}`, answers `{"n": number, "ok": true, ...}` or `{"n": number, "ok": false, "error": code, "message": text}`.
 An answer can come after that of a later request.
@@ -252,14 +253,14 @@ An answer can come after that of a later request.
 | `delete` | `room` | By the device in `created_by`, or the front desk's owner |
 | `restore` | `room`, `proof` | Answer: `docs` of the room, for whoever has its key: `proof` is the room key's signature over `"alan/v3/restore\0"` and the 32 bytes of the device id. Until it ends, this connection may `put` `room`, `rules` and `members` of the room without being a member, so it can write itself into the list |
 | `relay` | `at: {room id: sealed url}` | Where this device can be reached |
-| `registry`, `set_registry` | `doc` | Owner only: who may create rooms, who is blocked |
-| `overview` | | Owner only: rooms and devices, with their `members` and `joins` as plain lists of ids |
+| `registry`, `set_registry` | `doc` | Owner only: the registry |
+| `overview` | | Owner only: rooms, with `members` and `joins` as plain lists of ids, and devices, with `create` |
 
 `open` is 64 hex digits for the invites and joins that are open: SHA-256 over `"alan/v3/open\0"` and, for each invite in the order of its id, the 32 bytes of the invite and
 the 32 of the device that joined with it (zeros without one). If it is equal on both sides, none is sent; else all of them, and `open: true` says so.
 
 **News** from the front desk: `{"kind":"doc","room":id,"doc":document}`, `{"kind":"online","room":id,"at":{device id: sealed url or null}}` with everybody who is connected,
-`{"kind":"closed","room":id}`: deleted, removed or never a member, and `{"kind":"rights","create":bool}` when it changed whether this device may create rooms.
+`{"kind":"closed","room":id}`: deleted, removed or never a member, and `{"kind":"rights","create":bool,"owner":bool,"invites_let_in":bool}` when one of them changed.
 
 **Close codes:** 4400 for a bad message or too many (60 a minute, each up to 600 KiB), 4403 blocked, 4408 silent, 4409 replaced by a newer connection of the same device.
 
@@ -269,36 +270,39 @@ send the rules first, then the list again. After a conflict an admin's app build
 that invite. Deleting an invite stops the front desk only, so the app also puts it into `closed_invites` when the user cancels it. New entries must be devices that registered. A deleted
 room's id is never used again. `limit` also stands for a used-up quota: clients wait and go on with what they have.
 
-Codes: `bad_request`, `bad_signature`, `clock`, `replay`, `not_allowed`, `not_found`, `conflict`, `used`, `expired`, `limit`, `newer_format`, `older_format`.
+Codes: `bad_request`, `bad_signature`, `clock`, `replay`, `not_allowed`, `not_found`, `conflict`, `used`, `expired`, `limit`, `newer_format`, `older_format`, `pass_needed`.
 
 **Sign of life.** Every 50 seconds Alan sends a ping of the WebSocket protocol, which Cloudflare answers without waking the object and does not
 charge. That tells Alan that the line works, and keeps routers from closing it. The front desk cannot see those, so every five minutes the text `ping` follows, answered with `pong`
 without waking it either; 20 of these at most count as one request, about 15 a day for a PC that is always on. Who was silent for 11 minutes is
 closed at the next look, every five minutes. So a PC that vanished counts as connected for at most 16 minutes there; its friends notice it themselves within seconds.
 
-**What it stores:** the documents, of each device its key, when it was first and last seen, the version of its app, the last nonces and what the daily limits need.
+**What it stores:** the documents, of each device its key, when it was first and last seen, the version of its app, the last nonces and what the daily limits need, the registry, and of each pass its terms and the devices that came with it.
 Where somebody is stays with the connection. No internet addresses. All durable state lives in one Durable Object.
 
 **Invite link:** `https://<address of the front desk>/i#<code>`. The code is base32 (Crockford, groups of 5, case-insensitive) of: 1 byte kind (3), 32 bytes room
 id, 32 bytes invite private key, 32 bytes key of the front desk, its address without `https://`, 2 bytes checksum. It stands behind `#`, so no server sees it. The page
-at `/i` explains how to get the app, and opens `alan://join#<code>`. The app also takes the pasted code or link. The code decides, not the link around it.
+at `/i` explains how to get the app, and opens `alan://join#<code>`. A script in the page reads the kind from the code, so the server does not learn it. The app also takes the pasted
+code or link. A link has to lead to the address in its code, else it is refused.
 
 **Backup code:** the same with kind 0x43 and the room's private key, the key of the front desk and its address.
 
 ## Joining a front desk
 
 No program and no installer names a front desk. Alan starts without any, and gets one from a code: an invite, a pass, a setup link or a backup code.
-(`--control` stays for tests and gateways.)
+`--control` is optional, and only makes a front desk on this PC count, for tests. A gateway needs just its invite.
 
 **The owner.** Each front desk has one *owner key*, made on the PC that sets it up and kept in the vault, one for each front desk. It replaces the Alan
-key and the settings `ALAN_KEY` and `ADMIN_IDS`. The registry is signed by it and gets three fields: `owners: [device id]`, the devices that count as owner;
+key and the settings `ALAN_KEY` and `ADMIN_IDS` of earlier versions. The registry is signed by it and has: `owners: [device id]`, the devices that count as owner;
 `invites_let_in: bool`, whether an invite to a room also lets a new device in (missing: yes); and `no_creators: [device id]`, who may not create rooms
-although a pass allows it.
+although a pass allows it. All but `invites_let_in` must be there, even if empty. Allowing a device takes it out of `no_creators`, and forbidding it puts it there.
+Whether invites let in or not, the key of a room does: whoever has it was let in once.
 
 **A pass** lets devices in that the front desk does not know. It has a key of its own; its id is the public half. The document `pass`, signed by the
 owner key, has `pass`, `uses` (1 to 50), `expires` (at most 30 days ahead) and `create: bool`. It says nothing about whom it is for. The front desk
 stores it, counts the devices that came with it, and forgets it 30 days after its end. A device counts once, however often it tries. A device that is
-known already uses a pass only if it gains the right to create rooms by it.
+known already uses a pass only if it gains the right to create rooms by it, and shows it with `use_pass`. A withdrawn pass is no longer listed, but
+remembered as long, so that nobody can store the same one again.
 
 **Codes.** Coded like an invite, with the same checksum, behind `#` in `https://<address>/i#<code>`:
 
@@ -324,39 +328,46 @@ word, in a list of 2048 that never changes. They are for the eye only: no progra
 - `GET /v1/live` from an unknown device takes `Alan-Pass: <pass>.<proof>` instead of `Alan-Invite`. `proof` is the pass key's signature over
   `"alan/v3/pass\0"`, the key of the front desk and the device id, 32 bytes each. For a setup or an owner's backup the header is `Alan-Owner: setup.<proof>`
   or `Alan-Owner: owner.<proof>`, with the domains `"alan/v3/setup\0"` and `"alan/v3/owner\0"`.
+  A connection opened with `setup` can ask for nothing but `setup`.
 - A pass that is wrong, unknown, used up, expired or withdrawn always gets the same answer, status 403 with `not_allowed`, and takes the same way through the program. A valid
   invite gets `pass_needed` if invites do not let in. Unknown devices have at most 20 attempts an hour for each internet address, /64 for IPv6.
 
 | `do` | Fields | Does |
 |---|---|---|
-| `setup` | `owner` (public key), `proof`, `registry` | Once, for a device that came with the setup key: stores the owner key and the first registry. `proof` is the setup key's signature over `"alan/v3/setup\0"`, the key of the front desk and `owner` |
+| `setup` | `owner` (public key), `proof`, `registry` | Once, for a device that came with the setup key: stores the owner key and the first registry. `proof` is the setup key's signature over `"alan/v3/new-owner\0"`, the key of the front desk and `owner`; a domain of its own, so that no proof of a device passes for an owner. Answer: `create`, `owner`, `invites_let_in`. Of two devices at once, the first counts and the other is cut off |
 | `use_pass` | `pass`, `proof` | For a known device that gains the right to create rooms |
-| `set_pass` | `doc` | Owner only. At most 100 open passes |
+| `set_pass` | `doc` | Owner only. At most 100 open passes, and 200 new ones a day |
 | `close_pass` | `pass` | Owner only. Who came with it stays |
 | `passes` | | Owner only: `passes: [{pass, uses, used, expires, create}]` |
 
 **Setting up.** `SETUP` is a setting of the deployment: public setup key, a dot, and the Unix time when it ends, at most one hour after it was made. The script that deploys the
 front desk makes the pair on the hoster's PC, gives the front desk only the public half, waits for `GET /v1/desk`, and prints the setup link. So nobody else can become the
 owner by being first at the address. A front desk that has an owner ignores `SETUP` for good; one without an owner answers `not_allowed` to everybody
-else. Who has the owner's backup code can add a device to `owners`.
+else. Who has the owner's backup code can add a device to `owners`. The script is `npm run setup` in `worker/`, which also updates a front desk.
+
+If the answer to `setup` gets lost, the same link works again on that PC and finds out whether it was done. The backup code is kept in memory until it is shown; if Alan ends before
+that, `add_desk` answers without `backup`.
 
 **Requests of the pipe**
 
 | `do` | Fields | Meaning |
 |---|---|---|
-| `read_code` | `text`: a code, a link, or the content of a file | Says what it is without connecting anywhere: `kind` (`invite`, `pass`, `setup`, `room_backup`, `owner_backup`), `address`, `words`, `name?`, `known: bool` (this front desk is here already). Else the error `bad_code` |
-| `add_desk` | `code`: pass, setup or owner's backup | Answer: `desk`, and for a setup `backup`, the owner's backup code, shown once |
-| `restore_room` | `code` | Answer: `room` |
-| `forget_desk` | `desk` | Only without rooms there, else `has_rooms`; and not where this device is the only owner, else `only_owner` |
+| `read_code` | `text`: a code, a link, or the content of a file | Says what it is without connecting anywhere: `kind` (`invite`, `pass`, `setup`, `room_backup`, `owner_backup`), `address`, `words`, `name?`, `known: bool` (this front desk is here already). Else the error `bad_code`, or `newer_format`, `older_format` or `bad_desk` |
+| `add_desk` | `code`: pass, setup or owner's backup | Answer: `desk`, and for a setup `backup`, the owner's backup code, shown once. Errors: `not_let_in` for a pass, `setup_over`, `not_allowed` for an owner's backup, `bad_request` for codes of rooms |
+| `restore_room` | `code` | Answer: `room`. Writes this device into the list, also if it was removed, and makes it the room's creator if it may create rooms there |
+| `forget_desk` | `desk` | Only without rooms there, else `has_rooms`; and not where this device is the only owner, else `only_owner`. Deletes the owner key and the notes here. For an owner, the front desk has to answer, unless another key answers at its address or it has blocked this device |
 | `make_pass` | `desk`, `name`, `uses`, `days`, `create`, `note` | Owner. Answer: `pass`, `link`, shown once. `note` stays on this PC |
 | `close_pass` | `desk`, `pass` | Owner |
 | `passes` | `desk` | Owner. Answer: `passes: [{pass, note, uses, used, expires, create}]` |
 | `desk_rules` | `desk`, `invites_let_in` | Owner, with elevated admin rights like the other changes of the registry |
 
 `join` stays for invites, and adds their front desk. `admin_overview`, `admin_creators` and `admin_ban` get a field `desk`. `create_room` without `desk` works while exactly one front
-desk allows it, else `which_desk`. Making a pass needs no elevation: it lets somebody into the front desk, not into a room. The guard still signs
-a pass only in the shape above, and at most 20 an hour.
+desk allows it, else `which_desk`. An owner cannot ban the own device (`protected`). Making a pass needs no elevation: it lets somebody into the front desk, not into a room. The guard still signs
+a pass only in the shape above, and at most 20 an hour, counted since the service started.
 
+A front desk that came with an invite goes when this device has left its last room there. One that came with a pass, or that this device owns, stays until `forget_desk`.
+
+`on` works without any front desk. `name` is what the last pass called it. While `up` is false, `create` and `owner` are false and `invites_let_in` is true, as they are not known.
 In `state`, a desk is `{"id","address","words","name":text|null,"up","create","owner","invites_let_in"}`. New error codes: `bad_code`, `pass_needed`, `not_let_in` (any refused pass), `has_rooms`, `only_owner`, `which_desk`,
 `setup_over`.
 
@@ -378,7 +389,7 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 | `lan_room` | `room` or null | |
 | `host` | `room`, `ports: [{proto, port}]`, `label`, `game?` | `game` is the UUID of something hosted already, to change it; answer: `game` |
 | `unhost` | `game` | |
-| `create_room` | `name`, `desk?` (its key; without it, the one that Alan was started with if it allows it, else another that does) | answer: `room`, `backup` (the room key's backup code, shown once) |
+| `create_room` | `name`, `desk?` (its key; needed if several allow it) | answer: `room`, `backup` (the room key's backup code, shown once) |
 | `rules` | `room`, changed fields | |
 | `invite` | `room`, `label`, `hours` | answer: `link` |
 | `remove_member` | `room`, `device` | `id` is always the request number, `device` a device id |
@@ -390,9 +401,9 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 | `cancel_invite` | `room`, `invite` | deletes it at the front desk and, as admin, puts it into `closed_invites` |
 | `delete_room` | `room` | |
 | `relay_host` | `on`, `url` | runs a relay here, offered in the rules of own rooms |
-| `admin_overview` | | answer: `rooms`, `devices`; shapes in `app/src/model.ts`, with names only from this device's own rooms. All `admin_...` only with the Alan key present; the two that change something only from a client with elevated admin rights, else `needs_admin` |
-| `admin_creators` | `device`, `allowed` | |
-| `admin_ban` | `device`, `banned` | |
+| `admin_overview` | `desk` | answer: `rooms`, `devices`; shapes in `app/src/model.ts`, with names only from this device's own rooms. All `admin_...` only with the owner key of that front desk here; the two that change something, and `desk_rules`, only from a client with elevated admin rights, else `needs_admin` |
+| `admin_creators` | `desk`, `device`, `allowed` | |
+| `admin_ban` | `desk`, `device`, `banned` | |
 
 The `state` event carries everything the window shows, whenever something changes and at most twice a second:
 
@@ -404,9 +415,9 @@ The `state` event carries everything the window shows, whenever something change
        "sites":[{"id","name","full","device","short":bool,"https":bool}],
        "desk":key,"hosted":[{"id","label","by","ports"}]}],
      "hosting":[{"id","label","room","ports"}],
-     "desks":[{"id","address","up":bool,"create":bool,"owner":bool}]}
+     "desks":[{"id","address","words","name":text|null,"up":bool,"create":bool,"owner":bool,"invites_let_in":bool}]}
 
-`me.ip` is null before the first registration. `state` also has `relay_host: {on, url}`; a room has `rules` (its current
+`hello.admin` says whether this device owns any front desk. `state` also has `relay_host: {on, url}`; a room has `rules` (its current
 rules) and, where `may.invite`, `invites: [{invite, label, expires, mine}]`; a member has `only`,
 `owner` (true for the device in `created_by`) and `machine` (a server or the like instead of somebody's PC). App and service must have
 the same version, else the window does not connect. The pipe's owner may be SYSTEM or the Administrators group.
@@ -418,8 +429,8 @@ Problem codes: `no_internet`, `desk_down` (none of the front desks answers), `de
 
 `alan-service.exe`, started on demand by the app, ends 10 s after its last client and when another user becomes active. State in
 `ProgramData\Alan\<SID>`, for SYSTEM and administrators only: each Windows account has its own identity. A folder that somebody
-else made is moved aside unread; one of ours that was opened to others is refused. Keys are encrypted with DPAPI for SYSTEM. The
-owner's `alan.key` is put into that folder as a plain file by an administrator and encrypted at the first start.
+else made is moved aside unread; one of ours that was opened to others is refused. Keys are encrypted with DPAPI for SYSTEM. A plain key that
+an administrator puts into that folder is encrypted when it is first read.
 
 It is two processes of the same program:
 
@@ -427,18 +438,20 @@ It is two processes of the same program:
 |---|---|---|
 | Runs as | SYSTEM | LocalService without privileges, low integrity, only the groups Everyone, Users and Restricted; in a job that ends with the first part and allows no other program, on an empty desktop of its own (`sandbox.rs`) |
 | Does | the adapter, the name rule, the firewall, files and keys, the pipe `alan` and who there is an administrator | rooms, friends, relays, the front desks, the name server's answers |
-| Has | the Alan key and the keys of rooms | the device key, in memory only: iroh needs it to connect |
+| Has | owner keys and the keys of rooms | the device key, in memory only: iroh needs it to connect |
 
 They talk over pipes that the internet part inherits; it has no name to open. It can ask for what the enum `Ask` in `guard.rs` lists.
 The part with rights checks each request again, because the other part may have been taken over:
 - A room's key signs only correct documents of that room. While the internet part runs, it can ask for those at any time.
-- The Alan key signs a change of the registry only within 60 seconds after an administrator asked for exactly that one at the pipe.
+- An owner key signs a change of the registry only within 60 seconds after an administrator asked at the pipe for exactly that one, at exactly that front desk. One change needs nobody: adding this device to
+  `owners`, which the key is here for.
+- It signs passes only in their right shape, at most 20 an hour, and a proof that this device acts for the owner. No other key replaces it.
 - The adapter gets only the home address of the device key.
 - Packets enter Windows only from 10.213.0.0/16 and only to this device's address, multicast or broadcast.
 - Never-open ports stay closed, for hosted games and for a relay.
 - What it logs is marked `[internet]`, and limited to 1 MiB for each run.
 
-The backup code of a new room passes through the internet part once, when the room is made. If either part ends, the other does too.
+The backup codes of new rooms and owner keys pass through the internet part once, when they are made, and again when somebody enters one. If either part ends, the other does too.
 
 While on, and never otherwise: one name rule (NRPT, own id, gone after a restart of Windows) and firewall rules in the group
 `Alan` on our adapter only: a block for the never-open ports, and one permission per hosted port from `10.213.0.0/16`. A crash

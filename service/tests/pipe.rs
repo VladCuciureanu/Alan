@@ -40,10 +40,8 @@ fn spawn(state: &std::path::Path, pipe: &str) -> Child {
 
 fn command(state: &std::path::Path, pipe: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_alan-service"));
-    command
-        .arg("console")
-        .arg(state)
-        .args([pipe, "http://127.0.0.1:9"]);
+    // Without any front desk, like a new Alan.
+    command.arg("console").arg(state).arg(pipe);
     command.stderr(Stdio::null());
     command
 }
@@ -106,9 +104,9 @@ fn it_answers_its_user_and_ends_when_nobody_is_left() {
 
 /// These tests run without admin rights. `ALAN_ALL_ARE_ADMINS` is only in this build.
 #[test]
-fn an_ordinary_program_cannot_use_the_alan_key() {
+fn an_ordinary_program_cannot_use_an_owner_key() {
     const SECURITY_IDENTIFICATION: u32 = 0x1_0000;
-    let ban = json!({"id": 1, "do": "admin_ban", "device": "22".repeat(32), "banned": true});
+    let ban = json!({"id": 1, "do": "admin_ban", "desk": "11".repeat(32), "device": "22".repeat(32), "banned": true});
     let ask = |service: &Service, flags: Option<u32>| {
         drop(open(&service.pipe, None).unwrap());
         let mut options = File::options();
@@ -139,7 +137,7 @@ fn an_ordinary_program_cannot_use_the_alan_key() {
         pipe,
         _state: state,
     };
-    // It gets as far as the key, which is not here.
+    // It gets as far as the front desk, which is not here.
     assert_ne!(ask(&service, None), "needs_admin");
 }
 

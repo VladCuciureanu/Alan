@@ -1,7 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import { invitePage } from "../src/page";
+import { linkPage } from "../src/page";
 
 const get = async (language?: string) => {
 	const headers: Record<string, string> = language ? { "Accept-Language": language } : {};
@@ -9,7 +9,7 @@ const get = async (language?: string) => {
 	return { response, html: await response.text() };
 };
 
-describe("the invite page", () => {
+describe("the page of a link", () => {
 	it("allows only its own script and style, and connects to nothing", async () => {
 		const { response, html } = await get();
 		const policy = response.headers.get("Content-Security-Policy")!;
@@ -34,7 +34,7 @@ describe("the invite page", () => {
 
 	it("takes the download address from the setting, if it is one", async () => {
 		expect((await get()).html).toContain('href="https://downloads.example/alan.exe?a=1&#38;b=2"');
-		const page = (url: string) => invitePage(new Request("https://alan.test/i"), url).text();
+		const page = (url: string) => linkPage(new Request("https://alan.test/i"), url).text();
 		for (const url of ["", "javascript:alert(1)", "http://plain.example"]) expect(await page(url)).not.toContain("Download Alan");
 		expect(await page('https://a.example/"><script>')).not.toContain('"><script>');
 	});

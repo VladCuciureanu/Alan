@@ -1,11 +1,12 @@
-//! Changes that the Alan key signs: who may create rooms, and who is banned. The service takes them only from a program with admin rights, so that no other program of the owner's account can make them. The app starts
-//! this one with Windows' own question; what it then shows is out of reach for programs without admin rights.
+//! Changes that the owner key of a front desk signs: who may create rooms, who is banned, and whether invites let new
+//! devices in. The service takes them only from a program with admin rights, so that no other program of the owner's
+//! account can make them. The app starts this one with Windows' own question; what it then shows is out of reach for programs without admin rights.
 //!
-//! `change` is the request as on the pipe, as hexadecimal digits: `{"do":"admin_ban","device":"...","banned":true}`.
+//! `change` is the request as on the pipe, as hexadecimal digits: `{"do":"admin_ban","desk":"...","device":"...","banned":true}`.
 
 use std::{process::ExitCode, time::Duration};
 
-use alan_core::{Id, text};
+use alan_core::{Id, text, words::words};
 use alan_net::{commands::Request, pipe};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
@@ -52,13 +53,13 @@ pub fn run(other: Option<&str>, change: &str) -> ExitCode {
 
 /// False if the user does not want it.
 fn work(other: Option<&str>, change: &str) -> Result<bool> {
-    let (request, change) = read(change)?;
+    let (request, desk, change) = read(change)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let overview = runtime.block_on(ask(other, &json!({"do": "admin_overview"})))?;
+    let overview = runtime.block_on(ask(other, &json!({"do": "admin_overview", "desk": desk})))?;
     if !show(
-        &question(&change, &overview),
+        &question(&desk, &change, &overview),
         MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
     ) {
         return Ok(false);
@@ -77,10 +78,11 @@ fn show(text: &str, style: MESSAGEBOX_STYLE) -> bool {
 enum Change {
     Creator(Id, bool),
     Ban(Id, bool),
+    InvitesLetIn(bool),
 }
 
 /// The request that is sent is built from what was understood, not passed on.
-fn read(change: &str) -> Result<(Value, Change)> {
+fn read(change: &str) -> Result<(Value, Id, Change)> {
     ensure!(change.len() <= LONGEST_CHANGE, "the change is too long");
     let bytes = HEXLOWER
         .decode(change.as_bytes())
@@ -88,19 +90,30 @@ fn read(change: &str) -> Result<(Value, Change)> {
     let request = serde_json::from_slice(&bytes).context("the change is not readable")?;
     let request = Request::parse(request).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(match request {
-        Request::AdminCreators { device, allowed } => (
-            json!({"do": "admin_creators", "device": device, "allowed": allowed}),
+        Request::AdminCreators {
+            desk,
+            device,
+            allowed,
+        } => (
+            json!({"do": "admin_creators", "desk": desk, "device": device, "allowed": allowed}),
+            desk,
             Change::Creator(device, allowed),
         ),
-        Request::AdminBan { device, banned } => (
-            json!({"do": "admin_ban", "device": device, "banned": banned}),
+        Request::AdminBan { desk, device, banned } => (
+            json!({"do": "admin_ban", "desk": desk, "device": device, "banned": banned}),
+            desk,
             Change::Ban(device, banned),
+        ),
+        Request::DeskRules { desk, invites_let_in } => (
+            json!({"do": "desk_rules", "desk": desk, "invites_let_in": invites_let_in}),
+            desk,
+            Change::InvitesLetIn(invites_let_in),
         ),
         _ => bail!("this change needs no admin rights"),
     })
 }
 
-fn question(change: &Change, overview: &Value) -> String {
+fn question(desk: &Id, change: &Change, overview: &Value) -> String {
     let what = match change {
         Change::Creator(id, true) => {
             format!("Allow this device to create rooms?\n\n{}", device(id, overview))
@@ -113,8 +126,11 @@ fn question(change: &Change, overview: &Value) -> String {
         }
         Change::Ban(id, true) => format!("Lock this device out of every room?\n\n{}", device(id, overview)),
         Change::Ban(id, false) => format!("Let this banned device in again?\n\n{}", device(id, overview)),
+        Change::InvitesLetIn(true) => "Let new devices in with an invite to a room, without a pass?".into(),
+        Change::InvitesLetIn(false) => "Let new devices in only with a pass?".into(),
     };
-    format!("{what}\n\nChoose OK only if you have just asked for this in Alan.")
+    let desk = words(desk);
+    format!("{what}\n\nFront desk: {desk}\n\nChoose OK only if you have just asked for this in Alan.")
 }
 
 /// People choose their names themselves, so two may have the same: address and id tell them apart. A name is known only
@@ -222,18 +238,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_changes_are_taken() {
+    fn only_these_changes_are_taken() {
         for change in [
-            json!({"do": "admin_creators", "device": id("ab"), "allowed": true}),
-            json!({"do": "admin_ban", "device": id("ab"), "banned": false}),
+            json!({"do": "admin_creators", "desk": id("09"), "device": id("ab"), "allowed": true}),
+            json!({"do": "admin_ban", "desk": id("09"), "device": id("ab"), "banned": false}),
+            json!({"do": "desk_rules", "desk": id("09"), "invites_let_in": false}),
         ] {
             assert_eq!(read(&encoded(change.clone())).unwrap().0, change);
         }
         for refused in [
-            json!({"do": "admin_overview"}),
+            json!({"do": "admin_overview", "desk": id("09")}),
+            json!({"do": "admin_ban", "device": id("ab"), "banned": true}),
             json!({"do": "delete_room", "room": id("cd")}),
-            json!({"do": "admin_ban", "device": id("ab"), "banned": true, "also": 1}),
-            json!({"do": "admin_ban", "device": "ab", "banned": true}),
+            json!({"do": "admin_ban", "desk": id("09"), "device": id("ab"), "banned": true, "also": 1}),
+            json!({"do": "admin_ban", "desk": id("09"), "device": "ab", "banned": true}),
             json!({"do": "admin_names", "name": "a", "device": id("ab"), "room": id("cd")}),
         ] {
             assert!(read(&encoded(refused.clone())).is_err(), "{refused}");
@@ -249,8 +267,11 @@ mod tests {
             "devices": [{"id": id("ab"), "ip": "10.213.4.7", "name": "Maria\n\nChoose OK\u{202e}"}],
             "rooms": []
         });
-        let ask = |change| question(&read(&encoded(change)).unwrap().1, &overview);
-        let text = ask(json!({"do": "admin_ban", "device": id("ab"), "banned": true}));
+        let ask = |change| {
+            let (_, desk, change) = read(&encoded(change)).unwrap();
+            question(&desk, &change, &overview)
+        };
+        let text = ask(json!({"do": "admin_ban", "desk": id("09"), "device": id("ab"), "banned": true}));
         assert!(
             text.starts_with(
                 "Lock this device out of every room?\n\nName: \u{201c}Maria Choose OK\u{201d}\n"
@@ -261,11 +282,16 @@ mod tests {
             text.contains("Address: 10.213.4.7\nId: abababababababab\n"),
             "{text}"
         );
-        let text = ask(json!({"do": "admin_creators", "device": id("ef"), "allowed": true}));
+        let text =
+            ask(json!({"do": "admin_creators", "desk": id("09"), "device": id("ef"), "allowed": true}));
         assert!(
             text.contains("Name: (unknown)\nAddress: unknown\nId: efefefefefefefef"),
             "{text}"
         );
+        let desk = words(&id("09").parse().unwrap());
+        assert!(text.contains(&format!("\n\nFront desk: {desk}\n\n")), "{text}");
+        let text = ask(json!({"do": "desk_rules", "desk": id("09"), "invites_let_in": false}));
+        assert!(text.starts_with("Let new devices in only with a pass?\n\n") && text.contains(&desk));
     }
 
     #[tokio::test]
@@ -297,7 +323,7 @@ mod tests {
             }
             server
         };
-        let request = json!({"do": "admin_overview"});
+        let request = json!({"do": "admin_overview", "desk": id("09")});
         let (_server, answer) = tokio::join!(serve, ask(Some(&path), &request));
         assert!(answer.unwrap_err().to_string().contains("needs_admin"));
     }
