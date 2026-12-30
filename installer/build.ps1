@@ -1,8 +1,8 @@
 <#
 Builds Alan's installer for Windows.
 
-    C:\src\alan\installer\build.ps1 -Control https://... -AlanKey <64 hex digits> `
-        -AddressKey <64 hex digits> -Wintun "C:\Program Files\Tailscale\wintun.dll" -RootCertificate C:\alan-ca\root.crt
+    C:\src\alan\installer\build.ps1 -Control https://... `
+        -Wintun "C:\Program Files\Tailscale\wintun.dll" -RootCertificate C:\alan-ca\root.crt
 
 Without -RootCertificate the installer brings no certificate. With -UpdateList and -UpdateKey this Alan updates himself;
 UPDATES.md explains both. Needs Rust, Node, and `npm ci` done in app\.
@@ -10,8 +10,6 @@ Tauri would download NSIS where it is missing; this stops before that, unless -A
 #>
 param(
     [Parameter(Mandatory)] [string] $Control,
-    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{64}$')] [string] $AlanKey,
-    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{64}$')] [string] $AddressKey,
     [Parameter(Mandatory)] [string] $Wintun,
     [string] $RootCertificate,
     [ValidatePattern('^https://')] [string] $UpdateList,
@@ -66,11 +64,9 @@ $panel = [Drawing.Image]::FromFile("$PSScriptRoot\panel.png")
 $panel.Save("$target\panel.bmp", [Drawing.Imaging.ImageFormat]::Bmp)
 $panel.Dispose()
 
-$before = $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:ALAN_UPDATE_LIST, $env:ALAN_UPDATE_KEY, $env:CARGO_TARGET_DIR
+$before = $env:ALAN_CONTROL, $env:ALAN_UPDATE_LIST, $env:ALAN_UPDATE_KEY, $env:CARGO_TARGET_DIR
 try {
     $env:ALAN_CONTROL = $Control
-    $env:ALAN_PUBLIC_KEY = $AlanKey
-    $env:ALAN_ADDRESS_KEY = $AddressKey
     $env:ALAN_UPDATE_LIST = $UpdateList
     $env:ALAN_UPDATE_KEY = $updateKeyLine
     $env:CARGO_TARGET_DIR = $target
@@ -110,7 +106,7 @@ try {
     Invoke-Program 'tauri' { npx --no-install tauri build --ci --bundles nsis --config "$target\tauri.json" }
 } finally {
     Pop-Location
-    $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:ALAN_UPDATE_LIST, $env:ALAN_UPDATE_KEY, $env:CARGO_TARGET_DIR = $before
+    $env:ALAN_CONTROL, $env:ALAN_UPDATE_LIST, $env:ALAN_UPDATE_KEY, $env:CARGO_TARGET_DIR = $before
 }
 $made = @(Get-ChildItem "$target\release\bundle\nsis\*.exe")
 if ($made.Count -ne 1) { throw 'expected one installer' }

@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     net::{Ipv4Addr, TcpListener, UdpSocket},
     sync::{
         Arc, LazyLock, Mutex,
@@ -12,18 +12,24 @@ use std::{
 };
 
 use alan_core::{
-    Id, NewRoom, RootKeys, Secret, addresses::Address, envelope::Envelope, filter::Port, rooms::Rooms,
+    Id, NewRoom, Secret,
+    addresses::home,
+    desk::Desk,
+    documents::{More, Site},
+    envelope::Envelope,
+    filter::Port,
+    rooms::Rooms,
 };
 use alan_net::{
     adapter::{Adapter, QUEUE},
-    book::{Book, From, Hosting},
+    book::{Book, From, Hosting, room_of},
     commands::{OURSELVES, Request},
     daemon::{Daemon, Failure, Options},
     firewall::Firewall,
     names::NoSystemNames,
     node::ALPN,
     store::{KeyFiles, KeyStore},
-    util::{endpoint_id, endpoint_key, new_secret, unix_now},
+    util::{endpoint_id, endpoint_key, fill, new_secret, random, unix_now},
     vault::{LocalVault, name_of_room_key},
 };
 use etherparse::PacketBuilder;
@@ -38,18 +44,18 @@ use tokio::sync::mpsc;
 
 pub const NOWHERE: &str = "http://127.0.0.1:9";
 
-/// Of the tests' control service, as in crates/core's vectors.
-pub fn address_key() -> Secret {
-    Secret::from_bytes(&[0x31; 32])
-}
-
-pub fn address(of: &Id, ip: Ipv4Addr) -> Address {
-    Address::sign(&address_key(), of, ip)
+/// The front desk of rooms that are made here, without anybody at its address.
+pub fn nobody() -> Desk {
+    Desk {
+        id: Secret::from_bytes(&[9; 32]).id(),
+        address: NOWHERE.into(),
+    }
 }
 
 pub struct World {
     pub lookup: MemoryLookup,
-    pub control: String,
+    /// The address of the front desk.
+    pub desk: String,
     pub alan: Secret,
 }
 
@@ -81,10 +87,10 @@ pub struct Device {
 }
 
 impl World {
-    pub fn new(control: &str) -> Self {
+    pub fn new(desk: &str) -> Self {
         World {
             lookup: MemoryLookup::new(),
-            control: control.into(),
+            desk: desk.into(),
             alan: Secret::from_bytes(&[2; 32]),
         }
     }
@@ -114,9 +120,7 @@ impl World {
         let keys = Arc::new(KeyFiles(folder.path().into()));
         let daemon = Daemon::new(Options {
             vault: Arc::new(LocalVault::open(folder.path(), keys).unwrap()),
-            control: self.control.clone(),
-            alan: Some(self.alan.id()),
-            address_key: Some(address_key().id()),
+            desk: self.desk.clone(),
             port: fixed,
             external: vec![],
             endpoint: Box::new(move || {
@@ -154,11 +158,14 @@ impl World {
         }
     }
 
-    /// A device that the control service gave this address.
-    pub fn known(&self, n: u8) -> Device {
-        let device = self.device(new_secret());
-        let address = address(&device.id, Ipv4Addr::new(10, 213, 1, n));
-        device.book().registered(address).unwrap();
+    /// A device that a front desk knows.
+    pub fn known(&self) -> Device {
+        self.known_as(new_secret())
+    }
+
+    pub fn known_as(&self, key: Secret) -> Device {
+        let device = self.device(key);
+        device.book().registered(&nobody()).unwrap();
         device
     }
 }
@@ -169,7 +176,7 @@ impl Device {
     }
 
     pub fn ip(&self) -> Ipv4Addr {
-        self.book().ip().unwrap()
+        self.book().ip()
     }
 
     /// Puts the key of a room on this device.
@@ -180,12 +187,14 @@ impl Device {
 
     pub fn accept(&self, documents: &[Envelope]) {
         for document in documents {
-            self.book().accept(document, From::ControlService).unwrap();
+            let room = room_of(document).unwrap();
+            let desk = self.book().with_room(&room, |_, r| r.desk().id).unwrap();
+            self.book().accept(document, From::Desk(desk)).unwrap();
         }
     }
 
-    pub fn add(&self, room: &Id, documents: &[Envelope]) {
-        self.book().update(|r| r.add_room(*room)).unwrap();
+    pub fn add(&self, room: &Id, desk: &Desk, documents: &[Envelope]) {
+        self.book().update(|r| r.add_room(*room, desk.clone())).unwrap();
         self.accept(documents);
     }
 
@@ -200,6 +209,15 @@ impl Device {
             self.state()["power"] == "on"
         })
         .await;
+    }
+
+    /// Under which address another device is shown here.
+    pub fn address_of(&self, other: &Device) -> Ipv4Addr {
+        let state = self.state();
+        let rooms = state["rooms"].as_array().unwrap();
+        let mut members = rooms.iter().flat_map(|r| r["members"].as_array().unwrap());
+        let shown = members.find(|m| m["id"] == other.id.to_string()).unwrap();
+        shown["ip"].as_str().unwrap().parse().unwrap()
     }
 
     pub fn state(&self) -> Value {
@@ -219,6 +237,7 @@ impl Device {
 
     pub fn host(&self, room: &Id, label: &str, ports: &[Port]) {
         let new = Hosting {
+            id: uuid::Builder::from_random_bytes(random()).into_uuid(),
             room: *room,
             label: label.into(),
             ports: ports.to_vec(),
@@ -252,29 +271,33 @@ impl Device {
     }
 }
 
-/// What is needed to make documents without the control service.
+/// What is needed to make documents without a front desk.
 pub struct Owner {
     pub key: Secret,
+    pub desk: Desk,
     pub room: Id,
     pub rooms: Rooms,
 }
 
 impl Owner {
     /// A room by this device, with these others in it.
-    pub fn new(creator: &Device, alan: &Secret, name: &str, others: &[&Device]) -> Self {
+    pub fn new(creator: &Device, name: &str, others: &[&Device]) -> Self {
+        Self::at(nobody(), creator, name, others)
+    }
+
+    pub fn at(desk: Desk, creator: &Device, name: &str, others: &[&Device]) -> Self {
         let key = new_secret();
-        let keys = RootKeys {
-            alan: alan.id(),
-            address: address_key().id(),
-        };
-        let mut rooms = Rooms::new(keys, creator.id, creator.book().address().unwrap()).unwrap();
-        let new: NewRoom = rooms.new_room(&key, name, "creator", unix_now()).unwrap();
-        rooms.add_room(new.id).unwrap();
+        let mut rooms = Rooms::new(creator.book().device());
+        let new: NewRoom = rooms
+            .new_room(&key, &desk, name, "creator", unix_now(), &mut fill)
+            .unwrap();
+        rooms.add_room(new.id, desk.clone()).unwrap();
         for document in [&new.room, &new.rules, &new.members] {
             rooms.accept(document, unix_now()).unwrap();
         }
         let mut owner = Owner {
             key,
+            desk,
             room: new.id,
             rooms,
         };
@@ -283,29 +306,49 @@ impl Owner {
         }
         let merged = owner
             .rooms
-            .merge_joins(&owner.room, &owner.key, unix_now())
+            .merge_joins(&owner.room, &owner.key, unix_now(), &mut fill)
             .unwrap();
         merged.inspect(|list| owner.take(list));
         owner
     }
 
-    /// The invite and the join that a device made with it.
+    /// The invite and the join that a device made with it, which then can read the room.
     pub fn join(&mut self, device: &Device, name: &str) -> [Envelope; 2] {
-        let invited = self
-            .rooms
-            .invite(&self.room, &self.key, new_secret(), "", 3600, unix_now());
+        let invited = self.rooms.invite(
+            &self.room,
+            &self.key,
+            new_secret(),
+            "",
+            3600,
+            unix_now(),
+            &mut fill,
+        );
         let (invite, code) = invited.unwrap();
-        let join = code
-            .join(
-                device.book().device(),
-                name,
-                &device.book().address().unwrap(),
-                false,
-            )
-            .unwrap();
+        let key = device.book().device();
+        let (join, secret) = code.join(&invite, key, name, false, &mut fill).unwrap();
+        let add = |r: &mut Rooms| {
+            r.add_room(self.room, self.desk.clone())
+                .and_then(|()| r.know_secret(secret))
+        };
+        device.book().update(add).unwrap();
         self.take(&invite);
         self.take(&join);
         [invite, join]
+    }
+
+    /// Gives a device a name in `.alan`.
+    pub fn names(&mut self, device: &Device, name: &str) {
+        let site = Site {
+            id: uuid::Builder::from_random_bytes(random()).into_uuid(),
+            name: name.into(),
+            device: device.id,
+            short: false,
+            more: More::new(),
+        };
+        let named = self
+            .rooms
+            .set_site(&self.room, &self.key, site, unix_now(), &mut fill);
+        self.take(&named.unwrap());
     }
 
     pub fn take(&mut self, document: &Envelope) {
@@ -318,7 +361,18 @@ impl Owner {
 
     pub fn give(&self, devices: &[&Device]) {
         for device in devices {
-            device.add(&self.room, &self.documents());
+            device.add(&self.room, &self.desk, &self.documents());
+        }
+    }
+}
+
+/// Two keys that give the same address. Whoever wants the address of one certain device needs only longer.
+pub fn twins() -> [Secret; 2] {
+    let mut seen: HashMap<Ipv4Addr, Secret> = HashMap::new();
+    loop {
+        let new = new_secret();
+        if let Some(old) = seen.insert(home(&new.id()), new.clone()) {
+            return [old, new];
         }
     }
 }
@@ -364,6 +418,20 @@ pub async fn connected(devices: &[&Device]) {
 
 pub fn udp(from: (Ipv4Addr, u16), to: (Ipv4Addr, u16), payload: &[u8]) -> Vec<u8> {
     let builder = PacketBuilder::ipv4(from.0.octets(), to.0.octets(), 64).udp(from.1, to.1);
+    let mut packet = Vec::new();
+    builder.write(&mut packet, payload).unwrap();
+    packet
+}
+
+/// `flags`: s for SYN, a for ACK.
+pub fn tcp(from: (Ipv4Addr, u16), to: (Ipv4Addr, u16), flags: &str, payload: &[u8]) -> Vec<u8> {
+    let mut builder = PacketBuilder::ipv4(from.0.octets(), to.0.octets(), 64).tcp(from.1, to.1, 1, 1000);
+    if flags.contains('s') {
+        builder = builder.syn();
+    }
+    if flags.contains('a') {
+        builder = builder.ack(1);
+    }
     let mut packet = Vec::new();
     builder.write(&mut packet, payload).unwrap();
     packet

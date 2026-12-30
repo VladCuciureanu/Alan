@@ -71,9 +71,7 @@ fn main() -> std::process::ExitCode {
     }
     let result = match args[..] {
         ["service"] => scm::dispatch(),
-        ["network", calls, windows, log, control, alan, address_key] => {
-            network::run([calls, windows, log], control, alan, address_key)
-        }
+        ["network", calls, windows, log, desk] => network::run([calls, windows, log], desk),
         ["install"] => setup::install(),
         ["stop"] => scm::stop(),
         ["check", ref sums @ ..] => setup::check(sums),
@@ -83,7 +81,7 @@ fn main() -> std::process::ExitCode {
         #[cfg(debug_assertions)]
         ["trial-inside", answers, ref what @ ..] => trial::inside(answers, what),
         #[cfg(debug_assertions)]
-        ["console", state, pipe, control, alan] => run::console(state, pipe, control, alan),
+        ["console", state, pipe, desk] => run::console(state, pipe, desk),
         _ => Err(anyhow::anyhow!("Alan's service is started by the app Alan.")),
     };
     match result {

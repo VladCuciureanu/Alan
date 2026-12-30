@@ -111,7 +111,7 @@ await test('with an invite link, a new user gives only a name; an invite that fa
   await button(other, 'Join').click()
   await see(other, 'already been used')
   await see(other, 'Good to meet you, Sorin.')
-  assert.match(await other.inputValue('#invite'), /^04000/)
+  assert.match(await other.inputValue('#invite'), /^0C000/)
 })
 
 await test('a link joins nothing until a new user has a name', async () => {
@@ -251,6 +251,11 @@ await test('removing somebody, limiting whom they talk to, and names', async () 
   await button(page, 'Undo').click()
   await entry.waitFor()
   await see(page, 'Andrei’s PC')
+  await button(page, 'Add a name').click()
+  await page.fill('#newName', 'Map')
+  await page.getByRole('checkbox', { name: 'Also short: map.alan' }).check()
+  await button(page, 'Add').click()
+  await page.locator('.rows strong', { hasText: /^map\.alan$/ }).waitFor()
 })
 
 await test('open invites are listed, and can be withdrawn', async () => {
@@ -452,7 +457,7 @@ await test('a click beside a dialog closes it only while nothing is lost', async
   await roomMenu(page, 'treehouse', 'Invite a friend…')
   await button(page, 'Make a link').click()
   await see(page, 'It’s copied already')
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /#04/)
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /#0C/)
   await page.mouse.click(5, 500)
   await page.waitForTimeout(300)
   assert.equal(await page.locator('dialog[open] #link').count(), 1)
@@ -618,17 +623,12 @@ await test('saying no to Windows is not an error, and changes nothing', async ()
   await see(page, 'Nothing was changed.')
   assert.equal(await page.locator('#toast.error').count(), 0)
   await maria.getByText('can create rooms').waitFor()
-  await button(page, 'Add a name').click()
-  await page.fill('#newName', 'wiki')
-  await button(page, 'Add').click()
-  await see(page, 'Nothing was changed.')
-  assert.equal(await page.inputValue('#newName'), 'wiki')
 })
 
 await test('every problem has a sentence of its own, in both languages', async () => {
   for (const language of ['en', 'ro']) {
     const seen = new Set<string>()
-    const codes = ['no_internet', 'control_down', 'range_in_use', 'adapter_failed', 'clock_wrong', 'update_needed', 'identity_damaged', 'name_lookup_bypassed']
+    const codes = ['no_internet', 'desk_down', 'desk_changed', 'older_desk', 'range_in_use', 'adapter_failed', 'clock_wrong', 'update_needed', 'identity_damaged', 'name_lookup_bypassed']
     for (const scenario of codes) {
       const page = await window.page({ scenario, on: true, language })
       seen.add((await page.textContent('.note p'))!)

@@ -10,7 +10,8 @@ use std::{
 
 use alan_core::{
     Id,
-    documents::check_address,
+    addresses::home,
+    desk::Desk,
     envelope::Envelope,
     filter::{NEVER_OPEN, Port},
 };
@@ -40,7 +41,8 @@ pub enum Ask {
     SaveSettings(Settings),
     HasAlanKey,
     HasRoomKey(Id),
-    CreateRoomKey,
+    /// For a room at this front desk, which the backup code names.
+    CreateRoomKey(Desk),
     DeleteRoomKey(Id),
     Sign {
         room: Id,
@@ -120,7 +122,7 @@ impl Guard {
             Ask::SaveSettings(settings) => self.vault.save_settings(&settings)?.into(),
             Ask::HasAlanKey => self.vault.has_alan_key()?.into(),
             Ask::HasRoomKey(room) => self.vault.has_room_key(&room)?.into(),
-            Ask::CreateRoomKey => json(serde_json::to_value(self.vault.create_room_key()?))?,
+            Ask::CreateRoomKey(desk) => json(serde_json::to_value(self.vault.create_room_key(&desk)?))?,
             Ask::DeleteRoomKey(room) => self.vault.delete_room_key(&room)?.into(),
             Ask::Sign { room, kind, payload } => {
                 self.vault.sign(&room, &kind, payload.as_bytes())?.to_vec().into()
@@ -152,9 +154,9 @@ impl Guard {
 
     /// The number that the new pipe for packets has in the internet part.
     fn open_adapter(&self, ip: Ipv4Addr) -> Result<usize> {
-        check_address(ip).map_err(|e| anyhow::anyhow!("{ip}: {e}"))?;
-        let child = self.child.get().context("nobody is there to use the adapter")?;
         let device = self.vault.load()?.device.id();
+        ensure!(ip == home(&device), "{ip} is not the address of this device");
+        let child = self.child.get().context("nobody is there to use the adapter")?;
         let mut carrying = lock(&self.carrying);
         self.runtime.block_on(async {
             if let Some(before) = carrying.take() {
@@ -264,7 +266,7 @@ mod tests {
         assert!(!grants.allow(&ban(1)));
 
         let mut read = grants.reader(true);
-        let text = format!("{}{}", json!({"id": 1, "do": "hello", "protocol": 1}), "\n") + &line(2);
+        let text = format!("{}{}", json!({"id": 1, "do": "hello", "protocol": 2}), "\n") + &line(2);
         for byte in text.as_bytes() {
             assert!(!grants.allow(&ban(2)));
             read(&[*byte]);
@@ -300,7 +302,9 @@ mod tests {
             answer.map_err(|e| serde_json::to_value(e).unwrap())
         };
 
-        let (room, _): (Id, String) = serde_json::from_value(ask(json!("create_room_key")).unwrap()).unwrap();
+        let desk = json!({"id": Id::from_bytes([9; 32]), "address": "https://desk.example"});
+        let (room, _): (Id, String) =
+            serde_json::from_value(ask(json!({"create_room_key": desk})).unwrap()).unwrap();
         assert_eq!(ask(json!({"has_room_key": room})).unwrap(), true);
         let given = ask(json!("load")).unwrap();
         let fields: Vec<_> = given.as_object().unwrap().keys().cloned().collect();
@@ -316,17 +320,25 @@ mod tests {
         ask(change).unwrap();
         let other = json!({"sign_registry": {"change": ban(2), "on_top_of": null}});
         assert!(ask(other).is_err());
-        let registry = r#"{"version":9,"creators":[],"banned":[],"names":{}}"#;
+        let registry = r#"{"format":3,"version":9,"creators":[],"banned":[]}"#;
         for key in [alan, room] {
             assert!(ask(json!({"sign": {"room": key, "kind": "registry", "payload": registry}})).is_err());
         }
 
         let open = |ip: &str| ask(json!({"open_adapter": ip})).unwrap_err().to_string();
-        for ip in ["192.168.1.1", "10.213.0.53", "127.0.0.1", "10.213.4.255"] {
+        for ip in [
+            "192.168.1.1",
+            "10.213.0.53",
+            "127.0.0.1",
+            "10.213.4.255",
+            "10.213.4.4",
+        ] {
             assert!(open(ip).contains(ip), "{}", open(ip));
         }
-        // An address that can be ours gets further.
-        assert!(open("10.213.4.4").contains("nobody is there"));
+        // Only the one that follows from the device's key gets further.
+        let device: Saved = serde_json::from_value(given).unwrap();
+        let ours = home(&alan_core::Secret::from_bytes(&device.device).id());
+        assert!(open(&ours.to_string()).contains("nobody is there"));
         let smb = json!({"hosted": [{"proto": "tcp", "port": 445}], "relay": null});
         assert!(ask(json!({"set_firewall": smb})).is_err());
     }

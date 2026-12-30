@@ -35,7 +35,7 @@ pub enum Request {
         label: String,
     },
     Unhost {
-        label: String,
+        game: String,
     },
     CreateRoom {
         name: String,
@@ -64,10 +64,16 @@ pub enum Request {
         device: String,
         machine: bool,
     },
-    SetNameEntry {
+    SetSite {
         room: String,
         name: String,
-        device: Option<String>,
+        device: String,
+        /// Also a name without the room in it.
+        short: bool,
+    },
+    RemoveSite {
+        room: String,
+        site: String,
     },
     DeleteRoom {
         room: String,
@@ -84,11 +90,6 @@ pub enum Request {
     AdminBan {
         device: String,
         banned: bool,
-    },
-    AdminNames {
-        name: String,
-        device: Option<String>,
-        room: Option<String>,
     },
 }
 
@@ -145,7 +146,7 @@ mod tests {
 
     #[test]
     fn requests_look_as_in_the_contract() {
-        same(json!({"do": "hello", "protocol": 1}));
+        same(json!({"do": "hello", "protocol": 2}));
         same(json!({"do": "on"}));
         same(json!({"do": "switch_room", "room": "r", "on": true}));
         same(json!({"do": "lan_room", "room": null}));
@@ -156,8 +157,9 @@ mod tests {
         same(json!({"do": "cancel_invite", "room": "r", "invite": "i"}));
         same(json!({"do": "set_only", "room": "r", "device": "a", "only": null}));
         same(json!({"do": "set_machine", "room": "r", "device": "a", "machine": true}));
-        same(json!({"do": "set_name_entry", "room": "r", "name": "minecraft", "device": null}));
-        same(json!({"do": "admin_names", "name": "mygame", "device": "a", "room": "r"}));
+        same(json!({"do": "set_site", "room": "r", "name": "minecraft", "device": "a", "short": false}));
+        same(json!({"do": "remove_site", "room": "r", "site": "s"}));
+        same(json!({"do": "unhost", "game": "g"}));
     }
 
     #[test]

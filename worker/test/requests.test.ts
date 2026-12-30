@@ -1,126 +1,119 @@
-import { exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { helloMessage, verify } from "../src/crypto";
 import { addressKey, Counter, LIMITS } from "../src/limits";
-import { call, control, Device, now, publishRegistry, registry, sign, TestRoom } from "./helpers";
+import { type Answer, control, Device, get, now, open, publishRegistry, registry, sign, TestRoom } from "./helpers";
 import { ADMIN, ALAN, testKey } from "./keys";
 
 const nonce = () => crypto.randomUUID().replaceAll("-", "");
+const attempt = async (headers: Record<string, string>): Promise<Answer> => (await open(headers)).answer;
 
-describe("signed requests", () => {
-	it("answers health without a signature, and nothing else", async () => {
-		expect(await call("GET", "/v1/health", {})).toMatchObject({ status: 200, json: { ok: true } });
-		expect(await call("GET", "/v1/registry", {})).toMatchObject({ status: 400, json: { error: "bad_request" } });
-		expect((await call("GET", "/", {})).status).toBe(404);
-		expect((await call("PATCH", "/v1/registry", {})).status).toBe(404);
+describe("connecting", () => {
+	it("answers health and its key without a signature, and nothing else", async () => {
+		expect(await get("/v1/health")).toMatchObject({ status: 200, json: { ok: true } });
+		const desk = (await get("/v1/desk")).json;
+		expect(desk).toEqual({ format: 3, desk: expect.stringMatching(/^[0-9a-f]{64}$/) });
+		await evictDurableObject(control());
+		expect((await get("/v1/desk")).json).toEqual(desk);
+		expect(await get("/v1/live")).toMatchObject({ status: 400, json: { error: "bad_request" } });
+		for (const path of ["/", "/v1/registry", "/v1/rooms", "/v1/device"]) expect((await get(path)).status).toBe(404);
+		expect((await get("/v1/live", {}, "POST")).status).toBe(404);
 	});
 
-	it("gives a device the same address every time", async () => {
+	it("shows whose key the front desk has, for this device and this request", async () => {
 		const device = await Device.create();
-		expect(device.ip).toMatch(/^10\.213\.\d+\.\d+$/);
-		expect((await device.send("POST", "/v1/device", { version: "1.2.3" })).json).toEqual({ ip: device.ip, ip_sig: device.ip_sig });
-		expect((await device.send("POST", "/v1/device", { other: 1 })).json.error).toBe("bad_request");
-		expect((await Device.create()).ip).not.toBe(device.ip);
+		const headers = await device.headers();
+		const { hello } = await attempt(headers);
+		expect(hello).toMatchObject({ kind: "hello", format: 3, desk: (await get("/v1/desk")).json.desk, relay: "https://relay.example", create: false, owner: false });
+		expect(await verify(hello.desk, hello.sig, helloMessage(device.id, headers["Alan-Nonce"]))).toBe(true);
+		expect(await verify(hello.desk, hello.sig, helloMessage(device.id, nonce()))).toBe(false);
+	});
+
+	it("tells an older and a newer Alan apart", async () => {
+		const headers = await (await Device.create()).headers();
+		expect(await attempt({ ...headers, "Alan-Format": "2" })).toMatchObject({ status: 426, error: "older_format" });
+		expect(await attempt({ ...headers, "Alan-Format": "4" })).toMatchObject({ status: 426, error: "newer_format" });
+		expect((await attempt({ ...headers, "Alan-Format": "x" })).error).toBe("bad_request");
+		expect((await attempt(headers)).ok).toBe(true);
 	});
 
 	it.each(["Alan-Id", "Alan-Time", "Alan-Nonce", "Alan-Sig"])("needs a proper %s", async (name) => {
-		const device = await Device.create();
-		const headers = await device.headers("GET", "/v1/registry");
-		expect((await call("GET", "/v1/registry", { ...headers, [name]: "x" })).json.error).toBe("bad_request");
-		const other = await (await Device.create()).headers("GET", "/v1/registry", "", { time: now() - 30 });
-		expect((await call("GET", "/v1/registry", { ...headers, [name]: other[name] })).json.error).toBe("bad_signature");
+		const headers = await (await Device.create()).headers();
+		expect((await attempt({ ...headers, [name]: "x" })).error).toBe("bad_request");
+		const other = await (await Device.create()).headers({ time: now() - 30 });
+		expect((await attempt({ ...headers, [name]: other[name] })).error).toBe("bad_signature");
 	});
 
-	it("binds the signature to method, path, query and body", async () => {
-		const device = await Device.create();
-		const headers = await device.headers("POST", "/v1/device", "{}");
-		expect((await call("POST", "/v1/device", headers, '{"version":"1"}')).json.error).toBe("bad_signature");
-		expect((await call("POST", "/v1/device?x=1", headers, "{}")).json.error).toBe("bad_signature");
-		expect((await call("PUT", "/v1/registry", headers, "{}")).json.error).toBe("bad_signature");
-		expect((await call("POST", "/v1/device", headers, "{}")).status).toBe(200);
+	it("binds the signature to the path", async () => {
+		const headers = await (await Device.create()).headers({ path: "/v1/live?x=1" });
+		expect((await attempt(headers)).error).toBe("bad_signature");
+	});
+
+	it("needs a WebSocket", async () => {
+		const { Upgrade, ...headers } = await (await Device.create()).headers();
+		expect(Upgrade).toBe("websocket");
+		expect((await attempt(headers)).error).toBe("bad_request");
 	});
 
 	it("refuses a wrong clock", async () => {
 		const device = await Device.create();
-		for (const off of [-130, 130]) {
-			expect((await device.send("GET", "/v1/registry", undefined, { time: now() + off })).json.error).toBe("clock");
-		}
-		expect((await device.send("POST", "/v1/device", {}, { time: now() - 110 })).status).toBe(200);
+		for (const off of [-130, 130]) expect((await attempt(await device.headers({ time: now() + off }))).error).toBe("clock");
+		expect((await attempt(await device.headers({ time: now() - 110 }))).ok).toBe(true);
 	});
 
 	it("accepts a request once, also after the object was asleep", async () => {
-		const device = await Device.create();
-		const headers = await device.headers("POST", "/v1/device", "{}");
-		expect((await call("POST", "/v1/device", headers, "{}")).status).toBe(200);
-		expect((await call("POST", "/v1/device", headers, "{}")).json.error).toBe("replay");
+		const headers = await (await Device.create()).headers();
+		expect((await attempt(headers)).ok).toBe(true);
+		expect((await attempt(headers)).error).toBe("replay");
 		await evictDurableObject(control());
-		expect((await call("POST", "/v1/device", headers, "{}")).json.error).toBe("replay");
+		expect((await attempt(headers)).error).toBe("replay");
 	});
 
 	it("accepts one of many copies sent at once", async () => {
-		const device = await Device.create();
-		const headers = await device.headers("POST", "/v1/device", "{}");
-		const answers = await Promise.all(Array.from({ length: 8 }, () => call("POST", "/v1/device", headers, "{}")));
-		expect(answers.filter((a) => a.status === 200)).toHaveLength(1);
+		const headers = await (await Device.create()).headers();
+		const answers = await Promise.all(Array.from({ length: 8 }, () => attempt(headers)));
+		expect(answers.filter((a) => a.ok)).toHaveLength(1);
 	});
 
 	it("remembers nonces only as long as needed, and limits a device", async () => {
 		const device = await Device.create();
+		const store = (time: number) =>
+			runInDurableObject(control(), (_, state) => {
+				const all = Array.from({ length: LIMITS.perDevice }, () => [time, nonce()]);
+				state.storage.sql.exec("UPDATE devices SET nonces = ? WHERE id = ?", JSON.stringify(all), device.id);
+			});
 		const stored = () =>
 			runInDurableObject(control(), (_, state) =>
 				JSON.parse(state.storage.sql.exec("SELECT nonces FROM devices WHERE id = ?", device.id).one().nonces as string),
 			);
-		await runInDurableObject(control(), (_, state) => {
-			const old = Array.from({ length: LIMITS.perDevice }, () => [now() - 500, nonce()]);
-			state.storage.sql.exec("UPDATE devices SET nonces = ? WHERE id = ?", JSON.stringify(old), device.id);
-		});
-		expect((await device.send("POST", "/v1/device", {})).status).toBe(200);
+		await store(now() - 500);
+		expect((await device.connect()).ok).toBe(true);
 		expect(await stored()).toHaveLength(1);
-		await runInDurableObject(control(), (_, state) => {
-			const recent = Array.from({ length: LIMITS.perDevice }, () => [now(), nonce()]);
-			state.storage.sql.exec("UPDATE devices SET nonces = ? WHERE id = ?", JSON.stringify(recent), device.id);
-		});
-		expect(await device.send("POST", "/v1/device", {})).toMatchObject({ status: 429, json: { error: "limit" } });
+		await store(now());
+		expect(await device.connect()).toMatchObject({ status: 429, error: "limit" });
 		expect(await stored()).toHaveLength(LIMITS.perDevice);
 	});
 
-	it("refuses devices that did not register, whatever they ask", async () => {
-		const stranger = await Device.create(undefined, false);
-		for (const path of ["/v1/registry", `/v1/rooms/${"ab".repeat(32)}`, "/v1/admin/rooms"]) {
-			expect((await stranger.send("GET", path)).json.error).toBe("not_allowed");
-		}
-	});
-
-	it("limits the size of a body, with and without its length", async () => {
-		const device = await Device.create();
-		const big = JSON.stringify({ version: "x".repeat(1100) });
-		const headers = await device.headers("POST", "/v1/device", big);
-		expect((await call("POST", "/v1/device", headers, big)).status).toBe(413);
-		const stream = new ReadableStream({
-			start(c) {
-				c.enqueue(new TextEncoder().encode(big));
-				c.close();
-			},
-		});
-		const response = await exports.default.fetch(
-			new Request("https://alan.test/v1/device", { method: "POST", headers, body: stream }),
-		);
-		expect(response.status).toBe(413);
+	it("refuses devices that it does not know", async () => {
+		expect(await (await Device.create(undefined, false)).connect()).toMatchObject({ status: 403, error: "not_allowed" });
 	});
 
 	it("limits requests per address, before anything else", async () => {
 		const headers = { "CF-Connecting-IP": "203.0.113.7" };
-		let last = 0;
-		for (let i = 0; i <= LIMITS.perAddressMinute; i++) last = (await call("GET", "/v1/registry", headers)).status;
+		const many = async () => {
+			let last = 0;
+			for (let i = 0; i <= LIMITS.perAddressMinute; i++) last = (await get("/v1/live", headers)).status;
+			return last;
+		};
 		// The minute may have changed on the way.
-		if (last !== 429) for (let i = 0; i <= LIMITS.perAddressMinute; i++) last = (await call("GET", "/v1/registry", headers)).status;
-		expect(last).toBe(429);
+		expect((await many()) === 429 || (await many()) === 429).toBe(true);
 	});
 
 	it("keeps no internet address", async () => {
 		const device = await Device.create();
+		await device.connect();
 		const everything = await runInDurableObject(control(), (_, state) =>
-			["meta", "devices", "rooms", "access", "invites", "closed"].map((t) =>
+			["meta", "devices", "rooms", "access", "invites", "closed", "shares"].map((t) =>
 				JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${t}`).toArray()),
 			).join(),
 		);
@@ -145,66 +138,32 @@ describe("limits in memory", () => {
 });
 
 describe("registry", () => {
-	it("takes only newer ones signed by the Alan key, and shows them only to those who belong", async () => {
-		const [creator, stranger] = [await Device.create(), await Device.create()];
-		expect((await publishRegistry({ creators: [creator.id] }, stranger)).status).toBe(204);
-		const stored = await creator.send("GET", "/v1/registry");
-		expect(stored).toMatchObject({ status: 200, json: { type: "registry", by: await ALAN.id() } });
-		expect((await stranger.send("GET", "/v1/registry")).json.error).toBe("not_found");
+	it("takes only newer ones signed by the Alan key, from the owner's device", async () => {
+		const [creator, owner] = [await Device.create(), await Device.create(ADMIN)];
+		expect((await publishRegistry({ creators: [creator.id] })).ok).toBe(true);
+		const { doc: stored } = await owner.ask("registry");
+		expect(stored).toMatchObject({ type: "registry", by: await ALAN.id() });
+		expect((await creator.ask("set_registry", { doc: stored })).error).toBe("not_allowed");
 
-		const body = { version: 50, creators: [stranger.id], banned: [], names: {} };
+		const set = async (doc: unknown) => owner.ask("set_registry", { doc });
+		const body = { ...registry, version: 50 };
 		const forged = await sign("registry", body, testKey(5));
-		expect((await stranger.send("PUT", "/v1/registry", forged)).json.error).toBe("not_allowed");
-		expect((await stranger.send("PUT", "/v1/registry", { ...forged, by: await ALAN.id() })).json.error).toBe("bad_signature");
-
-		expect((await creator.send("PUT", "/v1/registry", stored.json)).status).toBe(204);
-		const older = await sign("registry", { ...body, version: 1 }, ALAN);
-		expect(await creator.send("PUT", "/v1/registry", older)).toMatchObject({
-			status: 409,
-			json: { error: "conflict", current: stored.json },
-		});
+		expect((await set(forged)).error).toBe("not_allowed");
+		expect((await set({ ...forged, by: await ALAN.id() })).error).toBe("bad_signature");
+		expect((await set(stored)).ok).toBe(true);
+		expect(await set(await sign("registry", { ...body, version: 1, banned: [creator.id] }, ALAN))).toMatchObject({ error: "conflict", current: stored });
+		expect((await set(await sign("registry", { ...body, version: now() + 1000 }, ALAN))).error).toBe("bad_request");
+		expect((await publishRegistry({})).ok).toBe(true);
 	});
 
-	it("refuses versions from the future", async () => {
-		const creator = await Device.create();
-		const doc = await sign("registry", { ...registry, version: now() + 1000 }, ALAN);
-		expect((await creator.send("PUT", "/v1/registry", doc)).json.error).toBe("bad_request");
-		expect((await publishRegistry({}, creator)).status).toBe(204);
-	});
-
-	it("shuts a banned device out", async () => {
+	it("shuts a blocked device out", async () => {
 		const [creator, banned] = [await Device.create(), await Device.create()];
 		const room = await TestRoom.create(creator, {}, [banned]);
-		expect((await room.view(banned)).status).toBe(200);
-		await publishRegistry({ banned: [banned.id] }, creator);
-		expect((await room.view(banned)).json.error).toBe("not_allowed");
-		expect((await banned.send("POST", "/v1/device", {})).json.error).toBe("not_allowed");
-		await publishRegistry({ banned: [] }, creator);
-		expect((await room.view(banned)).status).toBe(200);
-	});
-});
-
-describe("admin", () => {
-	it("shows the overview to the devices in ADMIN_IDS only", async () => {
-		const [admin, creator] = [await Device.create(ADMIN), await Device.create()];
-		await creator.send("POST", "/v1/device", { version: "0.3.1" });
-		const room = await TestRoom.create(creator);
-		for (const path of ["/v1/admin/rooms", "/v1/admin/devices"]) {
-			expect((await creator.send("GET", path)).json.error).toBe("not_allowed");
-		}
-		const rooms = (await admin.send("GET", "/v1/admin/rooms")).json.rooms;
-		expect(rooms.find((r: any) => r.id === room.id)).toMatchObject({
-			name: "treehouse", created_by: creator.id, members: [{ id: creator.id, name: "creator", ip: creator.ip }], online: [],
-		});
-		const devices = (await admin.send("GET", "/v1/admin/devices")).json.devices;
-		expect(devices.find((d: any) => d.id === creator.id)).toMatchObject({ ip: creator.ip, version: "0.3.1", online: false });
-	});
-
-	it("may close any room but not read it", async () => {
-		const [admin, creator] = [await Device.create(ADMIN), await Device.create()];
-		const room = await TestRoom.create(creator);
-		expect((await room.view(admin)).json.error).toBe("not_found");
-		expect((await admin.send("DELETE", room.path())).status).toBe(204);
-		expect((await room.view()).json.error).toBe("not_found");
+		expect((await room.view(banned)).ok).toBe(true);
+		await publishRegistry({ banned: [banned.id] });
+		expect((await room.view(banned)).error).toMatch(/not_allowed|closed/);
+		expect((await banned.connect()).error).toBe("not_allowed");
+		await publishRegistry({ banned: [] });
+		expect((await room.view(banned)).ok).toBe(true);
 	});
 });

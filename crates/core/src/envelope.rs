@@ -1,11 +1,17 @@
 //! Signed documents: `{"type", "payload", "by", "sig"}`.
 
+use std::fmt;
+
 use data_encoding::{BASE64, HEXLOWER};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned, de::Error};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{DeserializeOwned, Error, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Map, Value};
 
 use crate::{
     Id, Refused, Result, Secret, Signer,
-    documents::{Invite, Join, Members, Registry, RoomDoc, Rules},
+    documents::{FORMAT, Invite, Join, MAX_NUMBER, Members, Registry, RoomDoc, Rules},
     keys::hex,
 };
 
@@ -54,7 +60,8 @@ impl Envelope {
         if json.len() > MAX_ENVELOPE {
             return Err(Refused::TooLarge);
         }
-        from_exact_json(json).ok_or(Refused::BadEnvelope)
+        let envelope = serde_json::from_slice::<Strict>(json).map_err(|_| Refused::BadEnvelope)?;
+        exact(envelope.0).ok_or(Refused::BadEnvelope)
     }
 
     pub fn to_json(&self) -> String {
@@ -89,7 +96,7 @@ impl Envelope {
             .decode(self.payload.as_bytes())
             .map_err(|_| Refused::BadEnvelope)?;
         by.verify(&signed_bytes(T::TYPE, &payload), &signature)?;
-        let content: T = from_exact_json(&payload).ok_or(Refused::BadPayload)?;
+        let content: T = read(&payload)?;
         content.check(&by)?;
         Ok(Signed {
             envelope: self.clone(),
@@ -168,7 +175,7 @@ pub fn check_for_room(room: &Id, kind: &str, payload: &[u8]) -> Result<()> {
         return Err(Refused::TooLarge);
     }
     fn room_in<T: Payload>(payload: &[u8], by: &Id, room: impl Fn(&T) -> Id) -> Result<Id> {
-        let content: T = from_exact_json(payload).ok_or(Refused::BadPayload)?;
+        let content: T = read(payload)?;
         content.check(by)?;
         Ok(room(&content))
     }
@@ -183,11 +190,79 @@ pub fn check_for_room(room: &Id, kind: &str, payload: &[u8]) -> Result<()> {
     (of == *room).then_some(()).ok_or(Refused::WrongSigner)
 }
 
-/// serde also reads `[1, 2]` or `null` where an object or nothing is meant. One meaning has one form here.
-fn from_exact_json<T: Serialize + DeserializeOwned>(json: &[u8]) -> Option<T> {
-    let content: T = serde_json::from_slice(json).ok()?;
-    let form: serde_json::Value = serde_json::from_slice(json).ok()?;
+/// Reads a payload. The format comes first, because one of a newer format may look different.
+fn read<T: Payload>(payload: &[u8]) -> Result<T> {
+    let Strict(form) = serde_json::from_slice(payload).map_err(|_| Refused::BadPayload)?;
+    match form.get("format").and_then(Value::as_u64) {
+        Some(FORMAT) => exact(form).ok_or(Refused::BadPayload),
+        Some(newer) if newer > FORMAT => Err(Refused::NewerFormat),
+        Some(_) => Err(Refused::OlderFormat),
+        None => Err(Refused::BadPayload),
+    }
+}
+
+/// serde also reads `[1, 2]` or `null` where an object or nothing is meant. One meaning has one form here. Unknown
+/// fields are part of the content, see `documents::More`.
+fn exact<T: Serialize + DeserializeOwned>(form: Value) -> Option<T> {
+    let content = T::deserialize(&form).ok()?;
     (serde_json::to_value(&content).ok()? == form).then_some(content)
+}
+
+/// JSON that every program reads in the same way: no key twice in one object, and no numbers but whole ones from 0
+/// to 2^53-1.
+struct Strict(Value);
+
+impl<'de> Deserialize<'de> for Strict {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(StrictVisitor).map(Strict)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> Visitor<'de> for StrictVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("plain JSON")
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
+        match value <= MAX_NUMBER {
+            true => Ok(value.into()),
+            false => Err(E::custom("a number is too large")),
+        }
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut all = Vec::new();
+        while let Some(Strict(value)) = seq.next_element()? {
+            all.push(value);
+        }
+        Ok(all.into())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut all = Map::new();
+        while let Some((key, Strict(value))) = map.next_entry::<String, Strict>()? {
+            if all.insert(key, value).is_some() {
+                return Err(A::Error::custom("a key appears twice"));
+            }
+        }
+        Ok(all.into())
+    }
 }
 
 pub(crate) fn signed_bytes(kind: &str, payload: &[u8]) -> Vec<u8> {

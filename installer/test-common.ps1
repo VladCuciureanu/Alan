@@ -105,7 +105,7 @@ function Connect-Alan([string] $pipe = 'alan') {
     $connection.Writer.NewLine = "`n"
     $connection.Writer.AutoFlush = $true
     [void]$connections.Add($connection)
-    $hello = Ask $connection hello @{ protocol = 1 }
+    $hello = Ask $connection hello @{ protocol = 2 }
     $connection.State = $hello.state
     $connection | Add-Member Hello $hello
     $connection

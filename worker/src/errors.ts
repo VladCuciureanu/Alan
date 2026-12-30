@@ -9,6 +9,8 @@ const STATUS = {
 	used: 410,
 	expired: 410,
 	limit: 429,
+	newer_format: 426,
+	older_format: 426,
 } as const;
 
 const TEXT: Record<Code, string> = {
@@ -22,17 +24,13 @@ const TEXT: Record<Code, string> = {
 	used: "This invite was already used.",
 	expired: "This has expired.",
 	limit: "Too much at once. Try again later.",
+	newer_format: "This front desk has to be updated.",
+	older_format: "Please update Alan.",
 };
 
 export type Code = keyof typeof STATUS;
 
-export interface Reply {
-	status: number;
-	body: string | null;
-}
-
 interface Detail {
-	status?: number;
 	/** For `conflict`: the envelope that is stored now. */
 	current?: unknown;
 	/** For a refused member list: the entries that are the reason. */
@@ -47,10 +45,9 @@ export class ApiError extends Error {
 		super(code);
 	}
 
-	reply(): Reply {
-		const { status = STATUS[this.code], ...rest } = this.detail;
-		return { status, body: JSON.stringify({ error: this.code, message: TEXT[this.code], ...rest }) };
-	}
+	/** The answer in words, on a connection or before there is one. */
+	body = () => ({ error: this.code, message: TEXT[this.code], ...this.detail });
+	response = () => json(this.body(), STATUS[this.code]);
 }
 
 /** Reasons as crates/core names them, and what the outside hears. Those not listed are a `bad_request`. */
@@ -69,6 +66,8 @@ const REASONS: Record<string, Code> = {
 	used: "used",
 	expired: "expired",
 	full: "limit",
+	newer_format: "newer_format",
+	older_format: "older_format",
 };
 
 export const codeFor = (reason: string): Code => REASONS[reason] ?? "bad_request";
@@ -83,8 +82,5 @@ export class Refused extends ApiError {
 	}
 }
 
-export function toResponse(reply: Reply): Response {
-	const headers = new Headers({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-	if (reply.body !== null) headers.set("Content-Type", "application/json");
-	return new Response(reply.body, { status: reply.status, headers });
-}
+export const json = (body: unknown, status = 200) =>
+	Response.json(body, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });

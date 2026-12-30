@@ -1,6 +1,6 @@
 //! Names that people and browsers see.
 
-use std::ops::RangeInclusive;
+use std::{collections::BTreeSet, ops::RangeInclusive};
 
 use unicode_security::confusable_detection::skeleton;
 
@@ -91,4 +91,32 @@ pub fn look(name: &str) -> String {
     // `I` looks like `l`, and becomes `i` in lower case.
     let second = first.to_lowercase().replace('i', "l");
     skeleton(&second).filter(|c| *c != ' ').collect()
+}
+
+/// Tells equal names apart: the second "map" becomes "map (2)", or what `with` makes of it. The order decides, and no
+/// result is equal to another name.
+pub fn numbered(names: &[String], with: impl Fn(&str, usize) -> String) -> Vec<String> {
+    let given: BTreeSet<&String> = names.iter().collect();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let one = |name: &String| {
+        let mut shown = name.clone();
+        let mut n = 2;
+        while used.contains(&shown) || (n > 2 && given.contains(&shown)) {
+            shown = with(name, n);
+            n += 1;
+        }
+        used.insert(shown.clone());
+        shown
+    };
+    names.iter().map(one).collect()
+}
+
+/// For people.
+pub fn in_brackets(name: &str, n: usize) -> String {
+    format!("{name} ({n})")
+}
+
+/// For domain names.
+pub fn with_dash(name: &str, n: usize) -> String {
+    format!("{name}-{n}")
 }
