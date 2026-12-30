@@ -216,6 +216,8 @@ await test('a pass that allows it leads to a room of one’s own', async () => {
   await page.fill('#roomName', 'Attic')
   await page.keyboard.press('Enter')
   await page.waitForSelector('.code')
+  const dialog = await page.locator('dialog[open]').evaluate((all) => [all.scrollHeight, all.clientHeight])
+  assert.ok(dialog[0]! <= dialog[1]!, `everything is in sight: ${dialog}`)
   await page.fill('#backupCheck', '0B-ZJ5')
   await page.keyboard.press('Enter')
   await page.waitForFunction(() => !document.querySelector('.greeting'))

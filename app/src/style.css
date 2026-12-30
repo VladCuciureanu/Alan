@@ -2464,6 +2464,12 @@ dialog > div {
   user-select: all;
 }
 
+.code.long {
+  padding: 0.6rem 0.8rem;
+  font-size: 0.87rem;
+  line-height: 1.45;
+}
+
 .short {
   max-width: 10rem;
 }

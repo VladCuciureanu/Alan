@@ -403,7 +403,8 @@ impl World {
                 self.state["rooms"].as_array_mut().unwrap().push(new);
                 self.spread();
                 return Ok(
-                    json!({"room": id, "backup": "7Q2MX-K9R4T-0VBNC-E5WHZ-3JYPD-8GSAF-M1XK6-TR2V9-C4NQH-W7E0B-ZJ5"}),
+                    // As long as a real one of a front desk with a long address
+                    json!({"room": id, "backup": "Q8ZTC-2MKRW-H5XVN-0PGJ7-YD3SA-9BFE4-WT6QM-C1RZK-78VHX-NP2GD-J4YS5-AF9TB-E3W0M-QKC7R-ZX1VH-6NGP8-DY2J4-SB5FA-T9EMW-0QRKC-7Q2MX-K9R4T-0VBNC-E5WHZ-3JYPD-8GSAF-M1XK6-TR2V9-C4NQH-W7E0B-ZJ5"}),
                 );
             }
             Request::ReadCode { text } => {
