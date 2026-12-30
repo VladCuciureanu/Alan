@@ -97,7 +97,7 @@ pub fn delete(path: &Path, trusted: &Trusted) -> Result<()> {
     }
 }
 
-fn random() -> Result<String> {
+pub fn random() -> Result<String> {
     // SAFETY: no arguments.
     Ok(format!("{:?}", unsafe { CoCreateGuid()? }).to_lowercase())
 }
