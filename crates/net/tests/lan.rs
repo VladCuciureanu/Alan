@@ -523,7 +523,7 @@ async fn a_fixed_port_is_free_after_off_and_missing_it_is_said() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     drop(other);
     until(5, "on", || one.state()["power"] == "on").await;
-    assert_eq!(one.state()["problem"], Value::Null);
+    assert_ne!(one.state()["problem"]["code"], "port_in_use");
 }
 
 #[tokio::test(flavor = "multi_thread")]

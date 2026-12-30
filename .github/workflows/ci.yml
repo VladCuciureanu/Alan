@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST: '1.99.0'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: rustup toolchain install $env:RUST --profile minimal --component clippy,rustfmt && rustup default $env:RUST
+        shell: pwsh
+      - uses: Swatinem/rust-cache@v2
+      # The window comes first: it is packed into Alan.exe.
+      - run: npm ci
+        working-directory: app
+      - run: npm run build
+        working-directory: app
+      - run: npm test
+        working-directory: app
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --features custom-protocol --locked -- -D warnings
+      - run: cargo test --workspace --features custom-protocol --locked --no-fail-fast
+      - name: Try the window in Edge
+        run: npm run test:window
+        working-directory: app
+        env:
+          CHANNEL: msedge
+      - name: The list of licences is up to date
+        shell: bash
+        run: node installer/third-party.mjs && git diff --exit-code THIRD-PARTY.md
+
+  # Gateways run on Linux.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p alan-core -p alan-net -p alan-pki -p alan-port --locked --no-fail-fast
+
+  front-desk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+        working-directory: worker
+      - run: npm run typecheck
+        working-directory: worker
+      - run: npm test
+        working-directory: worker
+      - name: Devices and two real front desks together
+        env:
+          ALAN_TEST_CONTROL: http://127.0.0.1:8791
+          ALAN_TEST_CONTROL_2: http://127.0.0.1:8792
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          cargo test -p alan-net --test worker --locked --no-run
+          node harness/worker.mjs 8791 > one.log 2>&1 &
+          node harness/worker.mjs 8792 > two.log 2>&1 &
+          for log in one.log two.log; do
+            timeout 120 sh -c "until grep -q 'Setup link' $log; do sleep 1; done" || { cat $log; exit 1; }
+          done
+          cargo test -p alan-net --test worker --locked -- --include-ignored
