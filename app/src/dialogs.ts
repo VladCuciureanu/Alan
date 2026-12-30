@@ -224,7 +224,8 @@ export function backupDialog(text: string, code: string, done: () => void) {
         form(
           check,
           h('p', {}, text),
-          h('code', { class: 'code', 'aria-label': t('backupCode') }, code),
+          // With a long address in it, it would push the field below it out of sight
+          h('code', { class: code.length > 170 ? 'code long' : 'code', 'aria-label': t('backupCode') }, code),
           actions(button([icon(icons.copy), t('copy')], () => void copy(code))),
           field(
             t('backupCheck'),
