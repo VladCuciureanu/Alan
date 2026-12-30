@@ -73,3 +73,7 @@ Tests: `cargo test --workspace`, and `npm ci` and `npm test` in `worker`.
 
 The network is [iroh](https://www.iroh.computer), the adapter [Wintun](https://www.wintun.net), the window [Tauri](https://tauri.app), and the font
 [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk). [THIRD-PARTY.md](THIRD-PARTY.md) lists everything with its licence.
+
+## License
+
+[AGPL-3.0](LICENSE), with [a permission](LICENSE-EXCEPTION.md) to pass on Wintun with it.
