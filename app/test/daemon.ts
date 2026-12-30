@@ -42,7 +42,7 @@ async function startWorker(): Promise<string> {
   running.push(child)
   child.stderr.pipe(process.stderr)
   child.stdout.resume()
-  const about = await waitForDesk(control, 30)
+  const about = await waitForDesk(control, 30, setting)
   if (about) return setupLink(about.desk, secret, control)
   throw new Error('the front desk does not start')
 }

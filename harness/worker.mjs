@@ -27,6 +27,6 @@ const child = spawn(
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill())
 child.on('exit', (code) => process.exit(code ?? 1))
 const address = `http://127.0.0.1:${port}`
-const about = await waitForDesk(address, 60)
+const about = await waitForDesk(address, 60, setting)
 if (about) writeFileSync(`${data}/setup-link`, setupLink(about.desk, secret, address))
 console.log(about ? `Setup link: ${data}/setup-link` : 'The front desk does not answer.')

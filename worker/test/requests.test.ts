@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { helloMessage, verify } from "../src/crypto";
 import { addressKey, Counter, LIMITS } from "../src/limits";
 import { type Answer, control, Device, get, now, open, publishRegistry, registry, sign, TestRoom } from "./helpers";
-import { ADMIN, OWNER, testKey } from "./keys";
+import { ADMIN, OWNER, SETUP, testKey } from "./keys";
 
 const nonce = () => crypto.randomUUID().replaceAll("-", "");
 const attempt = async (headers: Record<string, string>): Promise<Answer> => (await open(headers)).answer;
@@ -12,7 +12,7 @@ describe("connecting", () => {
 	it("answers health and its key without a signature, and nothing else", async () => {
 		expect(await get("/v1/health")).toMatchObject({ status: 200, json: { ok: true } });
 		const desk = (await get("/v1/desk")).json;
-		expect(desk).toEqual({ format: 3, desk: expect.stringMatching(/^[0-9a-f]{64}$/), owned: false });
+		expect(desk).toEqual({ format: 3, desk: expect.stringMatching(/^[0-9a-f]{64}$/), owned: false, setup: await SETUP.id() });
 		await evictDurableObject(control());
 		expect((await get("/v1/desk")).json).toEqual(desk);
 		expect(await get("/v1/live")).toMatchObject({ status: 400, json: { error: "bad_request" } });
