@@ -1,8 +1,9 @@
 /** The offer of a new version. The program finds, checks and installs it; the page only asks whether there is one, and for the click. */
-import { app, asFailure, render, toast } from './app.ts'
+import { app, asFailure, render, toast, wished } from './app.ts'
 import { backend } from './backend.ts'
 import { type Child, h } from './dom.ts'
 import { button } from './parts.ts'
+import { forgetOn, noteOn } from './resume.ts'
 import { t } from './text/index.ts'
 
 let ready = false
@@ -23,12 +24,14 @@ async function ask(now: boolean) {
 async function install() {
   if (busy) return
   busy = true
+  if (app.state && ['on', 'starting'].includes(wished('power', app.state.power))) noteOn(app.version)
   render()
   try {
     await backend.updateInstall()
     // Alan ends now
   } catch (error) {
     busy = ready = false
+    forgetOn()
     render()
     if (asFailure(error).code !== 'not_changed') toast(t('updateFailed'), true)
     // The program has looked at the file again

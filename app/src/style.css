@@ -430,8 +430,8 @@ legend {
   visibility: hidden;
 }
 
-/* A whole invite gets a check mark at the end of its field */
-#invite {
+/* A whole code gets a check mark at the end of its field */
+#code {
   padding-right: 2.4rem;
   text-overflow: ellipsis;
 }
@@ -456,6 +456,73 @@ legend {
 .invite.checked > .icon {
   opacity: 1;
   transform: none;
+}
+
+/* The place for a file. The whole window takes one, too */
+.dropHere {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem 0.7rem;
+  padding: 0.5rem;
+  border: 1px dashed var(--field);
+  border-radius: var(--round-control);
+  text-align: center;
+}
+
+.dropHere > .icon {
+  color: var(--soft);
+}
+
+#drop {
+  inset: 0.5rem;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 1.5rem;
+  border: 2px dashed var(--accent);
+  border-radius: var(--round-window);
+  background: color-mix(in srgb, var(--page) 96%, transparent);
+  color: var(--ink);
+  font-size: 1.2rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+#drop:popover-open {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.6rem;
+}
+
+#drop .icon {
+  width: 2.6rem;
+  height: 2.6rem;
+  color: var(--accent);
+}
+
+/* Black on white with its light edge, in every look: cameras need both */
+.qr {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+  border-radius: 0;
+  forced-color-adjust: none;
+}
+
+.facts {
+  gap: 0.2rem 0.9rem;
+}
+
+.facts dt {
+  align-self: start;
+}
+
+.facts dd {
+  display: block;
 }
 
 form,
@@ -880,6 +947,11 @@ fieldset {
   --low: #ffffff;
   width: 4.3rem;
   height: 4.3rem;
+}
+
+/* Less of him where there is more to read */
+.small-face .face {
+  zoom: 0.6;
 }
 
 .language {

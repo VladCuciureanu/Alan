@@ -46,9 +46,15 @@ pub enum Message {
     State {
         state: Value,
     },
+    /// A code that came with a link.
     Link {
-        code: String,
+        text: String,
     },
+    /// What a file holds that Alan was opened with.
+    File {
+        text: String,
+    },
+    BadFile,
     Gone,
     /// The user closes the window: the page hides it.
     Closing,

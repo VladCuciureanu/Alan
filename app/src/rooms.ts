@@ -1,7 +1,8 @@
 import { act, app, go, openName, people, machines, render, wish, wished } from './app.ts'
 import { type Child, clean, dotted, h, icon, name } from './dom.ts'
 import { address } from './games.ts'
-import { createDialog, hostDialog, inviteDialog, joinDialog } from './dialogs.ts'
+import { createDialog, hostDialog, inviteDialog } from './dialogs.ts'
+import { joinDialog } from './join.ts'
 import { memberDialog, memberIcon, memberItems } from './member.ts'
 import { type Items, moreButton, openMenu } from './menu.ts'
 import type { Member, Room } from './model.ts'
@@ -27,8 +28,8 @@ export function roomsPage(): Child {
       { class: 'empty' },
       h('h1', { tabindex: -1 }, t('noRooms')),
       hintText(t('noRoomsText')),
-      button([icon(icons.join), t('joinRoom')], () => joinDialog(), { class: 'tall primary' }),
-      button([icon(icons.plus), t('createRoom')], createDialog, { class: 'tall' }),
+      button([icon(icons.join), t('joinRoom')], () => joinDialog('joinRoom'), { class: 'tall primary' }),
+      button([icon(icons.plus), t('createRoom')], () => createDialog(), { class: 'tall' }),
     )
   }
   return [h('h1', { class: 'hidden', tabindex: -1 }, t('rooms')), state.rooms.map(roomSection)]

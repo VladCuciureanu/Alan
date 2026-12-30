@@ -9,7 +9,10 @@ const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\alan-test-${process.pi
 export interface Look {
   scenario?: string
   on?: boolean
-  invite?: string
+  /** What Alan was opened with: the text of a link or a file, or a file that is none of ours. */
+  link?: string
+  file?: string
+  badFile?: boolean
   width?: number
   height?: number
   scale?: number
@@ -74,7 +77,9 @@ export async function open() {
       if (look.accent) query.set('accent', look.accent)
       if (look.update) query.set('update', look.update)
       if (look.answer) query.set('answer', look.answer)
-      if (look.invite) query.set('invite', look.invite)
+      if (look.link) query.set('link', look.link)
+      if (look.file) query.set('file', look.file)
+      if (look.badFile) query.set('badfile', '')
       await page.goto(`http://localhost:${server.config.server.port}/?${query}`)
       await page.waitForSelector('#page')
       return page
@@ -107,5 +112,21 @@ export async function choose(page: Page, menu: string, item: string) {
   await page.locator('#menu').getByText(item, { exact: true }).click()
 }
 
-/** A complete invite; the stand-in refuses codes that end in 1, 2 and 3. */
-export const invite = (end = '0') => `0C${'0'.repeat(185)}${end}`
+const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+
+/**
+ * A complete code as in the contract, with keys that lead nowhere. The stand-in does not check the checksum, whose end
+ * tells it what comes of the code: see `refusal` there.
+ */
+export function code(kind: 'invite' | 'pass' | 'setup' | 'room_backup' | 'owner_backup', { end = '0', name = 'Vlad’s front desk', address = 'desk.example.com' } = {}) {
+  const first = { invite: 0x03, pass: 0x23, setup: 0x33, room_backup: 0x43, owner_backup: 0x53 }[kind]
+  const key = Array.from({ length: 32 }, (_, i) => (i * 37 + 11) % 256)
+  const text = [...new TextEncoder().encode(name)]
+  const bytes = [first, ...(kind === 'invite' ? [...Array(64).fill(0), ...key] : kind === 'room_backup' ? [...Array(32).fill(1), ...key] : [...key, ...Array(32).fill(1)]), ...(kind === 'pass' ? [text.length, ...text] : []), ...new TextEncoder().encode(address), 0, 0]
+  const bits = bytes.map((byte) => byte.toString(2).padStart(8, '0')).join('')
+  const letters = bits.match(/.{1,5}/g)!.map((group) => ALPHABET[parseInt(group.padEnd(5, '0'), 2)])
+  return [...letters.slice(0, -1), end].join('').match(/.{1,5}/g)!.join('-')
+}
+
+export const link = (...of: Parameters<typeof code>) => `https://${of[1]?.address ?? 'desk.example.com'}/i#${code(...of)}`
+export const invite = (end = '0') => code('invite', { end })

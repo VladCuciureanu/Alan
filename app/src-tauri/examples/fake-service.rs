@@ -6,7 +6,7 @@
 //! Then either `npm run dev` for a look in a browser (http://localhost:5174/?scenario=crowd&on), or a debug build of
 //! the app with ALAN_PIPE set to the pipe that this program names.
 //!
-//! Scenarios: friends, first-start, no-rooms, alone, nobody, crowd, admin, hostile, declined, and every problem code.
+//! Scenarios: friends, first-start, no-rooms, alone, nobody, crowd, admin, hostile, declined, desks, and every problem code.
 
 #[path = "../src/request.rs"]
 mod request;
@@ -34,6 +34,12 @@ const PROBLEMS: &[&str] = &[
 ];
 const DAY: u64 = 86_400;
 
+/// The front desk of most scenarios, and two more of the scenario `desks`.
+const DESK: u64 = 5000;
+const SECOND: u64 = 5001;
+const THIRD: u64 = 5002;
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
 type Answer = Result<Value, &'static str>;
 
 struct World {
@@ -45,6 +51,7 @@ struct World {
     problem: Option<&'static str>,
     next: Option<(Instant, &'static str)>,
     devices: Vec<Value>,
+    passes: Vec<Value>,
     ticks: u64,
     changed: bool,
 }
@@ -82,7 +89,7 @@ fn room(n: u64, name: &str, role: &str, mut members: Vec<Value>) -> Value {
         of["owner"] = true.into();
     }
     json!({
-        "id": id(1000 + n), "name": name, "desk": id(5000), "on": true, "dead": false, "expires": now() + 24 * DAY, "role": role,
+        "id": id(1000 + n), "name": name, "desk": id(DESK), "on": true, "dead": false, "expires": now() + 24 * DAY, "role": role,
         "may": {"invite": true, "remove": admin, "names": admin, "rules": owner},
         "rules": {"invite": "members", "remove": "admins", "names_by": "admins"},
         "members": members, "sites": [], "hosted": [], "invites": []
@@ -92,6 +99,61 @@ fn room(n: u64, name: &str, role: &str, mut members: Vec<Value>) -> Value {
 /// Those of the home server have a certificate, and a short name.
 fn site(n: u64, name: &str, full: &str, device: u64) -> Value {
     json!({"id": id(n), "name": name, "full": full, "device": id(device), "short": device == 9, "https": device == 9})
+}
+
+fn desk(id: &str, address: &str, name: Option<&str>, create: bool, owner: bool) -> Value {
+    json!({
+        "id": id, "address": address, "words": words(id), "name": name, "up": true, "create": create, "owner": owner,
+        "invites_let_in": true
+    })
+}
+
+/// Not the words of the contract, which come from a longer list, but as different for each key.
+fn words(key: &str) -> String {
+    const WORDS: [&str; 16] = [
+        "amber", "tiger", "moon", "river", "copper", "lantern", "maple", "comet", "harbor", "violet",
+        "falcon", "pebble", "meadow", "anchor", "thunder", "saffron",
+    ];
+    let bytes = key.as_bytes();
+    let word = |from: usize| WORDS[bytes[from..from + 9].iter().map(|b| *b as usize).sum::<usize>() % 16];
+    [word(3), word(21), word(43)].join("-")
+}
+
+fn desks(scenario: &str) -> Vec<Value> {
+    let runs = matches!(scenario, "admin" | "friends" | "declined" | "hostile" | "desks");
+    let own = desk(
+        &id(DESK),
+        "desk.example.com",
+        Some("Vlad's front desk"),
+        runs,
+        runs,
+    );
+    match scenario {
+        "first-start" => vec![],
+        "hostile" => vec![desk(
+            &id(DESK),
+            "desk.example.com",
+            Some("\u{202e}<b>ksed</b>"),
+            true,
+            true,
+        )],
+        "desks" => vec![
+            own,
+            desk(
+                &id(SECOND),
+                "the-cousins-very-own-front-desk.example.org",
+                Some("Constantin-Alexandru Brâncoveanu"),
+                true,
+                true,
+            ),
+            desk(&id(THIRD), "games.example.net", None, false, false),
+        ],
+        _ => vec![own],
+    }
+}
+
+fn pass(n: u64, note: &str, (used, uses): (u32, u32), hours: i64, create: bool) -> Value {
+    json!({"pass": id(n), "note": note, "uses": uses, "used": used, "expires": now() as i64 + hours * 3600, "create": create})
 }
 
 impl World {
@@ -154,7 +216,8 @@ impl World {
         let state = json!({
             "event": "state", "power": "off", "problem": null,
             "me": {"id": id(0), "name": name, "ip": (scenario != "first-start").then_some("10.213.1.7")},
-            "relay": null, "relay_host": null, "lan_room": null, "find_lan_games": false, "rooms": rooms, "hosting": []
+            "relay": null, "relay_host": null, "lan_room": null, "find_lan_games": false, "rooms": rooms, "hosting": [],
+            "desks": desks(scenario)
         });
         let devices = [("Vlad", 0), ("Maria", 1), ("Andrei", 2), ("Ioana", 3), ("Radu", 4), ("Gabi's old laptop", 5)]
             .into_iter()
@@ -165,12 +228,28 @@ impl World {
             .collect();
         let mut world = World {
             state,
-            admin: matches!(scenario, "admin" | "friends" | "declined"),
+            admin: matches!(scenario, "admin" | "friends" | "declined" | "hostile" | "desks"),
             declines: scenario == "declined",
             here,
             problem,
             next: None,
             devices,
+            passes: vec![
+                pass(
+                    8001,
+                    if scenario == "hostile" {
+                        "<b>Sorin</b>"
+                    } else {
+                        "School friends"
+                    },
+                    (2, 10),
+                    90,
+                    false,
+                ),
+                pass(8002, "", (0, 1), 160, true),
+                pass(8003, "Gabi", (1, 1), 50, false),
+                pass(8004, "Last summer", (3, 5), -30, false),
+            ],
             ticks: 0,
             changed: true,
         };
@@ -302,19 +381,108 @@ impl World {
                     hosted.retain(|game| game["id"] != id.as_str());
                 }
             }
-            Request::CreateRoom { name } => {
-                if !self.admin {
-                    return Err("not_allowed");
-                }
+            Request::CreateRoom { name, desk } => {
+                let allowed: Vec<String> = self.state["desks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|desk| desk["create"] == true)
+                    .map(|desk| desk["id"].as_str().unwrap().to_owned())
+                    .collect();
+                let desk = match desk {
+                    Some(desk) if allowed.contains(&desk) => desk,
+                    None if allowed.len() > 1 => return Err("which_desk"),
+                    None if allowed.len() == 1 => allowed[0].clone(),
+                    _ => return Err("not_allowed"),
+                };
                 let mut me = member(0, "", true);
                 me["name"] = self.state["me"]["name"].clone();
-                let new = room(self.ticks + 50, &name, "owner", vec![me]);
+                let mut new = room(self.ticks + 50, &name, "owner", vec![me]);
+                new["desk"] = desk.into();
                 let id = new["id"].clone();
                 self.state["rooms"].as_array_mut().unwrap().push(new);
                 self.spread();
                 return Ok(
                     json!({"room": id, "backup": "7Q2MX-K9R4T-0VBNC-E5WHZ-3JYPD-8GSAF-M1XK6-TR2V9-C4NQH-W7E0B-ZJ5"}),
                 );
+            }
+            Request::ReadCode { text } => {
+                let code = Code::read(&text).ok_or("bad_code")?;
+                let mut answer = json!({
+                    "kind": code.kind, "address": code.address, "words": words(&code.desk), "known": self.desk(&code.desk).is_ok()
+                });
+                if let Some(name) = code.name {
+                    answer["name"] = name.into();
+                }
+                return Ok(answer);
+            }
+            Request::AddDesk { code } => return self.add_desk(&code),
+            Request::RestoreRoom { code } => {
+                let code = Code::read(&code)
+                    .filter(|code| code.kind == "room_backup")
+                    .ok_or("bad_request")?;
+                code.refusal()?;
+                self.know(&code, false, false);
+                let mut me = member(0, "", true);
+                me["name"] = self.state["me"]["name"].clone();
+                let mut new = room(78, "attic", "owner", vec![me]);
+                new["desk"] = code.desk.into();
+                let id = new["id"].clone();
+                self.state["rooms"].as_array_mut().unwrap().push(new);
+                self.spread();
+                return Ok(json!({"room": id}));
+            }
+            Request::ForgetDesk { desk } => {
+                self.desk(&desk)?;
+                if self.state["rooms"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|room| room["desk"] == desk.as_str())
+                {
+                    return Err("has_rooms");
+                }
+                if self.desk(&desk)?["owner"] == true {
+                    return Err("only_owner");
+                }
+                let desks = self.state["desks"].as_array_mut().unwrap();
+                desks.retain(|one| one["id"] != desk.as_str());
+            }
+            Request::MakePass {
+                desk,
+                name,
+                uses,
+                days,
+                create,
+                note,
+            } => {
+                self.own_desk(&desk)?;
+                let length = name.chars().count();
+                if !(1..=50).contains(&uses) || !(1..=30).contains(&days) || !(1..=32).contains(&length) {
+                    return Err("bad_request");
+                }
+                self.ticks += 1;
+                let pass = pass(8100 + self.ticks, &note, (0, uses), i64::from(days) * 24, create);
+                let key = pass["pass"].clone();
+                self.passes.push(pass);
+                let address = self.desk(&desk)?["address"].as_str().unwrap().to_owned();
+                let code = code_of(0x23, &[&desk, key.as_str().unwrap()], Some(&name), &address);
+                return Ok(json!({"pass": key, "link": format!("https://{address}/i#{code}")}));
+            }
+            Request::ClosePass { desk, pass } => {
+                self.own_desk(&desk)?;
+                self.passes.retain(|one| one["pass"] != pass.as_str());
+            }
+            Request::Passes { desk } => {
+                self.own_desk(&desk)?;
+                return Ok(json!({"passes": self.passes}));
+            }
+            Request::DeskRules { desk, invites_let_in } => {
+                self.own_desk(&desk)?;
+                if self.declines {
+                    return Err("not_changed");
+                }
+                self.desk(&desk)?["invites_let_in"] = invites_let_in.into();
             }
             Request::Rules(rules) => self.rules(rules)?,
             Request::Invite { room, label, hours } => {
@@ -331,7 +499,7 @@ impl World {
                 let invites = of_room["invites"].as_array_mut().unwrap();
                 invites.push(json!({"invite": key, "label": label, "expires": expires, "mine": true}));
                 return Ok(
-                    json!({"link": format!("https://alan.example.workers.dev/i#{}", code_for(&room)), "expires": expires}),
+                    json!({"link": format!("https://desk.example.com/i#{}", code_of(3, &[&room, &id(3100), &id(DESK)], None, "desk.example.com")), "expires": expires}),
                 );
             }
             Request::CancelInvite { room, invite } => {
@@ -386,7 +554,10 @@ impl World {
                 sites.retain(|other| other["id"] != site.as_str());
             }
             Request::RelayHost { on, url } => self.state["relay_host"] = json!({"on": on, "url": url}),
-            Request::AdminOverview {} | Request::AdminCreators { .. } | Request::AdminBan { .. } => {
+            Request::AdminOverview { ref desk }
+            | Request::AdminCreators { ref desk, .. }
+            | Request::AdminBan { ref desk, .. } => {
+                self.own_desk(desk)?;
                 return self.admin(request);
             }
         }
@@ -421,22 +592,67 @@ impl World {
         Ok(())
     }
 
-    /// Codes that end in 1, 2, 3 play invites that are used, expired and unknown.
-    fn join(&mut self, code: &str) -> Answer {
-        match code.chars().last() {
-            Some('1') => return Err("used"),
-            Some('2') => return Err("expired"),
-            Some('3') => return Err("not_found"),
-            _ => {}
+    fn desk(&mut self, id: &str) -> Result<&mut Value, &'static str> {
+        self.state["desks"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|desk| desk["id"] == id)
+            .ok_or("not_found")
+    }
+
+    fn own_desk(&mut self, id: &str) -> Result<(), &'static str> {
+        match self.desk(id)?["owner"] == true {
+            true => Ok(()),
+            false => Err("not_allowed"),
         }
+    }
+
+    /// Adds the front desk of a code, or a right there.
+    fn know(&mut self, code: &Code, create: bool, owner: bool) {
+        if self.desk(&code.desk).is_err() {
+            let new = desk(&code.desk, &code.address, code.name.as_deref(), false, false);
+            self.state["desks"].as_array_mut().unwrap().push(new);
+        }
+        let desk = self.desk(&code.desk).unwrap();
+        for (right, given) in [("create", create), ("owner", owner)] {
+            if given {
+                desk[right] = true.into();
+            }
+        }
+    }
+
+    /// A pass that ends in 5 allows rooms.
+    fn add_desk(&mut self, text: &str) -> Answer {
+        let code = Code::read(text).ok_or("bad_code")?;
+        code.refusal()?;
+        let owner = matches!(code.kind, "setup" | "owner_backup");
+        if !owner && code.kind != "pass" {
+            return Err("bad_request");
+        }
+        self.know(&code, owner || text.ends_with('5'), owner);
+        let mut answer = json!({"desk": code.desk});
+        if code.kind == "setup" {
+            answer["backup"] = "9H4TN-2KXWM-7QRB0-VC8JE-5ZYPD-3GSAF-M1XK6-TR2V9-C4NQH-W7E0B-QK7".into();
+        }
+        Ok(answer)
+    }
+
+    fn join(&mut self, text: &str) -> Answer {
+        let code = Code::read(text)
+            .filter(|code| code.kind == "invite")
+            .ok_or("bad_code")?;
+        code.refusal()?;
+        self.know(&code, false, false);
         let mut me = member(0, "", false);
         me["name"] = self.state["me"]["name"].clone();
-        let new = room(
+        let mut new = room(
             77,
             "summer-house",
             "member",
             vec![me, member(40, "Mihai", true), member(41, "Elena", false)],
         );
+        new["desk"] = code.desk.into();
         self.here.insert(id(40), ("direct", 21));
         let id = new["id"].clone();
         if self.room(id.as_str().unwrap()).is_err() {
@@ -460,12 +676,14 @@ impl World {
             Ok::<_, &'static str>(())
         };
         // As if the user had said no to Windows, or to the program with admin rights.
-        if self.declines && !matches!(request, Request::AdminOverview {}) {
+        if self.declines && !matches!(request, Request::AdminOverview { .. }) {
             return Err("not_changed");
         }
         match request {
-            Request::AdminCreators { device, allowed } => set(&mut self.devices, device, "creator", allowed)?,
-            Request::AdminBan { device, banned } => set(&mut self.devices, device, "banned", banned)?,
+            Request::AdminCreators { device, allowed, .. } => {
+                set(&mut self.devices, device, "creator", allowed)?
+            }
+            Request::AdminBan { device, banned, .. } => set(&mut self.devices, device, "banned", banned)?,
             _ => {
                 let mut rooms: Vec<Value> = self.state["rooms"]
                     .as_array()
@@ -510,7 +728,7 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
     let mut treehouse = room(0, "treehouse", "owner", members);
     treehouse["sites"] = json!([
         site(4001, "minecraft", "minecraft.treehouse.alan", 1),
-        site(4002, "mygame", "mygame.alan", 9)
+        site(4002, "my-game", "my-game.alan", 9)
     ]);
     let label = if scenario == "hostile" {
         "\u{202e}<b>gnp.exe</b>"
@@ -519,7 +737,7 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
     };
     treehouse["hosted"] = json!([
         {"id": id(4101), "label": label, "by": id(2), "ports": [{"proto": "tcp", "port": 3979}, {"proto": "udp", "port": 3979}]},
-        {"id": id(4102), "label": "MyGame", "by": id(9), "ports": [{"proto": "tcp", "port": 443}, {"proto": "tcp", "port": 11100}]}
+        {"id": id(4102), "label": "My game", "by": id(9), "ports": [{"proto": "tcp", "port": 443}, {"proto": "tcp", "port": 11100}]}
     ]);
     let invite = |n, label, days: u64, mine| json!({"invite": id(n), "label": label, "expires": now() + days * DAY, "mine": mine});
     let guest = if scenario == "hostile" { odd } else { "Sorin" };
@@ -552,26 +770,124 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
     vec![treehouse, home, cousins, old]
 }
 
-/// An invite code as in the contract, with a room, and keys and a checksum that lead nowhere.
-fn code_for(room: &str) -> String {
-    let mut bytes = vec![3u8];
-    bytes.extend(
-        (0..64)
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&room[i..i + 2], 16).unwrap()),
-    );
-    bytes.extend((0..64).map(|i| (i * 37 + 11) as u8));
-    bytes.extend(b"alan.example.workers.dev\x0b\x30");
+/// What is in a code. The keys and the checksum of these lead nowhere.
+struct Code {
+    kind: &'static str,
+    desk: String,
+    name: Option<String>,
+    address: String,
+    last: char,
+}
+
+impl Code {
+    /// Takes a link, a bare code, or a file with one of them and at most one line end.
+    fn read(text: &str) -> Option<Code> {
+        let line = text.strip_suffix('\n').unwrap_or(text);
+        let line = line.strip_suffix('\r').unwrap_or(line).trim_matches(' ');
+        let code = line.rsplit('#').next()?;
+        if line.contains(char::is_whitespace) {
+            return None;
+        }
+        let (mut bytes, mut bits, mut count) = (vec![], 0u32, 0);
+        for letter in code.bytes().filter(|letter| *letter != b'-') {
+            let letter = match letter.to_ascii_uppercase() {
+                b'O' => b'0',
+                b'I' | b'L' => b'1',
+                other => other,
+            };
+            bits = (bits << 5 | ALPHABET.iter().position(|one| *one == letter)? as u32) & 0xfff;
+            count += 5;
+            if count >= 8 {
+                count -= 8;
+                bytes.push((bits >> count) as u8);
+            }
+        }
+        let kind = match bytes.first()? {
+            0x03 => "invite",
+            0x23 => "pass",
+            0x33 => "setup",
+            0x43 => "room_backup",
+            0x53 => "owner_backup",
+            _ => return None,
+        };
+        let key = |n: usize| {
+            let bytes = bytes.get(1 + n * 32..33 + n * 32)?;
+            Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+        };
+        // Where the front desk's key stands, and where the keys end
+        let (desk, end) = match kind {
+            "invite" => (key(2)?, 97),
+            "room_backup" => (key(1)?, 65),
+            _ => (key(0)?, 65),
+        };
+        let rest = bytes.get(end..bytes.len() - 2)?;
+        let (name, address) = match kind {
+            "pass" => {
+                let (length, rest) = rest.split_first()?;
+                let (name, address) = rest.split_at_checked(usize::from(*length))?;
+                (Some(String::from_utf8(name.to_vec()).ok()?), address)
+            }
+            _ => (None, rest),
+        };
+        let address = String::from_utf8(address.to_vec()).ok()?;
+        let good = |c: char| c.is_ascii_alphanumeric() || ".-:".contains(c);
+        let hidden = name.as_ref().is_some_and(|name| {
+            !(1..=32).contains(&name.chars().count())
+                || name.chars().any(|c| c.is_control() || c == '\u{202e}')
+        });
+        let last = code.chars().last()?;
+        (address.contains('.') && address.chars().all(good) && !hidden).then_some(Code {
+            kind,
+            desk,
+            name,
+            address,
+            last,
+        })
+    }
+
+    /// The end of a code says what the front desk does with it.
+    fn refusal(&self) -> Result<(), &'static str> {
+        Err(match (self.last, self.kind) {
+            ('1', "invite") => "used",
+            ('2', "invite") => "expired",
+            ('3', "invite") => "not_found",
+            ('4', "invite") => "pass_needed",
+            ('1', "setup") => "setup_over",
+            ('1', _) => "not_let_in",
+            ('6', _) => "desk_down",
+            _ => return Ok(()),
+        })
+    }
+}
+
+/// A code as in the contract. The checksum makes its end a 0, which the stand-in does not refuse.
+fn code_of(kind: u8, keys: &[&str], name: Option<&str>, address: &str) -> String {
+    let mut bytes = vec![kind];
+    for key in keys {
+        bytes.extend(
+            (0..64)
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&key[i..i + 2], 16).unwrap()),
+        );
+    }
+    if let Some(name) = name {
+        bytes.push(name.len() as u8);
+        bytes.extend(name.bytes());
+    }
+    bytes.extend(address.bytes());
+    bytes.extend([0x0b, 0]);
     let (mut code, mut bits, mut count) = (String::new(), 0u32, 0);
     for byte in bytes {
         bits = bits << 8 | u32::from(byte);
         count += 8;
         while count >= 5 {
             count -= 5;
-            code.push(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(bits >> count & 31) as usize] as char);
+            code.push(ALPHABET[(bits >> count & 31) as usize] as char);
         }
     }
-    code.push(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(bits << (5 - count) & 31) as usize] as char);
+    if count > 0 {
+        code.push(ALPHABET[(bits << (5 - count) & 31) as usize] as char);
+    }
     code.as_bytes()
         .chunks(5)
         .map(|group| std::str::from_utf8(group).unwrap())

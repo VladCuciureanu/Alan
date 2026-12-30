@@ -83,9 +83,17 @@ const ok = (text: string) => console.log(`ok      ${text}`)
 async function introduce(page: Page, name: string) {
   await page.fill('#myName', name)
   await button(page, 'Next').click()
-  await page.waitForSelector('#invite')
+  await page.waitForSelector('#code')
   // A double click on “Next” does not skip the invite
   await page.waitForTimeout(700)
+}
+
+/** Gives a link and says yes to what Alan asks. */
+async function accept(page: Page, link: string) {
+  await page.fill('#code', link)
+  await button(page, 'Next').click()
+  await see(page, 'Join this room?')
+  await button(page, 'Join').click()
 }
 
 async function makeLink(page: Page, label: string) {
@@ -163,16 +171,15 @@ try {
     ok('without a room, the switch says what is missing')
 
     await button(page, 'Join a room').click()
-    await page.fill('#invite', lost)
-    await button(page, 'Join').click()
+    await accept(page, lost)
     await see(page, 'This invite no longer works')
+    await button(page, 'Back').click()
     ok('a withdrawn invite does not work')
 
-    await page.fill('#invite', link.slice(0, -4))
-    await button(page, 'Join').click()
-    await see(page, 'That’s not a whole invite.')
-    await page.fill('#invite', link)
-    await button(page, 'Join').click()
+    await page.fill('#code', link.slice(0, -4))
+    await button(page, 'Next').click()
+    await see(page, 'That’s not a whole link or code.')
+    await accept(page, link)
     await see(page, 'You’re in podul-nou.')
     ok('joins with the link')
 
@@ -185,7 +192,8 @@ try {
     await page.keyboard.press('Escape')
     assert.equal(ask('one', { do: 'set_site', room, name: 'map', device: ask('one', { do: 'hello', protocol: 2 }).state.me.id, short: false }).ok, true)
     await choose(page, 'Room', 'Join a room…')
-    await page.fill('#invite', link)
+    await page.fill('#code', link)
+    await button(page, 'Next').click()
     await see(page, 'You’re already in this room: podul-nou')
     await button(page, 'Join').click()
 
@@ -229,7 +237,7 @@ try {
     await page.keyboard.press('Escape')
     ok('sees who joined, lets her help, and marks a machine')
 
-    await choose(page, 'System', 'Manage Alan…')
+    await choose(page, 'System', 'Front desk…')
     await button(page, 'Menu of Maria').waitFor()
     await see(page, 'podul-nou')
     await picture(page, 'one-admin')

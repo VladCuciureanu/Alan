@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "request",
     "admin_change",
     "open_name",
+    "save_link",
     "accent",
     "title_bar",
     "tray",

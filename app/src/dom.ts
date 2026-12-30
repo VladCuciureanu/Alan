@@ -31,15 +31,17 @@ function add(parent: Node, children: Child[]) {
   }
 }
 
+/** A part of a drawing. */
+export function draw(name: string, attributes: Record<string, string>, ...parts: Element[]) {
+  const element = document.createElementNS(SVG, name)
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value)
+  element.append(...parts)
+  return element
+}
+
 /** A drawing of lines, for the eye only. */
 export function icon(path: string, box = 24) {
-  const svg = document.createElementNS(SVG, 'svg')
-  svg.setAttribute('viewBox', `0 0 ${box} ${box}`)
-  svg.setAttribute('class', 'icon')
-  svg.setAttribute('aria-hidden', 'true')
-  const line = svg.appendChild(document.createElementNS(SVG, 'path'))
-  line.setAttribute('d', path)
-  return svg
+  return draw('svg', { viewBox: `0 0 ${box} ${box}`, class: 'icon', 'aria-hidden': 'true' }, draw('path', { d: path }))
 }
 
 /** Text that somebody else chose: on one line, without characters that turn or hide the text around it. */

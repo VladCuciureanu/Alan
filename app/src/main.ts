@@ -1,11 +1,13 @@
 import { app, go, render, start } from './app.ts'
-import { adminPage } from './desk-page.ts'
-import { joinDialog } from './dialogs.ts'
+import { deskPage } from './desk-page.ts'
 import { type Child, h } from './dom.ts'
 import { casing, closing, head, powerNow, pressPower, tellTray } from './head.ts'
+import { startDrop } from './drop.ts'
 import { tellEdges } from './edges.ts'
+import { offer, refuse } from './join.ts'
 import { startLook } from './look.ts'
 import { menuIsOpen } from './menu.ts'
+import { takeNote } from './resume.ts'
 import { roomPage } from './room-page.ts'
 import { roomsPage } from './rooms.ts'
 import { settingsPage } from './settings-page.ts'
@@ -16,7 +18,7 @@ function page(): Child {
   const { page, state } = app
   if (!state || page.at === 'rooms') return h('div', { 'data-key': 'rooms', class: 'list' }, roomsPage())
   if (page.at === 'room') return roomPage(page.id)
-  return page.at === 'admin' && app.admin ? adminPage() : settingsPage()
+  return page.at === 'desk' ? deskPage(page.id) : settingsPage()
 }
 
 function whole(): Child {
@@ -29,7 +31,14 @@ function whole(): Child {
 
 startLook(tellTray)
 startUpdates()
-start(whole, { invite: (code) => joinDialog(code), closing, press: pressPower })
+startDrop(refuse)
+start(whole, {
+  given: offer,
+  badFile: () => refuse('fileBad'),
+  closing,
+  press: pressPower,
+  started: () => takeNote(app.version) && app.state?.power === 'off' && pressPower(),
+})
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.defaultPrevented && !app.dialog && !menuIsOpen() && app.page.at !== 'rooms') go({ at: 'rooms' })

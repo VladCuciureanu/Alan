@@ -6,8 +6,8 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { invite } from './browser.ts'
-import { ended, look, run, stop, target, tidy, wait } from './program.ts'
+import { invite, link } from './browser.ts'
+import { data, ended, look, run, stop, target, tidy, wait } from './program.ts'
 
 /** Whether the program's window can be seen. */
 function shown(pid: number) {
@@ -93,12 +93,24 @@ try {
   const second = run(program, pipe, `alan://join#${invite()}`)
   assert.equal(await ended(second), 0)
   await page.waitForSelector('dialog[open]')
-  assert.match(await page.inputValue('#invite'), /^04000/)
+  await page.getByText('Join this room?').waitFor()
   await wait(500)
   assert.equal(await page.getByText('summer-house').count(), 0)
   await page.getByRole('button', { name: 'Join', exact: true }).click()
   await page.getByText('Welcome to summer-house').waitFor()
   console.log('ok      a second start passes its link on, and only the click joins')
+
+  // As a double click does it
+  const file = join(data, 'Vlads front desk.alan')
+  writeFileSync(file, `${link('pass')}\r\n`)
+  assert.equal(await ended(run(program, pipe, file)), 0)
+  await page.getByText('Join Vlad’s front desk?').waitFor()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  writeFileSync(join(data, 'large.alan'), 'A'.repeat(5000))
+  assert.equal(await ended(run(program, pipe, join(data, 'large.alan'))), 0)
+  await page.getByText('That’s not a file from Alan').waitFor()
+  assert.equal(await page.locator('dialog[open]').count(), 0)
+  console.log('ok      a second start passes its file on, and refuses a large one')
 
   const accent = await page.evaluate(() => (window as unknown as { __TAURI_INTERNALS__: { invoke: (name: string) => Promise<string | null> } }).__TAURI_INTERNALS__.invoke('accent'))
   assert.match(accent ?? '', /^#[\da-f]{6}$/)
