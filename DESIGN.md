@@ -285,6 +285,81 @@ at `/i` explains how to get the app, and opens `alan://join#<code>`. The app als
 
 **Backup code:** the same with kind 0x43 and the room's private key, the key of the front desk and its address.
 
+## Joining a front desk
+
+No program and no installer names a front desk. Alan starts without any, and gets one from a code: an invite, a pass, a setup link or a backup code.
+(`--control` stays for tests and gateways.)
+
+**The owner.** Each front desk has one *owner key*, made on the PC that sets it up and kept in the vault, one for each front desk. It replaces the Alan
+key and the settings `ALAN_KEY` and `ADMIN_IDS`. The registry is signed by it and gets three fields: `owners: [device id]`, the devices that count as owner;
+`invites_let_in: bool`, whether an invite to a room also lets a new device in (missing: yes); and `no_creators: [device id]`, who may not create rooms
+although a pass allows it.
+
+**A pass** lets devices in that the front desk does not know. It has a key of its own; its id is the public half. The document `pass`, signed by the
+owner key, has `pass`, `uses` (1 to 50), `expires` (at most 30 days ahead) and `create: bool`. It says nothing about whom it is for. The front desk
+stores it, counts the devices that came with it, and forgets it 30 days after its end. A device counts once, however often it tries. A device that is
+known already uses a pass only if it gains the right to create rooms by it.
+
+**Codes.** Coded like an invite, with the same checksum, behind `#` in `https://<address>/i#<code>`:
+
+| Kind | First byte | Then |
+|---|---|---|
+| invite | `03` | as below |
+| pass | `23` | key of the front desk (32), private key of the pass (32), length of the name (1), name of the front desk, its address |
+| setup | `33` | key of the front desk (32), private key of the setup (32), its address |
+| backup of a room | `43` | as below |
+| backup of an owner | `53` | key of the front desk (32), private owner key (32), its address |
+
+The name is what the owner typed, 1 to 32 characters like a display name. Nothing proves it, so the window always shows it with the address and the three words. A name with
+hidden or reversing characters is refused.
+
+**A file** has the ending `.alan`, holds exactly one such link and at most one line end, in UTF-8, and at most 4 KB. Any of the codes may be in it. Nothing else is read from
+it. A QR code holds the link.
+
+**Three words** stand for a key where people compare or tell things apart, such as `amber-tiger-moon`: SHA-256 over `"alan/v3/words\0"` and the key, its first 33 bits, 11 for each
+word, in a list of 2048 that never changes. They are for the eye only: no program decides or looks up anything by them.
+
+**Paths and requests of the front desk**
+
+- `GET /v1/live` from an unknown device takes `Alan-Pass: <pass>.<proof>` instead of `Alan-Invite`. `proof` is the pass key's signature over
+  `"alan/v3/pass\0"`, the key of the front desk and the device id, 32 bytes each. For a setup or an owner's backup the header is `Alan-Owner: setup.<proof>`
+  or `Alan-Owner: owner.<proof>`, with the domains `"alan/v3/setup\0"` and `"alan/v3/owner\0"`.
+- A pass that is wrong, unknown, used up, expired or withdrawn always gets the same answer, status 403 with `not_allowed`, and takes the same way through the program. A valid
+  invite gets `pass_needed` if invites do not let in. Unknown devices have at most 20 attempts an hour for each internet address, /64 for IPv6.
+
+| `do` | Fields | Does |
+|---|---|---|
+| `setup` | `owner` (public key), `proof`, `registry` | Once, for a device that came with the setup key: stores the owner key and the first registry. `proof` is the setup key's signature over `"alan/v3/setup\0"`, the key of the front desk and `owner` |
+| `use_pass` | `pass`, `proof` | For a known device that gains the right to create rooms |
+| `set_pass` | `doc` | Owner only. At most 100 open passes |
+| `close_pass` | `pass` | Owner only. Who came with it stays |
+| `passes` | | Owner only: `passes: [{pass, uses, used, expires, create}]` |
+
+**Setting up.** `SETUP` is a setting of the deployment: public setup key, a dot, and the Unix time when it ends, at most one hour after it was made. The script that deploys the
+front desk makes the pair on the hoster's PC, gives the front desk only the public half, waits for `GET /v1/desk`, and prints the setup link. So nobody else can become the
+owner by being first at the address. A front desk that has an owner ignores `SETUP` for good; one without an owner answers `not_allowed` to everybody
+else. Who has the owner's backup code can add a device to `owners`.
+
+**Requests of the pipe**
+
+| `do` | Fields | Meaning |
+|---|---|---|
+| `read_code` | `text`: a code, a link, or the content of a file | Says what it is without connecting anywhere: `kind` (`invite`, `pass`, `setup`, `room_backup`, `owner_backup`), `address`, `words`, `name?`, `known: bool` (this front desk is here already). Else the error `bad_code` |
+| `add_desk` | `code`: pass, setup or owner's backup | Answer: `desk`, and for a setup `backup`, the owner's backup code, shown once |
+| `restore_room` | `code` | Answer: `room` |
+| `forget_desk` | `desk` | Only without rooms there, else `has_rooms`; and not where this device is the only owner, else `only_owner` |
+| `make_pass` | `desk`, `name`, `uses`, `days`, `create`, `note` | Owner. Answer: `pass`, `link`, shown once. `note` stays on this PC |
+| `close_pass` | `desk`, `pass` | Owner |
+| `passes` | `desk` | Owner. Answer: `passes: [{pass, note, uses, used, expires, create}]` |
+| `desk_rules` | `desk`, `invites_let_in` | Owner, with elevated admin rights like the other changes of the registry |
+
+`join` stays for invites, and adds their front desk. `admin_overview`, `admin_creators` and `admin_ban` get a field `desk`. `create_room` without `desk` works while exactly one front
+desk allows it, else `which_desk`. Making a pass needs no elevation: it lets somebody into the front desk, not into a room. The guard still signs
+a pass only in the shape above, and at most 20 an hour.
+
+In `state`, a desk is `{"id","address","words","name":text|null,"up","create","owner","invites_let_in"}`. New error codes: `bad_code`, `pass_needed`, `not_let_in` (any refused pass), `has_rooms`, `only_owner`, `which_desk`,
+`setup_over`.
+
 ## Service pipe
 
 Windows: `\\.\pipe\alan`, access for the user who sits at the PC now, SYSTEM and Administrators, never over the network. The
