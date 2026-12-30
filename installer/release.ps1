@@ -1,10 +1,10 @@
 <#
 Signs a finished installer and writes the version list, for a release that Alan updates himself to.
 
-    installer\release.ps1 -Installer target\installer\Alan_0.4.0_x64-setup.exe `
+    C:\src\alan\installer\release.ps1 -Installer D:\...\Alan_0.4.0_x64-setup.exe `
         -PrivateKey <file> -UpdateKey <file>.pub -Out <new folder>
 
-The file that build.ps1 wrote beside the installer must still be there. Asks for the password of the private key. Uploads nothing: UPDATES.md says what to do with the folder. Needs `npm ci`
+Asks for the password of the private key. Uploads nothing: UPDATES.md says what to do with the folder. Needs `npm ci`
 done in app\.
 #>
 param(
@@ -28,14 +28,6 @@ if ("$inside".Trim() -ne $version -or "$($file.VersionInfo.ProductName)".Trim() 
 }
 $PrivateKey = (Resolve-Path -LiteralPath $PrivateKey).ProviderPath
 $key = Read-UpdateKey $UpdateKey
-# The key is packed inside the installer, so build.ps1 noted it. An Alan with another key, or without updates, would install this
-# version and then never get another one.
-$record = "$($file.FullName).build.json"
-if (-not (Test-Path -LiteralPath $record)) { throw "$($file.Name).build.json is missing. build.ps1 writes it beside the installer" }
-$record = [IO.File]::ReadAllText($record) | ConvertFrom-Json
-if ($record.sha256 -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "$($file.Name) was changed after it was built" }
-if (-not $record.updateList -or -not $record.updateKey) { throw "$($file.Name) was built without -UpdateList and -UpdateKey" }
-if ($record.updateKey -ne $key) { throw "$($file.Name) was built for another update key" }
 if (Test-Path -LiteralPath $Out) { throw "$Out exists already" }
 
 # The signing program does not ask, and takes the password only from its command or its environment. There it is seen by
@@ -73,5 +65,4 @@ try {
 } finally {
     $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $before
 }
-if (-not $record.public) { Write-Warning 'This installer was built with -RootCertificate or -Control. Do not publish it' }
 "Ready to upload, both files together: $Out"

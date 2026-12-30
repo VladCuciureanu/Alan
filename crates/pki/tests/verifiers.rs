@@ -116,7 +116,7 @@ fn build(dir: &Path) -> Vec<Case> {
     // From the tool itself.
     let authority = alan_pki::load_intermediate(&ca, now).unwrap();
     for (name, host) in [
-        ("ok-short", "my-game.alan"),
+        ("ok-short", "mygame.alan"),
         ("ok-room", "minecraft.treehouse.alan"),
     ] {
         let out = ca.join(name);
@@ -168,28 +168,28 @@ fn build(dir: &Path) -> Vec<Case> {
         (
             "bad-suffix",
             "control-suffix",
-            "my-game.alan.evil.com",
-            vec![dns("my-game.alan.evil.com")],
+            "mygame.alan.evil.com",
+            vec![dns("mygame.alan.evil.com")],
         ),
         (
             "bad-mixed",
             "control-mixed",
-            "my-game.alan",
-            vec![dns("my-game.alan"), dns("example.com")],
+            "mygame.alan",
+            vec![dns("mygame.alan"), dns("example.com")],
         ),
         ("bad-ipv4", "control-ipv4", "127.0.0.1", vec![ip("127.0.0.1")]),
         ("bad-ipv6", "control-ipv6", "::1", vec![ip("::1")]),
         (
             "bad-email",
             "control-email",
-            "my-game.alan",
-            vec![dns("my-game.alan"), email],
+            "mygame.alan",
+            vec![dns("mygame.alan"), email],
         ),
         (
             "bad-uri",
             "control-uri",
-            "my-game.alan",
-            vec![dns("my-game.alan"), uri],
+            "mygame.alan",
+            vec![dns("mygame.alan"), uri],
         ),
     ] {
         signed(bad, host, false, &leaf(&sans), &inter_signer, &root, &inter);
@@ -204,12 +204,12 @@ fn build(dir: &Path) -> Vec<Case> {
         );
     }
 
-    let mut expired = leaf(&[dns("my-game.alan")]);
+    let mut expired = leaf(&[dns("mygame.alan")]);
     expired.not_before -= Duration::days(1);
     expired.not_after = now - Duration::minutes(1);
     signed(
         "bad-expired",
-        "my-game.alan",
+        "mygame.alan",
         false,
         &expired,
         &inter_signer,
@@ -217,11 +217,11 @@ fn build(dir: &Path) -> Vec<Case> {
         &inter,
     );
 
-    let mut client = leaf(&[dns("my-game.alan")]);
+    let mut client = leaf(&[dns("mygame.alan")]);
     client.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     signed(
         "bad-client",
-        "my-game.alan",
+        "mygame.alan",
         false,
         &client,
         &inter_signer,
@@ -245,10 +245,10 @@ fn build(dir: &Path) -> Vec<Case> {
                 &chain,
             );
         };
-    let good = leaf(&[dns("my-game.alan")]);
+    let good = leaf(&[dns("mygame.alan")]);
     sub(
         "bad-sub-ca",
-        "my-game.alan",
+        "mygame.alan",
         &inter_signer,
         &inter,
         &good,
@@ -257,7 +257,7 @@ fn build(dir: &Path) -> Vec<Case> {
     );
     sub(
         "control-sub-ca",
-        "my-game.alan",
+        "mygame.alan",
         &free_inter_signer,
         &free_inter,
         &good,
@@ -269,7 +269,7 @@ fn build(dir: &Path) -> Vec<Case> {
     let domain = leaf(&[dns("example.com")]);
     sub(
         "ok-root-only",
-        "my-game.alan",
+        "mygame.alan",
         &root_signer,
         "",
         &good,

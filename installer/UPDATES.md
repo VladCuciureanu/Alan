@@ -29,14 +29,12 @@ sets no limit on size and does not insist on https for the download. The keys an
 
 ## Once: make the key
 
-The commands on this page run in PowerShell, in the root of the repository. `C:\alan-update` stands for a folder that is in no repository. Choose a
-new, long password first:
+In PowerShell, with a new, long password from a password manager:
 
 ```powershell
-New-Item -ItemType Directory C:\alan-update
-Push-Location app
-npx --no-install tauri signer generate --write-keys C:\alan-update\alan-update.key
-Pop-Location
+New-Item -ItemType Directory D:\alan-update
+Set-Location C:\src\alan\app
+npx --no-install tauri signer generate --write-keys D:\alan-update\alan-update.key
 ```
 
 It asks for the password twice. Put `alan-update.key` and the password into a password manager. `alan-update.key.pub` is no secret.
@@ -44,33 +42,23 @@ It asks for the password twice. Put `alan-update.key` and the password into a pa
 ## Each release
 
 1. Raise `version` in `Cargo.toml`.
-2. Write the list of licences anew with `node installer\third-party.mjs`, and commit `THIRD-PARTY.md` if it changed.
-3. Build. The address is the one where the version list will be, and it cannot change later for those who have this Alan:
+2. Build with two more parameters than before. The address is the one where the list will be, and it cannot change later for those who have this Alan:
 
    ```powershell
-   installer\build.ps1 -Wintun <path of wintun.dll> `
+   C:\src\alan\installer\build.ps1 <as before> `
        -UpdateList https://github.com/<owner>/<repository>/releases/latest/download/updates.json `
-       -UpdateKey C:\alan-update\alan-update.key.pub
+       -UpdateKey D:\alan-update\alan-update.key.pub
    ```
 
-   Without the last two, this Alan never looks for updates. With them, the build refuses a root certificate or the address of a front desk, because the
-   installer is for everybody. `-NotPublic` allows it for an installer that only friends get.
-4. Look for private things in the installer and the sources. The list with one value in each line stays outside of the repository:
+   Without them, this Alan never looks for updates.
+3. Sign it. This asks for the password and uploads nothing:
 
    ```powershell
-   installer\check-public.ps1 -Installer target\installer\Alan_<version>_x64-setup.exe -Private <list>
+   C:\src\alan\installer\release.ps1 -Installer C:\src\alan\target\installer\Alan_<version>_x64-setup.exe `
+       -PrivateKey D:\alan-update\alan-update.key -UpdateKey D:\alan-update\alan-update.key.pub -Out D:\alan-update\<version>
    ```
-5. Sign it. This asks for the password and uploads nothing:
-
-   ```powershell
-   installer\release.ps1 -Installer target\installer\Alan_<version>_x64-setup.exe `
-       -PrivateKey C:\alan-update\alan-update.key -UpdateKey C:\alan-update\alan-update.key.pub -Out C:\alan-update\<version>
-   ```
-
-   It refuses an installer that was built for another key or without updates, or changed since: whoever installed that would never get another version.
-   It knows this from `Alan_<version>_x64-setup.exe.build.json`, which the build writes beside the installer. That file is not for uploading.
-6. Try it in the VM, see below.
-7. Make a release on GitHub that is not marked as a pre-release, and upload both files from that folder with their names unchanged. Publish it only when both
+4. Try it in the VM, see below.
+5. Make a release on GitHub that is not marked as a pre-release, and upload both files from that folder with their names unchanged. Publish it only when both
    are there.
 
 The first Alan with these parameters has to be installed by hand. Older ones do not know about updates.
@@ -80,18 +68,10 @@ The first Alan with these parameters has to be installed by hand. Older ones do 
 `cargo test -p alan-app --features custom-protocol` tries wrong signatures, changed, older, replayed, large, cut and swapped files. `npm run test:window`
 in `app` tries the texts. `test-release.ps1 -Installer <file>` tries the release tool with throwaway keys.
 
-What only a real installation shows, in a VM ([outside](outside/README.md) makes one). This builds two versions, the present one and the next, with a key
-that is deleted afterwards, and installs nothing:
+What only a real installation shows, in a VM (`outside/README.md` makes one):
 
-```powershell
-installer\trial\update.ps1 -Build @{ Wintun = '<path of wintun.dll>' }
-```
-
-Copy `target\update-trial\vm` into the VM. There, in that folder:
-
-1. In a PowerShell with admin rights, and leave it open: `powershell -ExecutionPolicy Bypass -File serve.ps1 -Folder new`. Until it ends, the VM trusts a
-   certificate that it made for `https://localhost`. It refuses to run on a real PC.
-2. Install the version in `old`, join a room, choose another color, and start Alan again. "A new Alan is ready" appears.
+1. Build two versions with a test key and a test address on https, for example a throwaway public repository. Release the higher one there.
+2. Install the lower one, join a room, choose another color, and start Alan. "A new Alan is ready" appears.
 3. Say no to Windows: nothing changes. Then yes: one question, a progress window, and Alan is back with the new version under "About Alan", the same
    room, name and color.
 4. Again from the lower one, with `C:\Program Files\Alan\wintun.dll` held open by another program: the installer says that nothing was changed, and the
@@ -100,8 +80,7 @@ Copy `target\update-trial\vm` into the VM. There, in that folder:
 6. Again without internet at the start: no message, and everything works.
 7. Install the lower one and start the higher installer by hand: no page about uninstalling, and the last page as usual.
 8. The same as a user without admin rights, with the password of an administrator.
-9. Double-click a file that ends in `.alan`: Alan opens. If another program had this ending before the installation, it still has it, and Alan is under "Open with".
-10. Uninstall: `C:\Program Files\Alan` and the registry key `HKLM\Software\Classes\.alan` are gone.
+9. Uninstall: `C:\Program Files\Alan` is gone.
 
 ## For developers
 

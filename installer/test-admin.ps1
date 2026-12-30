@@ -2,10 +2,11 @@
 Installs Alan on this PC, tries it, removes it, and shows that Windows is as it was before.
 
     1. As yourself, build an installer for the test (test key and test certificate, control service on this PC):
-       installer\build.ps1 -Control http://127.0.0.1:8793 `
+       cd C:\src\alan\installer
+       .\build.ps1 -Control http://127.0.0.1:8793 `
            -Wintun 'C:\Program Files\Tailscale\wintun.dll' -RootCertificate <test root.crt>
-    2. In a PowerShell with admin rights, signed in as the same user, in the same folder:
-       powershell -ExecutionPolicy Bypass -File installer\test-admin.ps1 `
+    2. In a PowerShell with admin rights, signed in as the same user:
+       powershell -ExecutionPolicy Bypass -File C:\src\alan\installer\test-admin.ps1 `
            -Installer <the installer> -TestRoot <test root.crt>
 
 It asks nothing, does not restart Windows, and takes about eight minutes. It stops at once if an Alan is already
