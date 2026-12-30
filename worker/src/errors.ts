@@ -84,5 +84,11 @@ export class Refused extends ApiError {
 	}
 }
 
+/** Something that should not happen. The outside hears no detail; the owner of the account sees it with `wrangler tail`. */
+export function unexpected(where: string, error: unknown): ApiError {
+	console.error(`unexpected in ${where}: ${error}`);
+	return new ApiError("limit");
+}
+
 export const json = (body: unknown, status = 200) =>
 	Response.json(body, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });

@@ -26,7 +26,7 @@ import {
 	type Rules,
 	sealed,
 } from "./docs";
-import { ApiError, Refused } from "./errors";
+import { ApiError, Refused, unexpected } from "./errors";
 import type { Env } from "./index";
 import { CLOCK, Counter, LIMITS } from "./limits";
 import { checkInvite, checkMembers, isAdmin, isBanned, JOIN_AFTER_EXPIRY, listed, mayInvite } from "./rooms";
@@ -848,7 +848,7 @@ export class Control extends DurableObject<Env> {
 			if (as === "setup" && ask.do !== "setup") throw new ApiError("not_allowed");
 			answer = { n, ok: true, ...(await act(id, ask, ws)) };
 		} catch (error) {
-			const known = error instanceof ApiError ? error : new ApiError("limit");
+			const known = error instanceof ApiError ? error : unexpected(String(ask.do).slice(0, 20), error);
 			answer = { n, ok: false, ...known.body() };
 		}
 		send(ws, JSON.stringify(answer));

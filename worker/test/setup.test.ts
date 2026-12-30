@@ -153,3 +153,18 @@ it("lets nobody in by a registry from before there were owners", async () => {
 	expect((await setUp(owner, randomKey())).ok).toBe(true);
 	expect((await device.connect()).hello).toMatchObject({ create: false, owner: false });
 });
+
+it("shows an error that nobody expected to the owner of the account only", async () => {
+	const seen = vi.spyOn(console, "error").mockImplementation(() => {});
+	const [device, owner] = [await newDevice(), randomKey()];
+	await shows(device, SETUP);
+	await sql("ALTER TABLE shares RENAME TO away");
+	const answer = await setUp(device, owner);
+	await sql("ALTER TABLE away RENAME TO shares");
+	expect(answer).toMatchObject({ ok: false, error: "limit" });
+	expect(JSON.stringify(answer)).not.toContain("shares");
+	expect(seen.mock.calls).toEqual([[expect.stringMatching(/^unexpected in setup: .*shares/)]]);
+	seen.mockRestore();
+	// Nothing of the attempt is left, so the same link still works.
+	expect((await setUp(device, owner)).ok).toBe(true);
+});
