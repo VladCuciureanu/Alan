@@ -24,8 +24,5 @@ export class Key {
 export const testKey = (n: number) => new Key(n.toString(16).padStart(2, "0").repeat(32));
 export const randomKey = () => new Key(hex(crypto.getRandomValues(new Uint8Array(32))));
 
-/** Of the front desk. */
-export const OWNER = testKey(0x30);
-export const SETUP = testKey(0x32);
-/** Of the device that counts as owner. */
-export const ADMIN = testKey(0x33);
+export const ALAN = testKey(0x30);
+export const ADMIN = testKey(0x32);

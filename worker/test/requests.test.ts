@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { helloMessage, verify } from "../src/crypto";
 import { addressKey, Counter, LIMITS } from "../src/limits";
 import { type Answer, control, Device, get, now, open, publishRegistry, registry, sign, TestRoom } from "./helpers";
-import { ADMIN, OWNER, testKey } from "./keys";
+import { ADMIN, ALAN, testKey } from "./keys";
 
 const nonce = () => crypto.randomUUID().replaceAll("-", "");
 const attempt = async (headers: Record<string, string>): Promise<Answer> => (await open(headers)).answer;
@@ -12,7 +12,7 @@ describe("connecting", () => {
 	it("answers health and its key without a signature, and nothing else", async () => {
 		expect(await get("/v1/health")).toMatchObject({ status: 200, json: { ok: true } });
 		const desk = (await get("/v1/desk")).json;
-		expect(desk).toEqual({ format: 3, desk: expect.stringMatching(/^[0-9a-f]{64}$/), owned: false });
+		expect(desk).toEqual({ format: 3, desk: expect.stringMatching(/^[0-9a-f]{64}$/) });
 		await evictDurableObject(control());
 		expect((await get("/v1/desk")).json).toEqual(desk);
 		expect(await get("/v1/live")).toMatchObject({ status: 400, json: { error: "bad_request" } });
@@ -138,21 +138,21 @@ describe("limits in memory", () => {
 });
 
 describe("registry", () => {
-	it("takes only newer ones signed by the owner key, from the owner's device", async () => {
+	it("takes only newer ones signed by the Alan key, from the owner's device", async () => {
 		const [creator, owner] = [await Device.create(), await Device.create(ADMIN)];
 		expect((await publishRegistry({ creators: [creator.id] })).ok).toBe(true);
 		const { doc: stored } = await owner.ask("registry");
-		expect(stored).toMatchObject({ type: "registry", by: await OWNER.id() });
+		expect(stored).toMatchObject({ type: "registry", by: await ALAN.id() });
 		expect((await creator.ask("set_registry", { doc: stored })).error).toBe("not_allowed");
 
 		const set = async (doc: unknown) => owner.ask("set_registry", { doc });
 		const body = { ...registry, version: 50 };
 		const forged = await sign("registry", body, testKey(5));
 		expect((await set(forged)).error).toBe("not_allowed");
-		expect((await set({ ...forged, by: await OWNER.id() })).error).toBe("bad_signature");
+		expect((await set({ ...forged, by: await ALAN.id() })).error).toBe("bad_signature");
 		expect((await set(stored)).ok).toBe(true);
-		expect(await set(await sign("registry", { ...body, version: 1, banned: [creator.id] }, OWNER))).toMatchObject({ error: "conflict", current: stored });
-		expect((await set(await sign("registry", { ...body, version: now() + 1000 }, OWNER))).error).toBe("bad_request");
+		expect(await set(await sign("registry", { ...body, version: 1, banned: [creator.id] }, ALAN))).toMatchObject({ error: "conflict", current: stored });
+		expect((await set(await sign("registry", { ...body, version: now() + 1000 }, ALAN))).error).toBe("bad_request");
 		expect((await publishRegistry({})).ok).toBe(true);
 	});
 

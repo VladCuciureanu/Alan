@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { address, deviceMessage, joiningMessage, requestMessage, sha256Hex, toHex } from "../src/crypto";
 import { type Envelope, FORMAT, type Invite, type Join, type Members, type Registry, type Rules, type Type } from "../src/docs";
-import { ADMIN, type Key, OWNER, randomKey } from "./keys";
+import { ADMIN, ALAN, type Key, randomKey } from "./keys";
 
 export const now = () => Math.floor(Date.now() / 1000);
 export const DAY = 86400;
@@ -58,18 +58,6 @@ export const control = () => env.CONTROL.get(env.CONTROL.idFromName("desk"));
 export const change = <R>(act: (object: any) => R): Promise<R> =>
 	runInDurableObject(control() as DurableObjectStub, (object) => act(object) as any) as Promise<R>;
 
-export const sql = (query: string, ...values: unknown[]) =>
-	runInDurableObject(control(), (_, state) => state.storage.sql.exec(query, ...values).toArray()) as Promise<any[]>;
-
-let owned: Promise<void> | undefined;
-/** Puts an owner into storage; how a front desk gets one has tests of its own. */
-export async function haveOwner() {
-	registry.owners = [await ADMIN.id()];
-	const doc = JSON.stringify(await sign("registry", registry, OWNER));
-	await sql("INSERT OR REPLACE INTO meta (key, value) VALUES ('owner', ?), ('registry', ?)", await OWNER.id(), doc);
-	await change((object) => (object.cachedRegistry = undefined));
-}
-
 /** What a new device shows to be let in, as the header `Alan-Invite`. */
 export const introduce = async (device: Device, room: string, invite: { key: Key; id: string }) =>
 	[room, invite.id, await invite.key.sign(deviceMessage(device.id))].join(".");
@@ -85,9 +73,12 @@ export class Device {
 	static async create(given?: Key, known = true): Promise<Device> {
 		const key = given ?? (await freshKey());
 		const device = new Device(key, await key.id());
-		if (known) {
-			await (owned ??= haveOwner());
-			await sql("INSERT OR IGNORE INTO devices (id, created, seen, nonces) VALUES (?, ?, ?, '[]')", device.id, now(), now());
+		if (known && key === ADMIN) await device.connect();
+		else if (known) {
+			await runInDurableObject(control(), (_, state) => {
+				const row = [device.id, now(), now()];
+				state.storage.sql.exec("INSERT INTO devices (id, created, seen, nonces) VALUES (?, ?, ?, '[]')", ...row);
+			});
 		}
 		return device;
 	}
@@ -108,8 +99,8 @@ export class Device {
 	}
 
 	/** Opens the connection that `ask` uses, or says why it cannot. */
-	async connect(shown?: string, header = "Alan-Invite"): Promise<Answer> {
-		const { answer, live } = await open({ ...(await this.headers()), ...(shown && { [header]: shown }) });
+	async connect(invite?: string): Promise<Answer> {
+		const { answer, live } = await open({ ...(await this.headers()), ...(invite && { "Alan-Invite": invite }) });
 		this.own = live ?? undefined;
 		return answer;
 	}
@@ -209,12 +200,12 @@ export const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 // ---- Registry
 
-export const registry: Registry = { format: FORMAT, version: 0, owners: [], creators: [], no_creators: [], banned: [] };
+export const registry: Registry = { format: FORMAT, version: 0, creators: [], banned: [] };
 let owner: Device | undefined;
 export async function publishRegistry(change: Partial<Registry>): Promise<Answer> {
 	owner ??= await Device.create(ADMIN);
 	Object.assign(registry, change, { version: registry.version + 1 });
-	return owner.ask("set_registry", { doc: await sign("registry", registry, OWNER) });
+	return owner.ask("set_registry", { doc: await sign("registry", registry, ALAN) });
 }
 
 // ---- A room with its key

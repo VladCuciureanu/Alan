@@ -1,22 +1,6 @@
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import {
-	address,
-	deviceMessage,
-	fromHex,
-	helloMessage,
-	newOwnerMessage,
-	openHash,
-	ownerMessage,
-	passMessage,
-	prefixed,
-	requestMessage,
-	restoreMessage,
-	setupMessage,
-	sha256Hex,
-	toHex,
-	verify,
-} from "../src/crypto";
+import { address, deviceMessage, fromHex, helloMessage, openHash, prefixed, requestMessage, restoreMessage, sha256Hex, toHex, verify } from "../src/crypto";
 import { isRelay, MAX_ENVELOPE, open, sealed, strictJson, type Type } from "../src/docs";
 import { Refused } from "../src/errors";
 import { signText } from "./helpers";
@@ -45,7 +29,7 @@ const read = async (text: string) => open(claimed(text), strictJson(bytes(text),
 function claimed(text: string): Type {
 	try {
 		const { type } = JSON.parse(text) as { type: Type };
-		return ["registry", "pass", "room", "rules", "members", "invite", "join"].includes(type) ? type : "room";
+		return ["registry", "room", "rules", "members", "invite", "join"].includes(type) ? type : "room";
 	} catch {
 		return "room";
 	}
@@ -77,11 +61,6 @@ describe("the vectors of crates/core", () => {
 		expect(await verify(hello.desk, hello.sig, helloMessage(hello.device, hello.nonce))).toBe(true);
 		expect(await verify(hello.desk, hello.sig, helloMessage(restore.room, hello.nonce))).toBe(false);
 		expect(await verify(restore.room, restore.proof, restoreMessage(restore.device))).toBe(true);
-		const { pass, setup, owner } = vectors.front_desk;
-		expect(await verify(pass.pass, pass.proof, passMessage(pass.desk, pass.device))).toBe(true);
-		expect(await verify(setup.setup, setup.proof, setupMessage(setup.desk, setup.device))).toBe(true);
-		expect(await verify(setup.setup, setup.owner_proof, newOwnerMessage(setup.desk, setup.owner))).toBe(true);
-		expect(await verify(owner.owner, owner.proof, ownerMessage(owner.desk, owner.device))).toBe(true);
 		expect(await openHash((open.invites as [string, string | null][]).reverse())).toBe(open.hash);
 		expect(await openHash([])).toBe(open.of_none);
 	});

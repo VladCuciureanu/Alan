@@ -10,9 +10,9 @@ use std::{
 
 use alan_core::{
     Id, Secret,
-    code::{Code, InviteCode, PassCode},
+    code::InviteCode,
     desk::{Desk, hello},
-    documents::{Members, Registry},
+    documents::Members,
     envelope::{Envelope, Signed},
 };
 use alan_net::util::{fill, new_secret, unix_now};
@@ -47,7 +47,6 @@ struct Mind {
     lie: Option<Lie>,
     /// Changes its first message.
     first: Option<Edit>,
-    registry: Option<Value>,
 }
 
 struct Liar {
@@ -198,15 +197,6 @@ fn honest(mind: &mut Mind, ask: &Value) -> Value {
             }
             json!({})
         }
-        "setup" => {
-            mind.registry = Some(ask["registry"].clone());
-            json!({"create": true, "owner": true, "invites_let_in": true})
-        }
-        "set_registry" => {
-            mind.registry = Some(ask["doc"].clone());
-            json!({})
-        }
-        "registry" => json!({"doc": mind.registry}),
         _ => json!({}),
     }
 }
@@ -532,216 +522,4 @@ async fn an_invite_is_not_taken_from_a_liar() {
     let failed = join(&wrong(new_secret().id(), "https://desk.example")).await;
     assert_eq!(failed.unwrap_err().code, "other_desk");
     assert_eq!(two.book().desks(), std::slice::from_ref(&liar.desk));
-}
-
-/// Whoever has the setup link, at a front desk that Alan does not know yet.
-fn setup(liar: &Liar) -> Value {
-    let (key, desk) = (new_secret(), liar.desk.clone());
-    json!({"do": "add_desk", "code": Code::Setup { key, desk }.link()})
-}
-
-fn no() -> Option<Reply> {
-    Some(Reply::Refused(json!({"error": "not_allowed", "message": "no"})))
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn setting_up_survives_a_lost_answer() {
-    let liar = Liar::start().await;
-    let one = liar.world().device(new_secret());
-    let mut first = true;
-    liar.lies(move |ask| {
-        let cut = ask["do"] == "setup" && std::mem::take(&mut first);
-        cut.then_some(Reply::DoAndCut)
-    });
-    let asked = setup(&liar);
-    assert_eq!(one.ask(asked.clone()).await.unwrap_err().code, "desk_down");
-    assert_eq!(one.now().await["desks"], json!([]));
-    let added = one.ask(asked.clone()).await.unwrap();
-    // The key that the front desk has got, and its backup code, which nobody has seen before.
-    assert_eq!(liar.asked("setup"), 1);
-    let Ok(Code::OwnerBackup { key, desk }) = Code::parse(added["backup"].as_str().unwrap()) else {
-        panic!()
-    };
-    assert_eq!(desk, liar.desk);
-    let registry: Envelope = serde_json::from_value(liar.mind(|m| m.registry.clone()).unwrap()).unwrap();
-    let registry = registry.open_as::<Registry>().unwrap();
-    assert_eq!(*registry.by(), key.id());
-    assert_eq!(registry.content().owners, [one.id]);
-    assert_eq!(one.ask(asked).await.unwrap_err().code, "setup_over");
-    // The backup code makes another device an owner as well.
-    let two = liar.world().device(new_secret());
-    two.ask(json!({"do": "add_desk", "code": added["backup"]}))
-        .await
-        .unwrap();
-    let hello = two.ask(json!({"do": "hello", "protocol": 2})).await.unwrap();
-    assert_eq!(hello["admin"], true);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_setup_or_pass_leaves_nothing() {
-    let liar = Liar::start().await;
-    let one = liar.world().device(new_secret());
-    liar.lies(|ask| (ask["do"] == "setup" || ask["do"] == "use_pass").then(no)?);
-    assert_eq!(one.ask(setup(&liar)).await.unwrap_err().code, "setup_over");
-    assert!(!one.book().vault.has_owner_key(&liar.desk.id).unwrap());
-    let pass = |desk| {
-        let (key, name) = (new_secret(), "A desk".into());
-        json!({"do": "add_desk", "code": Code::Pass(PassCode { key, name, desk }).link()})
-    };
-    let refused = one.ask(pass(liar.desk.clone())).await.unwrap_err();
-    assert_eq!(refused.code, "not_let_in");
-    assert_eq!(one.now().await["desks"], json!([]));
-    // One that names another front desk at this address.
-    let other = Desk {
-        id: new_secret().id(),
-        ..liar.desk.clone()
-    };
-    let asked = liar.mind(|m| m.asked.len());
-    assert_eq!(one.ask(pass(other)).await.unwrap_err().code, "desk_changed");
-    assert_eq!(liar.mind(|m| m.asked.len()), asked);
-    let room = Owner::at(liar.desk.clone(), &one, "room", &[]).key;
-    let backup = Code::RoomBackup {
-        key: room,
-        desk: liar.desk.clone(),
-    };
-    let wrong = one.ask(json!({"do": "add_desk", "code": backup.encode()})).await;
-    assert_eq!(wrong.unwrap_err().code, "bad_request");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_owner_signs_nothing_that_a_liar_made() {
-    let liar = Liar::start().await;
-    let one = liar.world().device(new_secret());
-    one.ask(setup(&liar)).await.unwrap();
-    let desk = liar.desk.id;
-    let ban = |n| {
-        let device = Secret::from_bytes(&[n; 32]).id();
-        one.ask(json!({"do": "admin_ban", "desk": desk, "device": device, "banned": true}))
-    };
-    let first = liar.mind(|m| m.registry.clone()).unwrap();
-    ban(1).await.unwrap();
-    ban(2).await.unwrap();
-    // The first one again, which would take back both.
-    let last = liar.mind(|m| m.registry.replace(first.clone())).unwrap();
-    assert_eq!(ban(3).await.unwrap_err().code, "older");
-    // One with the liar as its owner.
-    let content = serde_json::from_value::<Envelope>(first).unwrap();
-    let mut content = content.open_as::<Registry>().unwrap().content().clone();
-    content.owners.push(new_secret().id());
-    let forged = Signed::new(content, &liar.key).unwrap().into_envelope();
-    liar.mind(|m| m.registry = Some(json!(forged)));
-    assert_eq!(ban(3).await.unwrap_err().code, "wrong_signer");
-    liar.mind(|m| m.registry = Some(last));
-    ban(3).await.unwrap();
-
-    let forget = || one.ask(json!({"do": "forget_desk", "desk": desk}));
-    assert_eq!(forget().await.unwrap_err().code, "only_owner");
-    let registry = liar.mind(|m| m.registry.clone()).unwrap();
-    let registry: Envelope = serde_json::from_value(registry).unwrap();
-    assert_eq!(registry.open_as::<Registry>().unwrap().content().banned.len(), 3);
-
-    // What it says about passes is only shown, and a note is not among it.
-    let pass = new_secret().id();
-    let listed = json!({"pass": pass, "uses": 1, "used": 9, "expires": 1, "create": false, "note": "x"});
-    liar.lies(move |ask| (ask["do"] == "passes").then(|| Reply::Fine(json!({"passes": [listed]}))));
-    let shown = one.ask(json!({"do": "passes", "desk": desk})).await.unwrap();
-    assert_eq!(shown["passes"][0]["note"], "");
-    // It cannot stop anybody from leaving it by claiming another key.
-    liar.lies(|_| None);
-    one.daemon
-        .keeper()
-        .unwrap()
-        .line(&liar.desk)
-        .unwrap()
-        .close()
-        .await;
-    liar.mind(|m| m.first = Some(Box::new(|first| first["desk"] = json!(new_secret().id()))));
-    forget().await.unwrap();
-    assert_eq!(one.now().await["desks"], json!([]));
-    assert!(!one.book().vault.has_owner_key(&desk).unwrap());
-}
-
-/// A backup code of a room, and a front desk that has nothing good to say about the room.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_room_is_not_restored_from_a_liar() {
-    let liar = Liar::start().await;
-    let world = liar.world();
-    let [one, two] = [(); 2].map(|()| liar.device(&world));
-    let owner = Owner::at(liar.desk.clone(), &one, "room", &[]);
-    let other = Owner::at(liar.desk.clone(), &one, "other", &[]);
-    let (key, desk) = (owner.key.clone(), liar.desk.clone());
-    let restore = json!({"do": "restore_room", "code": Code::RoomBackup { key, desk }.encode()});
-    let mut forged = owner.documents();
-    forged[2].by = liar.key.id().to_string();
-    for docs in [json!(null), json!([]), json!(other.documents()), json!(forged)] {
-        let shown = docs.to_string();
-        liar.lies(move |ask| (ask["do"] == "restore").then(|| Reply::Fine(json!({"docs": docs}))));
-        assert!(two.ask(restore.clone()).await.is_err(), "{shown}");
-        assert!(two.book().room_ids().is_empty() && !two.book().owns(&owner.room));
-    }
-    let docs = owner.documents();
-    liar.lies(move |ask| (ask["do"] == "restore").then(|| Reply::Fine(json!({"docs": docs}))));
-    two.ask(restore).await.unwrap();
-    assert_eq!(two.now().await["rooms"][0]["name"], "room");
-    assert!(two.book().owns(&owner.room));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn alan_is_idle_without_a_front_desk() {
-    let one = World::new(common::NOWHERE).device(new_secret());
-    one.on().await;
-    assert_eq!(one.now().await["desks"], json!([]));
-    let asked = one.ask(json!({"do": "create_room", "name": "home"})).await;
-    assert_eq!(asked.unwrap_err().code, "not_allowed");
-    for (text, expected) in [("", "bad_code"), ("https://desk.example/i#", "bad_code")] {
-        let read = one.ask(json!({"do": "read_code", "text": text})).await;
-        assert_eq!(read.unwrap_err().code, expected);
-    }
-    let unknown = json!({"do": "forget_desk", "desk": new_secret().id()});
-    assert_eq!(one.ask(unknown).await.unwrap_err().code, "not_found");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn one_of_several_front_desks_has_to_be_named() {
-    let (first, second) = (Liar::start().await, Liar::start().await);
-    let one = first.device(&first.world());
-    one.book().registered(&second.desk).unwrap();
-    let asked = json!({"do": "create_room", "name": "home"});
-    assert_eq!(one.ask(asked.clone()).await.unwrap_err().code, "which_desk");
-    let there = json!({"do": "create_room", "name": "home", "desk": second.desk.id});
-    one.ask(there).await.unwrap();
-    assert_eq!(one.now().await["rooms"][0]["desk"], json!(second.desk.id));
-    // While only one of them allows it, no question arises.
-    first.mind(|m| m.first = Some(Box::new(|first| first["create"] = false.into())));
-    one.daemon
-        .keeper()
-        .unwrap()
-        .line(&first.desk)
-        .unwrap()
-        .close()
-        .await;
-    one.ask(asked).await.unwrap();
-}
-
-/// The answer to the setup got lost, and then Alan ended.
-#[tokio::test(flavor = "multi_thread")]
-async fn setting_up_survives_a_restart() {
-    let liar = Liar::start().await;
-    let world = liar.world();
-    let one = world.device(new_secret());
-    liar.lies(|ask| (ask["do"] == "setup").then_some(Reply::DoAndCut));
-    let asked = setup(&liar);
-    assert_eq!(one.ask(asked.clone()).await.unwrap_err().code, "desk_down");
-    let copy = tempfile::tempdir().unwrap();
-    for file in std::fs::read_dir(one.folder.path()).unwrap() {
-        let file = file.unwrap();
-        if file.file_name() != "lock" {
-            std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
-        }
-    }
-    let again = world.device_in(copy, one.book().device().clone());
-    let added = again.ask(asked).await.unwrap();
-    assert_eq!(added, json!({"desk": liar.desk.id}));
-    assert_eq!(liar.asked("setup"), 1);
-    assert_eq!(again.now().await["desks"][0]["id"], json!(liar.desk.id));
 }

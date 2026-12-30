@@ -214,10 +214,7 @@ pub fn join(invite: u8, device: u8) -> Join {
     join_named(id(invite), &key(device), &format!("m{device}"))
 }
 
-/// Of a front desk.
-pub const OWNER: u8 = 0x30;
-pub const PASS: u8 = 0x31;
-pub const SETUP: u8 = 0x32;
+pub const ALAN: u8 = 0x30;
 
 pub fn sign<T: Payload>(content: T, by: u8) -> Envelope {
     Signed::new(content, &key(by)).unwrap().into_envelope()

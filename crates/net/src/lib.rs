@@ -6,7 +6,6 @@ pub mod book;
 pub mod commands;
 pub mod control;
 pub mod daemon;
-mod desks;
 pub mod firewall;
 pub mod gateway;
 pub mod limits;

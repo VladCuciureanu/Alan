@@ -8,12 +8,12 @@ use std::{
 
 use alan_core::{
     Id, Refused, Signer,
-    desk::{Desk, is_on_this_pc},
+    code::InviteCode,
+    desk::Desk,
     documents::Join,
     envelope::Envelope,
     rooms::{Right, Room, Rooms},
     sealed::Kind,
-    words::words,
 };
 use anyhow::Result as Any;
 use serde::Deserialize;
@@ -27,7 +27,7 @@ use tracing::{info, warn};
 
 use crate::{
     book::{Book, From, room_of},
-    control::{BUSY, DeskError, Hear, Hello, Line, News, Rights, Shown, check},
+    control::{BUSY, DeskError, Hear, Hello, Line, News, check},
     relay::Home,
     util::{fill, lock, random_ms, unix_now},
 };
@@ -36,18 +36,16 @@ const MAX_WAIT: Duration = Duration::from_secs(60);
 /// Where it makes no sense to ask again soon: the daily quota is used up, or this device is not wanted.
 const LONG_WAIT: Duration = Duration::from_secs(600);
 const DUTIES: Duration = Duration::from_secs(30);
-pub(crate) const TRIES: usize = 5;
+const TRIES: usize = 5;
 
 pub struct Keeper {
     pub book: Arc<Book>,
-    /// Whether a front desk on this PC counts, which is for tests only.
-    on_this_pc: bool,
+    /// The address of the front desk that this Alan was started with.
+    home: String,
     lines: Mutex<Vec<Arc<Line>>>,
     hear: Arc<Hear>,
     /// The relay in use.
     relay: watch::Receiver<Option<Home>>,
-    /// Backup codes of owner keys that nobody has seen yet, because setting up did not get to its end.
-    pub(crate) unshown: Mutex<HashMap<Id, String>>,
 }
 
 type Result<T> = std::result::Result<T, DeskError>;
@@ -65,35 +63,49 @@ struct Newer {
 type Told = (Option<String>, BTreeMap<Id, Id>);
 
 impl Keeper {
-    /// `named`: a front desk that this Alan was started with.
-    pub fn new(book: Arc<Book>, named: Option<&str>, relay: watch::Receiver<Option<Home>>) -> Any<Self> {
-        named.map_or(Ok(()), |address| check(address, true))?;
+    pub fn new(book: Arc<Book>, home: &str, relay: watch::Receiver<Option<Home>>) -> Any<Self> {
+        check(home, true)?;
         let hearing = book.clone();
         Ok(Keeper {
             book,
-            on_this_pc: named.is_some_and(is_on_this_pc),
+            home: home.into(),
             lines: Mutex::default(),
             hear: Arc::new(move |desk, news| hear(&hearing, desk, news)),
             relay,
-            unshown: Mutex::default(),
         })
     }
 
-    /// Whether a code may lead to this front desk. One on this PC counts only if Alan was started with one there.
+    /// Whether an invite may lead to this front desk. One on this PC counts only if Alan was started with one there.
     pub fn check(&self, desk: &Desk) -> std::result::Result<(), Refused> {
-        check(&desk.address, self.on_this_pc)
+        check(&desk.address, alan_core::desk::is_on_this_pc(&self.home))
+    }
+
+    fn line_with(&self, address: &str, key: Option<Id>) -> Result<Arc<Line>> {
+        let mut lines = lock(&self.lines);
+        // Of the one it was started with, any that has answered there will do.
+        let fits = |l: &&Arc<Line>| l.address == address && (key.is_none() || l.key() == key);
+        if let Some(line) = lines.iter().find(fits) {
+            return Ok(line.clone());
+        }
+        let line = Line::new(address, key, self.book.device().clone(), self.hear.clone());
+        let line = Arc::new(line.map_err(|e| DeskError::Down(format!("{e:#}")))?);
+        lines.push(line.clone());
+        Ok(line)
     }
 
     pub fn line(&self, desk: &Desk) -> Result<Arc<Line>> {
         self.check(desk)?;
-        let mut lines = lock(&self.lines);
-        if let Some(line) = lines.iter().find(|l| l.desk == *desk) {
-            return Ok(line.clone());
+        // Whoever answers there is known, or will be: `connect_to` compares the key.
+        if desk.address == self.home && !self.book.desks().contains(desk) {
+            return self.home();
         }
-        let line = Line::new(desk.clone(), self.book.device().clone(), self.hear.clone());
-        let line = Arc::new(line.map_err(|e| DeskError::Down(format!("{e:#}")))?);
-        lines.push(line.clone());
-        Ok(line)
+        self.line_with(&desk.address, Some(desk.id))
+    }
+
+    /// The front desk that this Alan was started with. Its key is learned at the first time, and stays.
+    pub fn home(&self) -> Result<Arc<Line>> {
+        let known = self.book.desks().into_iter().find(|d| d.address == self.home);
+        self.line_with(&self.home, known.map(|d| d.id))
     }
 
     pub fn line_of(&self, room: &Id) -> Result<Arc<Line>> {
@@ -102,30 +114,34 @@ impl Keeper {
     }
 
     /// Connects, and remembers that this front desk knows this device.
-    pub async fn connect(&self, line: &Line, shown: Shown<'_>) -> Result<Hello> {
-        self.connect_as(line, shown, None).await
-    }
-
-    /// `name`: how somebody calls it.
-    pub async fn connect_as(&self, line: &Line, shown: Shown<'_>, name: Option<&str>) -> Result<Hello> {
-        let hello = line.connect(shown).await?;
+    pub async fn connect(&self, line: &Line, invite: Option<&InviteCode>) -> Result<Hello> {
+        let hello = line.connect(invite).await?;
         self.book.set_desk_relay(hello.desk, hello.relay.clone());
-        if let Err(e) = self.book.registered_as(&line.desk, name) {
+        if let Some(desk) = line.desk()
+            && let Err(e) = self.book.registered(&desk)
+        {
             warn!("cannot store the settings: {e}");
         }
         Ok(hello)
     }
 
+    /// Connects to the front desk of an invite, which must have the key that the invite says.
+    pub async fn connect_to(&self, code: &InviteCode) -> Result<Arc<Line>> {
+        let line = self.line(&code.desk)?;
+        match self.connect(&line, Some(code)).await?.desk == code.desk.id {
+            true => Ok(line),
+            false => Err(DeskError::Changed),
+        }
+    }
+
     /// For the window.
     pub fn desks(&self) -> Vec<Value> {
-        let names = self.book.settings().desk_names;
         let shown = |desk: &Desk| {
-            let rights = self.line(desk).ok().and_then(|l| l.hello()).map(|h| h.rights);
-            let may = |right: fn(&Rights) -> bool| rights.as_ref().is_some_and(right);
+            let hello = self.line(desk).ok().and_then(|l| l.hello());
             json!({
-                "id": desk.id, "address": desk.address, "words": words(&desk.id), "name": names.get(&desk.id),
-                "up": rights.is_some(), "create": may(|r| r.create), "owner": may(|r| r.owner),
-                "invites_let_in": rights.as_ref().is_none_or(|r| r.invites_let_in),
+                "id": desk.id, "address": desk.address, "up": hello.is_some(),
+                "create": hello.as_ref().is_some_and(|h| h.create),
+                "owner": hello.as_ref().is_some_and(|h| h.owner),
             })
         };
         self.book.desks().iter().map(shown).collect()
@@ -194,7 +210,8 @@ impl Keeper {
             let start = Instant::now();
             let Err(e) = self.session(&line, desk).await;
             self.book.forget_online(&desk.id);
-            if e == DeskError::Changed && self.forget_left_over(desk) {
+            // Without a room there is nothing to lose.
+            if e == DeskError::Changed && self.book.forget_desk(desk) {
                 return;
             }
             let again_soon = matches!(&e, DeskError::Down(why) if why != BUSY);
@@ -215,24 +232,11 @@ impl Keeper {
         }
     }
 
-    /// True if it was one, and is gone.
-    fn forget_left_over(&self, desk: &Desk) -> bool {
-        let forgotten = self.book.is_left_over(desk).then(|| self.book.forget_desk(desk));
-        match forgotten {
-            Some(Err(e)) => {
-                warn!("cannot store the settings: {e}");
-                false
-            }
-            Some(Ok(gone)) => gone,
-            None => false,
-        }
-    }
-
     /// Until the connection ends.
     async fn session(&self, line: &Line, desk: &Desk) -> Result<std::convert::Infallible> {
         line.reserve().await;
-        let rights = self.connect(line, Shown::Nothing).await?.rights;
-        if !rights.create && !rights.owner && self.forget_left_over(desk) {
+        let hello = self.connect(line, None).await?;
+        if !hello.create && !hello.owner && self.book.forget_desk(desk) {
             return std::future::pending().await;
         }
         let mut changed = self.book.subscribe();
@@ -340,7 +344,7 @@ impl Keeper {
     ) -> Result<()> {
         let line = self.line_of(room)?;
         let _one = line.changing.lock().await;
-        let hello = self.connect(&line, Shown::Nothing).await?;
+        let hello = self.connect(&line, None).await?;
         let signer = self.book.signer(room);
         let mut result = Err(DeskError::Conflict(None));
         let mut unwanted = BTreeSet::new();
@@ -447,7 +451,7 @@ fn hear(book: &Book, desk: &Id, news: News) {
             info!("the front desk has closed a room for this device");
             book.set_closed(desk, room, true);
         }
-        News::Rights(_) => {}
+        News::Rights { .. } => {}
     }
 }
 

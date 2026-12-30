@@ -12,11 +12,7 @@ use std::{
     time::Duration,
 };
 
-use alan_core::desk::Desk;
-use alan_net::{
-    control::{DeskError, Line, Shown},
-    util::new_secret,
-};
+use alan_net::control::{DeskError, Line};
 use anyhow::{Context, Result, bail};
 use iroh::{Endpoint, endpoint::presets};
 use windows::{
@@ -186,17 +182,11 @@ fn try_it(what: &[&str]) -> Result<String> {
             Ok(count.to_string())
         }
         ["https", url] => runtime()?.block_on(async {
-            let desk = Desk {
-                id: new_secret().id(),
-                address: url.into(),
-            };
-            let line = Line::new(desk, new_secret(), Arc::new(|_, _| {}))?;
+            let line = Line::new(url, None, alan_net::util::new_secret(), Arc::new(|_, _| {}))?;
             // It may well refuse a device that it does not know, or be no front desk: an answer is an answer.
-            match line.connect(Shown::Nothing).await {
+            match line.connect(None).await {
                 Err(DeskError::Down(why)) if why.starts_with("status ") => Ok("an answer".into()),
-                Ok(_) | Err(DeskError::Refused { .. } | DeskError::Newer | DeskError::Changed) => {
-                    Ok("an answer".into())
-                }
+                Ok(_) | Err(DeskError::Refused { .. } | DeskError::Newer) => Ok("an answer".into()),
                 Err(e) => Err(e.into()),
             }
         }),
