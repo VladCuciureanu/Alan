@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
+    book::Book,
     commands::{Answer, bad},
     control::{DeskError, Line, Rights, Shown},
     daemon::{Daemon, Failure},
@@ -176,16 +177,6 @@ impl Daemon {
     }
 
     pub(crate) async fn passes(&self, desk: &Id) -> Answer {
-        #[derive(Deserialize, Serialize)]
-        struct OnePass {
-            pass: Id,
-            uses: u64,
-            used: u64,
-            expires: u64,
-            create: bool,
-            #[serde(skip_deserializing)]
-            note: String,
-        }
         #[derive(Deserialize)]
         struct Passes {
             passes: Vec<OnePass>,
@@ -193,11 +184,7 @@ impl Daemon {
         let keeper = self.keeper()?;
         let line = keeper.owned_desk(desk)?;
         let Passes { mut passes } = line.ask("passes", json!({})).await?;
-        let notes = keeper.book.settings().notes;
-        for pass in &mut passes {
-            let note = notes.get(&pass.pass).filter(|n| n.desk == *desk);
-            pass.note = note.map(|n| n.text.clone()).unwrap_or_default();
-        }
+        keeper.book.add_notes(desk, &mut passes);
         Ok(json!({"passes": passes}))
     }
 
@@ -219,6 +206,8 @@ impl Daemon {
         struct Overview {
             rooms: Vec<OneRoom>,
             devices: Vec<OneDevice>,
+            registry: Option<Envelope>,
+            passes: Vec<OnePass>,
         }
         #[derive(Deserialize)]
         struct OneRoom {
@@ -238,9 +227,9 @@ impl Daemon {
         }
         let keeper = self.keeper()?;
         let line = keeper.owned_desk(desk)?;
-        let all: Overview = line.ask("overview", json!({})).await?;
-        let known = newest_registry(&line).await?;
-        let known = known.and_then(|doc| doc.open_as::<Registry>().ok());
+        let mut all: Overview = line.ask("overview", json!({})).await?;
+        keeper.book.add_notes(desk, &mut all.passes);
+        let known = all.registry.and_then(|doc| doc.open_as::<Registry>().ok());
         let known = known.as_ref().map(|r| r.content());
         let here = keeper.book.snapshot();
         let names: BTreeMap<Id, String> = here
@@ -266,7 +255,8 @@ impl Daemon {
                 "banned": known.is_some_and(|r| r.banned.contains(&d.id)),
             })
         });
-        Ok(json!({"rooms": rooms.collect::<Vec<_>>(), "devices": devices.collect::<Vec<_>>()}))
+        let (rooms, devices): (Vec<_>, Vec<_>) = (rooms.collect(), devices.collect());
+        Ok(json!({"rooms": rooms, "devices": devices, "passes": all.passes}))
     }
 
     /// Puts this device back into a room, with the key of the room from its backup code.
@@ -382,6 +372,28 @@ async fn publish(line: &Line, documents: &[Envelope]) -> Result<(), DeskError> {
         line.ask::<Value>("put", json!({"doc": document})).await?;
     }
     Ok(())
+}
+
+/// As the front desk lists it, and the note that only this device has.
+#[derive(Deserialize, Serialize)]
+struct OnePass {
+    pass: Id,
+    uses: u64,
+    used: u64,
+    expires: u64,
+    create: bool,
+    #[serde(skip_deserializing)]
+    note: String,
+}
+
+impl Book {
+    fn add_notes(&self, desk: &Id, passes: &mut [OnePass]) {
+        let notes = self.settings().notes;
+        for pass in passes {
+            let note = notes.get(&pass.pass).filter(|n| n.desk == *desk);
+            pass.note = note.map(|n| n.text.clone()).unwrap_or_default();
+        }
+    }
 }
 
 /// Who may do what at this front desk. For its owner only.

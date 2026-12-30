@@ -254,7 +254,7 @@ An answer can come after that of a later request.
 | `restore` | `room`, `proof` | Answer: `docs` of the room, for whoever has its key: `proof` is the room key's signature over `"alan/v3/restore\0"` and the 32 bytes of the device id. Until it ends, this connection may `put` `room`, `rules` and `members` of the room without being a member, so it can write itself into the list |
 | `relay` | `at: {room id: sealed url}` | Where this device can be reached |
 | `registry`, `set_registry` | `doc` | Owner only: the registry |
-| `overview` | | Owner only: rooms, with `members` and `joins` as plain lists of ids, and devices, with `create` |
+| `overview` | | Owner only: rooms, with `members` and `joins` as plain lists of ids, and devices, with `create`; also `registry` and `passes` as in the requests of these names, so that the owner’s page costs one request |
 
 `open` is 64 hex digits for the invites and joins that are open: SHA-256 over `"alan/v3/open\0"` and, for each invite in the order of its id, the 32 bytes of the invite and
 the 32 of the device that joined with it (zeros without one). If it is equal on both sides, none is sent; else all of them, and `open: true` says so.
@@ -401,7 +401,7 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 | `cancel_invite` | `room`, `invite` | deletes it at the front desk and, as admin, puts it into `closed_invites` |
 | `delete_room` | `room` | |
 | `relay_host` | `on`, `url` | runs a relay here, offered in the rules of own rooms |
-| `admin_overview` | `desk` | answer: `rooms`, `devices`; shapes in `app/src/model.ts`, with names only from this device's own rooms. All `admin_...` only with the owner key of that front desk here; the two that change something, and `desk_rules`, only from a client with elevated admin rights, else `needs_admin` |
+| `admin_overview` | `desk` | answer: `rooms`, `devices`, `passes`; shapes in `app/src/model.ts`, with names only from this device's own rooms. All `admin_...` only with the owner key of that front desk here; the two that change something, and `desk_rules`, only from a client with elevated admin rights, else `needs_admin` |
 | `admin_creators` | `desk`, `device`, `allowed` | |
 | `admin_ban` | `desk`, `device`, `banned` | |
 

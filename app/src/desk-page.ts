@@ -21,12 +21,17 @@ let seen = nothing()
 let asking = false
 let watching: ReturnType<typeof setInterval> | undefined
 
+let latest = 0
 async function load() {
   const of = seen
+  const own = ++latest
   try {
-    const [overview, { passes }] = await Promise.all([ask<Overview>({ do: 'admin_overview', desk: of.desk }), ask<{ passes: Pass[] }>({ do: 'passes', desk: of.desk })])
+    const { passes, ...overview } = await ask<Overview & { passes: Pass[] }>({ do: 'admin_overview', desk: of.desk })
+    // An answer from before a change must not cover the newer one
+    if (own !== latest) return
     Object.assign(of, { overview, passes, error: null })
   } catch (reason) {
+    if (own !== latest) return
     of.error = explain(asFailure(reason).code)
   }
   render()
@@ -47,11 +52,15 @@ function watch(desk: string) {
   }, EVERY)
 }
 
-async function change(request: AdminChange) {
-  if (asking) {
-    render()
-    return false
-  }
+/** One after the other: the list can show a change a moment before the program with admin rights has ended. */
+let before: Promise<unknown> = Promise.resolve()
+function change(request: AdminChange) {
+  const own = before.then(() => changeNow(request))
+  before = own
+  return own
+}
+
+async function changeNow(request: AdminChange) {
   asking = true
   render()
   let worked = false

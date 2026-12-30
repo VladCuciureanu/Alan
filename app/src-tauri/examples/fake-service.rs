@@ -698,7 +698,7 @@ impl World {
                 rooms.push(
                     json!({"id": id(2000), "name": null, "created_by": id(1), "members": 4, "online": 0}),
                 );
-                return Ok(json!({"rooms": rooms, "devices": self.devices}));
+                return Ok(json!({"rooms": rooms, "devices": self.devices, "passes": self.passes}));
             }
         }
         Ok(json!({}))

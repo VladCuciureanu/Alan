@@ -1024,6 +1024,9 @@ export class Control extends DurableObject<Env> {
 					online: [...new Set(live.filter((s) => s.rooms.includes(key)).map((s) => s.id))],
 				};
 			}),
+			// So that the whole page of the owner costs one request
+			registry: this.getRegistry(id, ws).doc,
+			...this.listPasses(id, ws),
 		};
 	}
 

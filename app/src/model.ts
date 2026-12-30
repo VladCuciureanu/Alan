@@ -125,7 +125,7 @@ export interface Overview {
 
 export type Request =
   | { do: 'on' | 'off' }
-  | { do: 'admin_overview' | 'passes' | 'forget_desk'; desk: string }
+  | { do: 'admin_overview' | 'forget_desk'; desk: string }
   | { do: 'read_code'; text: string }
   | { do: 'add_desk' | 'restore_room'; code: string }
   | { do: 'make_pass'; desk: string; name: string; uses: number; days: number; create: boolean; note: string }
