@@ -111,16 +111,13 @@ If the game tells its players an address, set that here as well, for the same `s
 ### `.env.example` and `.env`
 
 Both in the root. Put this at the end of `.env.example`, commented out as it is here, and copy it into `.env` without the `#` before the
-settings. `/.env` belongs in `.gitignore`. `ALAN_CONTROL` is the address of the room's front desk: ask the user. Nothing reads
-`ALAN_KEY` and `ALAN_ADDRESS_KEY` any more, but the gateway does not start while they are empty.
+settings. `/.env` belongs in `.gitignore`. `ALAN_CONTROL` is the address of the room's front desk: ask the user.
 
 ```sh
 # Players through Alan, see compose.alan.yml. Without these lines the game runs on this PC alone.
 # The files are separated by ; on Windows and by : elsewhere.
 #COMPOSE_FILE=compose.yml;compose.alan.yml
 #ALAN_CONTROL=https://desk.example.com
-#ALAN_KEY=unused
-#ALAN_ADDRESS_KEY=unused
 # The invite, for the first start only. Empty it afterwards.
 #ALAN_JOIN=
 # This UDP port of the PC. Every gateway needs a different one.
