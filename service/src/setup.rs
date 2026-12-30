@@ -9,41 +9,23 @@ use windows::Win32::{
 };
 
 use crate::{
+    authority::{self, OwnAuthority},
     folder,
-    roots::{OLD, ROOT, Roots, read_old, read_root},
+    roots::Roots,
     run, scm,
     win::known_folder,
 };
 
+/// Of versions before 0.5, which came with a certificate of the owner's. `install` takes back the trust in it.
+const OLD: [&str; 2] = ["root.crt", "old-roots.txt"];
+
 /// `sums`: `name=SHA-256` of every file that the installer brings. When files are replaced, one that is in use is
 /// skipped without a word, and the old one would go on running. An old version of this program fails here too.
 pub fn check(sums: &[&str]) -> Result<()> {
-    let folder = here()?.1;
-    if compare(&folder, sums)? {
-        drop_root(&folder.join(ROOT), |old| {
-            Roots::of_this_pc()?.remove(&[old]).map(drop)
-        })?;
-    }
-    Ok(())
+    compare(&here()?.1, sums)
 }
 
-/// Takes back a certificate that only an older version brought: first the trust in it, and then its file, which says
-/// what to take back.
-fn drop_root(root: &Path, distrust: impl FnOnce([u8; 32]) -> Result<()>) -> Result<()> {
-    // One that cannot be read says nothing, and must not stand in the way of every later version.
-    if let Ok((_, fingerprint)) = read_root(root) {
-        distrust(fingerprint)?;
-    }
-    std::fs::remove_file(root).with_context(|| {
-        format!(
-            "{} is of an older version and could not be deleted",
-            root.display()
-        )
-    })
-}
-
-/// True if there is a certificate that this version does not bring.
-fn compare(folder: &Path, sums: &[&str]) -> Result<bool> {
+fn compare(folder: &Path, sums: &[&str]) -> Result<()> {
     ensure!(!sums.is_empty(), "no files to check");
     let sums = sums
         .iter()
@@ -58,7 +40,7 @@ fn compare(folder: &Path, sums: &[&str]) -> Result<bool> {
             path.display()
         );
     }
-    Ok(!sums.iter().any(|(name, _)| *name == ROOT) && folder.join(ROOT).exists())
+    Ok(())
 }
 
 fn sha256(bytes: &[u8]) -> Result<String> {
@@ -78,34 +60,24 @@ pub fn install() -> Result<()> {
     let (program, folder) = here()?;
     check_place(&folder, &known_folder(&FOLDERID_ProgramFiles)?)?;
     ensure!(folder.join("wintun.dll").is_file(), "wintun.dll is missing");
-    // First, so that a wrong certificate file changes nothing.
-    let old = read_old(&folder.join(OLD))?;
-    let root = folder.join(ROOT);
-    let root = root.is_file().then(|| read_root(&root)).transpose()?;
-
-    folder::prepare(&folder::path()?, &folder::SYSTEM)?;
-    if !old.is_empty() || root.is_some() {
-        let roots = Roots::of_this_pc()?;
-        if let Some((der, fingerprint)) = root {
-            ensure!(
-                !old.contains(&fingerprint),
-                "the certificate is on the list of old ones"
-            );
-            roots.add(&der)?;
-        }
-        roots.remove(&old)?;
+    let state = folder::path()?;
+    folder::prepare(&state, &folder::SYSTEM)?;
+    OwnAuthority::open(&state)?.trust(&Roots::of_this_pc()?)?;
+    for old in OLD {
+        // They do nothing any more, so one that stays is no harm.
+        let _ = std::fs::remove_file(folder.join(old));
     }
     scm::install(&program)
 }
 
 /// Goes on after an error, so that as little as possible stays.
 pub fn uninstall(forget: bool) -> Result<()> {
-    let (_, folder) = here()?;
     let state = folder::path()?;
+    let is_safe = folder::is_safe(&state, &folder::SYSTEM);
     let results = [
         scm::stop(),
         scm::remove(),
-        remove_roots(&folder),
+        Roots::of_this_pc().and_then(|roots| authority::remove(&state, is_safe, &roots)),
         if forget {
             folder::delete(&state, &folder::SYSTEM)
         } else {
@@ -123,18 +95,6 @@ pub fn uninstall(forget: bool) -> Result<()> {
     } else {
         bail!(errors.join("\n"))
     }
-}
-
-fn remove_roots(folder: &Path) -> Result<()> {
-    let mut ours = read_old(&folder.join(OLD))?;
-    let root = folder.join(ROOT);
-    if root.is_file() {
-        ours.push(read_root(&root)?.1);
-    }
-    if !ours.is_empty() {
-        Roots::of_this_pc()?.remove(&ours)?;
-    }
-    Ok(())
 }
 
 /// The service runs as SYSTEM: where users can write, they could put another program in its place.
@@ -167,36 +127,8 @@ mod tests {
         let error = compare(dir.path(), &sums).unwrap_err().to_string();
         assert!(error.contains("alan-service.exe was not replaced"), "{error}");
         std::fs::write(dir.path().join("alan-service.exe"), "abc").unwrap();
-        assert!(!compare(dir.path(), &sums).unwrap());
+        compare(dir.path(), &sums).unwrap();
         assert!(compare(dir.path(), &[]).is_err());
-        // A certificate that only the older version brought.
-        std::fs::write(dir.path().join(ROOT), "abc").unwrap();
-        assert!(compare(dir.path(), &sums).unwrap());
-        let root = format!("{ROOT}={abc}");
-        assert!(!compare(dir.path(), &[sums[0], sums[1], &root]).unwrap());
-    }
-
-    #[test]
-    fn an_old_certificate_goes_with_the_trust_in_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let pki = dir.path().join("pki");
-        alan_pki::init(&pki, time::OffsetDateTime::now_utc()).unwrap();
-        let root = pki.join(ROOT);
-        let expected = read_root(&root).unwrap().1;
-        // As long as Windows trusts it, the file stays: it says what to take back.
-        assert!(drop_root(&root, |_| bail!("no")).is_err());
-        assert!(root.exists());
-        let mut gone = None;
-        drop_root(&root, |old| {
-            gone = Some(old);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(gone, Some(expected));
-        assert!(!root.exists());
-        std::fs::write(&root, "nonsense").unwrap();
-        drop_root(&root, |_| panic!("there is nothing to distrust")).unwrap();
-        assert!(!root.exists());
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod daemon;
 mod desks;
 pub mod firewall;
 pub mod gateway;
+pub mod https;
 pub mod limits;
 pub mod names;
 pub mod node;

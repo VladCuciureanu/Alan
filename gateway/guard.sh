@@ -1,5 +1,6 @@
 #!/bin/bash
-# Closes the network, then starts the two programs of the gateway, each as a user of its own without any right.
+# Closes the network, then starts the programs of the gateway, each as a user of its own without any right: `alan`, and a web
+# proxy if there is a Caddyfile.
 # Arguments go to `alan gateway`. If one program ends, the container ends, and Docker starts it again.
 #
 #   GAME_HOST, GAME_PORTS   ports that are passed on, such as 11000,11011-11013. They are TCP; 47624/udp is UDP.
@@ -16,7 +17,12 @@ is_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535)); }
 # <user> <host> <protocol> <port> of everything that this gateway may reach on the game's network
 targets=()
 # The proxy listens inside this container only: players reach it through Alan, which limits connections per player.
-forward=(--forward tcp:443=127.0.0.1:8443 --forward tcp:80=127.0.0.1:8080)
+# `alan` speaks TLS with them, and each player's own Alan makes the certificate.
+forward=() website=
+if [ -f /etc/caddy/Caddyfile ]; then
+    website=yes
+    forward=(--forward https:443=127.0.0.1:8443 --forward tcp:80=127.0.0.1:8080)
+fi
 ranges=${GAME_PORTS:-} backends=${BACKENDS:-} exceptions=${ALLOW_LOCAL:-}
 for range in ${ranges//,/ }; do
     protocol=tcp
@@ -131,11 +137,15 @@ trap 'trap - TERM INT; kill $(jobs -p) 2> /dev/null; wait; exit 0' TERM INT
 as() { setpriv --reuid "$1" --regid "$1" --clear-groups --no-new-privs "${@:2}"; }
 as $alan alan gateway --state /state --address-file "$address_file" "${forward[@]}" "$@" &
 programs=($!)
-env -u ALAN_JOIN -u ALAN_CONTROL XDG_CONFIG_HOME=/run/caddy XDG_DATA_HOME=/run/caddy \
-    setpriv --reuid $proxy --regid $proxy --clear-groups --no-new-privs bash /usr/local/bin/proxy.sh &
-programs+=($!)
+if [ "$website" ]; then
+    env -u ALAN_JOIN -u ALAN_CONTROL XDG_CONFIG_HOME=/run/caddy XDG_DATA_HOME=/run/caddy \
+        setpriv --reuid $proxy --regid $proxy --clear-groups --no-new-privs \
+        caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+    programs+=($!)
+fi
+running() { local program; for program in "${programs[@]}"; do kill -0 "$program" || return 1; done; }
 rounds=0
-while kill -0 "${programs[0]}" && kill -0 "${programs[1]}"; do
+while running; do
     set_address
     ((rounds++ % 4)) || follow_game || true
     sleep 0.5 &

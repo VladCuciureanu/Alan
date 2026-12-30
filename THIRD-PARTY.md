@@ -208,7 +208,6 @@ lawful purposes. Whoever builds an installer from this repository gets the file 
 | [parking](https://crates.io/crates/parking) | 2.2.1 | Apache-2.0 OR MIT |
 | [parking_lot](https://crates.io/crates/parking_lot) | 0.12.5 | MIT OR Apache-2.0 |
 | [parking_lot_core](https://crates.io/crates/parking_lot_core) | 0.9.12 | MIT OR Apache-2.0 |
-| [pem](https://crates.io/crates/pem) | 3.0.6 | MIT |
 | [pem](https://crates.io/crates/pem) | 4.0.1 | MIT |
 | [pem-rfc7468](https://crates.io/crates/pem-rfc7468) | 1.0.0 | Apache-2.0 OR MIT |
 | [percent-encoding](https://crates.io/crates/percent-encoding) | 2.3.2 | MIT OR Apache-2.0 |

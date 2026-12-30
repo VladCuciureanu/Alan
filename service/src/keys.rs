@@ -11,7 +11,8 @@ use windows::{
     Win32::{
         Foundation::{HLOCAL, LocalFree},
         Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+            CryptUnprotectData,
         },
     },
     core::PCWSTR,
@@ -78,6 +79,20 @@ fn bound_to(name: &str) -> Vec<u8> {
 }
 
 fn close(plain: &[u8], name: &str) -> windows::core::Result<Vec<u8>> {
+    encrypt(plain, name, CRYPTPROTECT_UI_FORBIDDEN)
+}
+
+/// For what the installer writes, as an administrator, and the service reads, as SYSTEM: any account on this PC can decrypt it, so
+/// only the folder's permissions keep others from it.
+pub fn close_for_this_pc(plain: &[u8], name: &str) -> windows::core::Result<Vec<u8>> {
+    encrypt(
+        plain,
+        name,
+        CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE,
+    )
+}
+
+fn encrypt(plain: &[u8], name: &str, flags: u32) -> windows::core::Result<Vec<u8>> {
     let extra = bound_to(name);
     let mut out = empty();
     // SAFETY: the inputs are only read and outlive the call; `take` frees the output.
@@ -88,14 +103,14 @@ fn close(plain: &[u8], name: &str) -> windows::core::Result<Vec<u8>> {
             Some(&blob(&extra)),
             None,
             None,
-            CRYPTPROTECT_UI_FORBIDDEN,
+            flags,
             &mut out,
         )?;
         Ok(take(out))
     }
 }
 
-fn open(closed: &[u8], name: &str) -> Option<Vec<u8>> {
+pub fn open(closed: &[u8], name: &str) -> Option<Vec<u8>> {
     let extra = bound_to(name);
     let mut out = empty();
     // SAFETY: as above.

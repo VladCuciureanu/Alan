@@ -26,8 +26,9 @@ use alan_net::{
     commands::{OURSELVES, Request},
     daemon::{Daemon, Failure, Options},
     firewall::Firewall,
+    https::{self, AuthorityFiles},
     names::NoSystemNames,
-    node::ALPN,
+    node::{ALPN, Https},
     store::{KeyFiles, KeyStore},
     util::{endpoint_id, endpoint_key, fill, new_secret, random, unix_now},
     vault::{LocalVault, name_of_owner_key, name_of_room_key},
@@ -78,6 +79,7 @@ impl Firewall for FakeFirewall {
 
 pub struct Device {
     pub firewall: FakeFirewall,
+    pub site: Arc<https::Site>,
     pub daemon: Daemon,
     pub id: Id,
     pub folder: TempDir,
@@ -114,6 +116,7 @@ impl World {
             .add_endpoint_info(EndpointAddr::new(endpoint_id(&id).unwrap()).with_ip_addr(address));
         let ends = Ends::default();
         let firewall = FakeFirewall::default();
+        let site = https::Site::new().unwrap();
         let (lookup, of_adapter) = (self.lookup.clone(), ends.clone());
         let keys = Arc::new(KeyFiles(folder.path().into()));
         let daemon = Daemon::new(Options {
@@ -142,12 +145,17 @@ impl World {
             }),
             names: Box::new(NoSystemNames),
             firewall: Box::new(firewall.clone()),
+            https: Https {
+                certifier: Some(Arc::new(AuthorityFiles(folder.path().into()))),
+                site: Some(site.clone()),
+            },
             persistent: false,
         })
         .unwrap();
         daemon.start();
         Device {
             firewall,
+            site,
             daemon,
             id,
             folder,

@@ -379,6 +379,23 @@ impl Book {
             .collect()
     }
 
+    /// Who has this address here.
+    pub fn peer_at(&self, ip: Ipv4Addr) -> Option<Id> {
+        let inner = lock(&self.inner);
+        let mut peers = inner.access.iter().flat_map(|a| &a.peers);
+        peers.find(|(_, peer)| peer.ip == ip).map(|(id, _)| *id)
+    }
+
+    /// All names that lead to this device now, with `.alan`.
+    pub fn names_of(&self, id: &Id) -> Vec<String> {
+        let inner = lock(&self.inner);
+        let Some(peer) = inner.access.as_ref().and_then(|a| a.peers.get(id)) else {
+            return vec![];
+        };
+        let names = inner.names.iter().filter(|(_, ip)| *ip == peer.ip);
+        names.map(|(name, _)| format!("{name}.alan")).collect()
+    }
+
     /// The rooms through which this device permits another one.
     pub fn shared_rooms(&self, id: &Id) -> Vec<Id> {
         let inner = lock(&self.inner);

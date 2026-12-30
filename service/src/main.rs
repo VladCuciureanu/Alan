@@ -11,6 +11,8 @@
 #[cfg(windows)]
 mod admin;
 #[cfg(windows)]
+mod authority;
+#[cfg(windows)]
 mod calls;
 #[cfg(windows)]
 mod channel;

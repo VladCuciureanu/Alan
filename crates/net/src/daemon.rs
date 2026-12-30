@@ -25,7 +25,7 @@ use crate::{
     control::DeskError,
     firewall::Firewall,
     names::SystemNames,
-    node::Node,
+    node::{Https, Node},
     relay::{Home, Relays},
     serve::{self, For},
     state::{Running, state},
@@ -72,6 +72,7 @@ pub struct Options {
     pub adapter: Box<OpenAdapter>,
     pub names: Box<dyn SystemNames>,
     pub firewall: Box<dyn Firewall>,
+    pub https: Https,
     /// Starts again after a problem, for devices that nobody looks at.
     pub persistent: bool,
 }
@@ -328,7 +329,14 @@ impl Daemon {
             warn!("the system's firewall: {e:#}");
         }
         let (to_system, home) = (adapter.to_system, self.0.relay.subscribe());
-        let node = Node::bind(book.clone(), builder.relay_mode(mode), to_system, home).await;
+        let node = Node::bind(
+            book.clone(),
+            builder.relay_mode(mode),
+            to_system,
+            home,
+            options.https.clone(),
+        )
+        .await;
         let node = node.map_err(no_internet)?;
         let endpoint = node.endpoint().clone();
         if let Err(e) = options.names.set() {

@@ -30,7 +30,7 @@ use serde_json::Value;
 use tokio::{runtime::Handle as Runtime, task::JoinHandle};
 use tracing::warn;
 
-use crate::{channel, packets, sandbox::Sandboxed};
+use crate::{authority::OwnAuthority, channel, packets, sandbox::Sandboxed};
 
 /// What the internet part can ask for. There is nothing else.
 #[derive(Debug, Serialize, Deserialize)]
@@ -86,6 +86,11 @@ pub enum Ask {
         relay: Option<u16>,
     },
     ClearFirewall,
+    /// A site's key, for the browsers of this PC.
+    Certify {
+        key: Vec<u8>,
+        names: Vec<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -122,6 +127,7 @@ pub struct Guard {
     pub adapter: Box<OpenAdapter>,
     pub names: Box<dyn SystemNames>,
     pub firewall: Box<dyn Firewall>,
+    pub authority: Option<OwnAuthority>,
     pub grants: Grants,
     /// The internet part, once it runs.
     pub child: Arc<OnceLock<Sandboxed>>,
@@ -196,6 +202,10 @@ impl Guard {
             Ask::ClearFirewall => {
                 self.firewall.clear();
                 Value::Null
+            }
+            Ask::Certify { key, names } => {
+                let authority = self.authority.as_ref().context("this PC has no authority")?;
+                json(serde_json::to_value(authority.certify(&key, &names)?))?
             }
         })
     }
@@ -357,6 +367,7 @@ mod tests {
             adapter: Box::new(|_, _| panic!("no adapter without the internet part")),
             names: Box::new(alan_net::names::NoSystemNames),
             firewall: Box::new(alan_net::firewall::NoFirewall),
+            authority: Some(OwnAuthority::open(dir.path()).unwrap()),
             grants: Grants::default(),
             child: Arc::default(),
             carrying: Mutex::default(),
@@ -427,6 +438,15 @@ mod tests {
         assert!(open(&ours.to_string()).contains("nobody is there"));
         let smb = json!({"hosted": [{"proto": "tcp", "port": 445}], "relay": null});
         assert!(ask(json!({"set_firewall": smb})).is_err());
+
+        // The authority of this PC says nothing about the names of others.
+        let key = alan_pki::SiteKey::new().unwrap().public();
+        let certify = |name: &str| ask(json!({"certify": {"key": key, "names": [name]}}));
+        assert_eq!(
+            certify("shop.treehouse.alan").unwrap().as_array().unwrap().len(),
+            2
+        );
+        assert!(certify("example.com").is_err() && certify("*.alan").is_err());
     }
 
     #[test]

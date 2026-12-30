@@ -21,6 +21,7 @@ use alan_core::{
     text,
 };
 use anyhow::{Context, Result, bail, ensure};
+use data_encoding::BASE64;
 use iroh::{
     Endpoint, EndpointAddr, RelayUrl, TransportAddr,
     endpoint::{
@@ -28,17 +29,18 @@ use iroh::{
         RecvStream, SendDatagramError, SendStream, VarInt,
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
-    time::{sleep, timeout},
+    time::{sleep, sleep_until, timeout},
 };
-use tracing::{debug, info, subscriber::NoSubscriber};
+use tracing::{debug, info, subscriber::NoSubscriber, warn};
 
 use crate::{
     book::{Book, From, Hosting, room_of},
+    https::{Certifier, MAX_NAMES, RENEW, Site},
     limits::{Handshakes, Places, Slot, Source},
     names::NameServer,
     relay::Home,
@@ -83,6 +85,10 @@ const FORGET: Duration = Duration::from_millis(100);
 /// For the way through the new relay. After that, any will do.
 const MOVE: Duration = Duration::from_secs(4);
 const MAX_URL: usize = 300;
+/// Of a public key.
+const MAX_KEY: usize = 200;
+/// After a certificate that could not be made.
+const CERTIFY_AGAIN: Duration = Duration::from_secs(60);
 
 const OFF: VarInt = VarInt::from_u32(0);
 const REPLACED: VarInt = VarInt::from_u32(1);
@@ -106,6 +112,28 @@ enum Frame {
     Hosted(Vec<Hosting>),
     /// The relay at which the sender can be reached, if it is one that an owner of a shared room runs.
     Relay(Option<RelayUrl>),
+    /// The public key of the sender's sites, for the receiver to certify. Never another one in the same connection.
+    Site(Binary),
+    /// What the sender's own authority says about that key: see `https`.
+    Certificate(Vec<Binary>),
+}
+
+/// As base64 in JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Binary(Vec<u8>);
+
+impl Serialize for Binary {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&BASE64.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Binary {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(from)?;
+        let bytes = BASE64.decode(text.as_bytes());
+        bytes.map(Binary).map_err(serde::de::Error::custom)
+    }
 }
 
 fn hello(rooms: &[Id]) -> Frame {
@@ -127,6 +155,7 @@ struct Link {
     their_rooms: Mutex<Vec<Id>>,
     hosted: Mutex<Vec<Hosting>>,
     their_relay: Mutex<Option<RelayUrl>>,
+    their_site: watch::Sender<Option<Vec<u8>>>,
     sent: AtomicU64,
     received: AtomicU64,
 }
@@ -160,6 +189,16 @@ struct Shared {
     to_system: mpsc::Sender<Vec<u8>>,
     names: Mutex<NameServer>,
     newer_protocol: AtomicBool,
+    https: Https,
+}
+
+/// What this device does for `https://`; each may be missing.
+#[derive(Clone, Default)]
+pub struct Https {
+    /// For the sites of others.
+    pub certifier: Option<Arc<dyn Certifier>>,
+    /// The own ones.
+    pub site: Option<Arc<Site>>,
 }
 
 impl Node {
@@ -169,6 +208,7 @@ impl Node {
         builder: Builder,
         to_system: mpsc::Sender<Vec<u8>>,
         home: watch::Receiver<Option<Home>>,
+        https: Https,
     ) -> Result<Self> {
         let ip = book.ip();
         let transport = QuicTransportConfig::builder()
@@ -201,6 +241,7 @@ impl Node {
             to_system,
             names: Mutex::default(),
             newer_protocol: AtomicBool::new(false),
+            https,
         })))
     }
 
@@ -333,6 +374,7 @@ impl Node {
             their_rooms: Mutex::default(),
             hosted: Mutex::default(),
             their_relay: Mutex::default(),
+            their_site: watch::Sender::new(None),
             sent: AtomicU64::new(0),
             received: AtomicU64::new(0),
         });
@@ -519,6 +561,11 @@ impl Node {
         let mut last_hosted = Vec::new();
         let mut home = self.0.home.clone();
         let mut last_relay = None;
+        let mut their_site = link.their_site.subscribe();
+        let mut site = self.0.https.site.as_ref().map(|s| s.public_key());
+        // The names in the last certificate, and when the next one is due.
+        let mut certified = Vec::new();
+        let mut renew = Instant::now();
         let mut sent = HashSet::new();
         loop {
             changed.borrow_and_update();
@@ -553,10 +600,35 @@ impl Node {
                 write(&mut stream, &Frame::Relay(relay.clone())).await?;
                 last_relay = relay;
             }
+            if let Some(key) = site.take() {
+                write(&mut stream, &Frame::Site(Binary(key))).await?;
+            }
+            let key = their_site.borrow_and_update().clone();
+            if let (Some(certifier), Some(key)) = (&self.0.https.certifier, key) {
+                let mut names = book.names_of(&link.id);
+                names.retain(|name| alan_pki::names::check(name).is_ok());
+                names.truncate(MAX_NAMES);
+                if !names.is_empty() && (names != certified || renew <= Instant::now()) {
+                    match certifier.certify(&key, &names) {
+                        Ok(chain) => {
+                            let chain = chain.into_iter().map(Binary).collect();
+                            write(&mut stream, &Frame::Certificate(chain)).await?;
+                            renew = Instant::now() + RENEW;
+                        }
+                        Err(e) => {
+                            warn!("no certificate for {:?}: {e:#}", link.id);
+                            renew = Instant::now() + CERTIFY_AGAIN;
+                        }
+                    }
+                    certified = names;
+                }
+            }
 
             tokio::select! {
                 result = changed.changed() => result?,
                 result = home.changed() => result?,
+                result = their_site.changed() => result?,
+                () = sleep_until(renew.into()), if !certified.is_empty() => {}
                 _ = link.connection.closed() => return Ok(()),
             }
         }
@@ -621,6 +693,19 @@ impl Node {
                     let length = relay.as_ref().map_or(0, |url| url.as_str().len());
                     ensure!(length <= MAX_URL, "a relay's address is too long");
                     *lock(&link.their_relay) = relay;
+                }
+                Frame::Site(key) => {
+                    ensure!(key.0.len() <= MAX_KEY, "a key is too long");
+                    let known = link.their_site.borrow().clone();
+                    ensure!(known.is_none_or(|known| known == key.0), "another key");
+                    link.their_site.send_replace(Some(key.0));
+                }
+                Frame::Certificate(chain) => {
+                    // Only from members, and only if we have asked for it.
+                    if let (true, Some(site)) = (link.adopted.load(Relaxed), &self.0.https.site) {
+                        let chain = chain.into_iter().map(|cert| cert.0).collect();
+                        site.take(link.id, chain, &self.0.book)?;
+                    }
                 }
             }
         }
@@ -851,7 +936,7 @@ fn parse(json: &[u8]) -> Result<Option<Frame>> {
     let (Some((kind, mut content)), None) = (all.next(), all.next()) else {
         bail!("not a frame");
     };
-    if !["hello", "doc", "hosted", "relay"].contains(&kind.as_str()) {
+    if !["hello", "doc", "hosted", "relay", "site", "certificate"].contains(&kind.as_str()) {
         return Ok(None);
     }
     if kind == "hosted"

@@ -5,9 +5,7 @@ http://{$SITE}:8080 {
 	redir https://{$SITE}{uri} 308
 }
 
-https://{$SITE}:8443 {
+http://{$SITE}:8443 {
 	import site
-	reverse_proxy {$UPSTREAM} {
-		import backend
-	}
+	reverse_proxy {$UPSTREAM}
 }

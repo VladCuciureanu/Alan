@@ -7,8 +7,7 @@ Fails if a finished installer or the sources contain something private. Run it b
 project names. Lines that begin with # do not count, and capital or small letters make no difference. What was found is named by its line in
 that list, never by its text, so the result can be shown to others.
 
-It unpacks the installer, the uninstaller in it, and texts in Base64, and also refuses an installer with a certificate or one that build.ps1
-does not call public. The window's pages are packed inside of Alan.exe, so they are read from app\dist and the sources. It does not look at Git's history.
+It unpacks the installer, the uninstaller in it, and texts in Base64, and also refuses an installer with a certificate. The window's pages are packed inside of Alan.exe, so they are read from app\dist and the sources. It does not look at Git's history.
 
 -Sources is the folder of a Git repository if it is not this one. -Installer can be left out to check only the sources.
 #>
@@ -112,7 +111,6 @@ if ($Installer) {
     if (-not (Test-Path -LiteralPath $record)) { throw "$($file.Name).build.json is missing. build.ps1 writes it beside the installer" }
     $record = [IO.File]::ReadAllText($record) | ConvertFrom-Json
     if ($record.sha256 -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "$($file.Name) was changed after it was built" }
-    if ($record.public -ne $true) { [void]$found.Add("$($file.Name)  was built with -RootCertificate or -Control") }
 }
 
 if ($found.Count) {

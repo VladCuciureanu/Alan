@@ -20,6 +20,7 @@ use tracing::info;
 use windows::Win32::Foundation::HANDLE;
 
 use crate::{
+    authority::OwnAuthority,
     calls, channel,
     client::is_admin,
     clients::Windows,
@@ -28,6 +29,7 @@ use crate::{
     guard::{Ask, Grants, Guard},
     keys::ProtectedKeys,
     names::Nrpt,
+    roots::Roots,
     sandbox::{Account, spawn},
     win::{Rights, active_user},
 };
@@ -53,6 +55,8 @@ struct Setup<'a> {
     desk: Option<&'a str>,
     names: Box<dyn SystemNames>,
     firewall: Box<dyn Firewall>,
+    /// Without it only `https://` does not work.
+    authority: Option<OwnAuthority>,
     account: Account,
     pipe: &'a str,
     /// To the pipe, in SDDL.
@@ -83,6 +87,7 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
         desk: None,
         names: Box::new(Nrpt),
         firewall: Box::new(WindowsFirewall),
+        authority: authority(&folder),
         account: Account::LocalService,
         pipe: pipe::DEFAULT_PATH,
         rights: &pipe_rights("BA", &user),
@@ -93,6 +98,19 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
         tracing::error!("{e:#}");
     }
     result
+}
+
+/// Also repairs what somebody has removed.
+fn authority(folder: &Path) -> Option<OwnAuthority> {
+    let open = || {
+        let authority = OwnAuthority::open(folder)?;
+        authority.trust(&Roots::of_this_pc()?)?;
+        anyhow::Ok(authority)
+    };
+    let result = open();
+    result
+        .inspect_err(|e| tracing::warn!("https does not work: {e:#}"))
+        .ok()
 }
 
 /// Reads ALAN_ALL_ARE_ADMINS=1 from the environment.
@@ -110,6 +128,8 @@ pub fn console(state: &str, pipe: &str, desk: Option<&str>) -> Result<()> {
         desk,
         names: Box::new(NoSystemNames),
         firewall: Box::new(NoFirewall),
+        // Nothing on this PC trusts it.
+        authority: Some(OwnAuthority::open(Path::new(state))?),
         account: Account::ThisUser,
         pipe,
         // Here the user is also the one who runs the service, and adds the ends.
@@ -151,6 +171,7 @@ async fn serve(
         adapter: Box::new(adapter::open),
         names: setup.names,
         firewall: setup.firewall,
+        authority: setup.authority,
         grants: grants.clone(),
         child: child.clone(),
         carrying: Default::default(),

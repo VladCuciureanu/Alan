@@ -14,7 +14,9 @@ use alan_net::{
     adapter::Adapter,
     daemon::{Daemon, Options},
     firewall::Firewall,
+    https::Certifier,
     names::SystemNames,
+    node::Https,
     pipe::serve_connection,
     store::{Settings, StoreError},
     util::lock,
@@ -61,7 +63,11 @@ pub fn run([calls, windows, log]: [&str; 3], desk: Option<&str>) -> Result<()> {
             Box::new(move |_, ip| open_adapter(&other, ip))
         },
         names: Box::new(FarNames(caller.clone())),
-        firewall: Box::new(FarFirewall(caller)),
+        firewall: Box::new(FarFirewall(caller.clone())),
+        https: Https {
+            certifier: Some(Arc::new(FarAuthority(caller))),
+            site: None,
+        },
         persistent: false,
     };
     run::block_on(async {
@@ -87,19 +93,20 @@ impl Other {
         }
     }
 
-    fn do_it(&self, ask: &Ask) -> Result<()> {
+    fn get<T: DeserializeOwned>(&self, ask: &Ask) -> Result<T> {
         self.ask(ask).map_err(|e| match e {
             Trouble::Store(e) => e.into(),
             Trouble::Other(e) => anyhow!(e),
         })
     }
+
+    fn do_it(&self, ask: &Ask) -> Result<()> {
+        self.get(ask)
+    }
 }
 
 fn open_adapter(other: &Other, ip: Ipv4Addr) -> Result<Adapter> {
-    let number: usize = other.ask(&Ask::OpenAdapter(ip)).map_err(|e| match e {
-        Trouble::Store(e) => e.into(),
-        Trouble::Other(e) => anyhow!(e),
-    })?;
+    let number: usize = other.get(&Ask::OpenAdapter(ip))?;
     // SAFETY: made for this process by the other part, and used by nobody else.
     Ok(packets::adapter(unsafe { channel::inherited(number) }?))
 }
@@ -126,6 +133,15 @@ impl Firewall for FarFirewall {
 
     fn clear(&self) {
         let _ = self.0.do_it(&Ask::ClearFirewall);
+    }
+}
+
+struct FarAuthority(Arc<Other>);
+
+impl Certifier for FarAuthority {
+    fn certify(&self, key: &[u8], names: &[String]) -> Result<Vec<Vec<u8>>> {
+        let (key, names) = (key.to_vec(), names.to_vec());
+        self.0.get(&Ask::Certify { key, names })
     }
 }
 

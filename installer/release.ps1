@@ -73,5 +73,4 @@ try {
 } finally {
     $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $before
 }
-if (-not $record.public) { Write-Warning 'This installer was built with -RootCertificate or -Control. Do not publish it' }
 "Ready to upload, both files together: $Out"
