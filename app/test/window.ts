@@ -80,7 +80,7 @@ await test('a new user gives a name and an invite, and Alan switches on by himse
   await page.keyboard.press('Enter')
   await see(page, 'Join this room?')
   await button(page, 'Join').click()
-  await see(page, 'already been used')
+  await see(page, 'no longer works')
   await button(page, 'Back').click()
   await page.fill('#code', invite())
   await button(page, 'Next').click()
@@ -119,7 +119,7 @@ await test('with an invite link, a new user gives a name and says yes; an invite
   await other.fill('#myName', 'Sorin')
   await button(other, 'Next').click()
   await button(other, 'Join').click()
-  await see(other, 'already been used')
+  await see(other, 'no longer works')
   await button(other, 'Back').click()
   assert.match(await other.inputValue('#code'), /^0C000/)
 })
@@ -145,7 +145,7 @@ await test('refused and incomplete invites say what to do', async () => {
     await page.fill('#code', 'x')
     assert.equal(await page.getAttribute('#code', 'aria-invalid'), null)
   }
-  for (const [end, answer] of [['1', 'already been used'], ['2', 'too old'], ['3', 'doesn’t exist any more'], ['4', 'wants to know you first'], ['6', 'The front desk can’t be reached.']] as const) {
+  for (const [end, answer] of [['1', 'no longer works'], ['2', 'too old'], ['3', 'doesn’t exist any more'], ['4', 'wants to know you first'], ['6', 'The front desk can’t be reached.']] as const) {
     await page.fill('#code', invite(end))
     await page.keyboard.press('Enter')
     await button(page, 'Join').click()
@@ -891,6 +891,8 @@ await test('saying no to Windows is not an error, and changes nothing', async ()
 
 /** Reads the QR code from the picture that the window shows, with the light edge inside the picture alone. */
 async function scanned(page: Page) {
+  // While the dialog fades in, there is nothing to read yet
+  await page.waitForFunction(() => document.querySelector('.qr')!.closest('dialog')!.getAnimations({ subtree: true }).every((one) => one.playState !== 'running'))
   const box = (await page.locator('.qr').boundingBox())!
   // Only whole pixels of it: half a pixel beside it is the dialog
   const [x, y] = [Math.ceil(box.x), Math.ceil(box.y)]

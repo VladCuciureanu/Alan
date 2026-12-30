@@ -1,15 +1,17 @@
 /**
- * node test/daemon.ts [folder for pictures]: the window with the real daemon (`cargo build -p alan-net`) and a control
- * service on this PC, without admin rights. Two daemons, one window after the other. Keys and rooms go to a temporary
+ * node test/daemon.ts [folder for pictures]: the window with the real daemon (`cargo build -p alan-net`) and a front
+ * desk on this PC, without admin rights. Two daemons, one window after the other. Keys and rooms go to a temporary
  * folder. Switching on looks for public relays and then fails, because there is no network adapter without admin rights.
  */
 import assert from 'node:assert/strict'
-import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Page } from 'playwright-core'
 import { choose } from './browser.ts'
+// @ts-expect-error: a plain script of the front desk
+import { newSetup, setupLink, waitForDesk } from '../../worker/scripts/link.mjs'
 import { data, freePort, look, run, stop, target, tidy, wait } from './program.ts'
 
 const alan = `${target}/debug/alan.exe`
@@ -17,7 +19,6 @@ const pictures = process.argv[2]
 const running: ChildProcess[] = []
 const control = `http://127.0.0.1:${await freePort()}`
 
-const ctl = (...args: string[]) => execFileSync(alan, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
 const pipeOf = (who: string) => `\\\\.\\pipe\\alan-daemon-${who}-${process.pid}`
 const ask = (who: string, request: object) => JSON.parse(spawnSync(alan, ['ctl', '--socket', pipeOf(who), JSON.stringify(request)], { encoding: 'utf8' }).stdout)
 const says = (child: ChildProcess, text: RegExp) =>
@@ -26,25 +27,23 @@ const says = (child: ChildProcess, text: RegExp) =>
     child.once('exit', () => fail(new Error(`${child.spawnfile} ended`)))
   })
 
-/** A copy, because wrangler writes next to its settings. */
-async function startWorker(key: string, admin: string) {
+/** A copy, because wrangler writes next to its settings. Answers with the link that makes somebody its owner. */
+async function startWorker(): Promise<string> {
   const [from, to] = [resolve('../worker'), join(data, 'worker')]
   mkdirSync(to)
   for (const part of ['src', 'wrangler.jsonc', 'tsconfig.json']) cpSync(join(from, part), join(to, part), { recursive: true })
   const { port } = new URL(control)
   const settings = ['--ip', '127.0.0.1', '--port', port, '--persist-to', join(data, 'store'), '--show-interactive-dev-session=false']
-  const values = ['--var', `ALAN_KEY:${key}`, '--var', `ADMIN_IDS:${admin}`]
-  const child = spawn(process.execPath, [join(from, 'node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', ...settings, ...values], {
+  const { secret, setting } = newSetup()
+  const child = spawn(process.execPath, [join(from, 'node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', ...settings, '--var', `SETUP:${setting}`], {
     cwd: to,
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
   })
   running.push(child)
   child.stderr.pipe(process.stderr)
   child.stdout.resume()
-  for (let i = 0; i < 150; i++) {
-    if (await fetch(`${control}/v1/health`).then((answer) => answer.ok, () => false)) return
-    await wait(200)
-  }
+  const about = await waitForDesk(control, 30)
+  if (about) return setupLink(about.desk, secret, control)
   throw new Error('the front desk does not start')
 }
 
@@ -89,11 +88,27 @@ async function introduce(page: Page, name: string) {
 }
 
 /** Gives a link and says yes to what Alan asks. */
-async function accept(page: Page, link: string) {
+async function accept(page: Page, link: string, question: string | RegExp = 'Join this room?', yes = 'Join') {
   await page.fill('#code', link)
   await button(page, 'Next').click()
-  await see(page, 'Join this room?')
-  await button(page, 'Join').click()
+  await see(page, question)
+  await button(page, yes).click()
+}
+
+async function saveBackup(page: Page) {
+  const code = await page.locator('.code').innerText()
+  await page.fill('#backupCheck', code.replace(/[^A-Za-z0-9]/g, '').slice(-5))
+  await page.keyboard.press('Enter')
+}
+
+async function makePass(page: Page, note: string) {
+  await button(page, 'Invite people').click()
+  await page.fill('#note', note)
+  await button(page, 'Make a pass').click()
+  const link = await page.locator('#link').inputValue()
+  await button(page, 'Done').click()
+  await button(page, `Menu of ${note}`).waitFor()
+  return link
 }
 
 async function makeLink(page: Page, label: string) {
@@ -106,26 +121,26 @@ async function makeLink(page: Page, label: string) {
 }
 
 try {
-  const key = ctl('alan-key', 'create', '--state', join(data, 'one'))
-  const admin = ctl('id', '--state', join(data, 'one'))
-  await startWorker(key, admin)
-  ctl('alan-key', 'publish', '--state', join(data, 'one'), '--control', control, '--creator', admin)
+  const setup = await startWorker()
   await startDaemon('one')
   await startDaemon('two')
 
   let link = ''
   let lost = ''
+  let pass = ''
+  let closedPass = ''
   await withWindow('one', async (page) => {
     await introduce(page, 'Vlad')
-    await button(page, 'I don’t have one yet').click()
+    await accept(page, setup, 'Set up this front desk?', 'Set it up')
+    await saveBackup(page)
+    await see(page, 'You’re in')
+    ok('a name, and the owner of a new front desk with a backup code')
     await button(page, 'Create a room').click()
     await page.fill('#roomName', 'Pod Vechi')
     await page.keyboard.press('Enter')
-    const code = await page.locator('.code').innerText()
-    await page.fill('#backupCheck', code.replace(/[^A-Za-z0-9]/g, '').slice(-5))
-    await page.keyboard.press('Enter')
+    await saveBackup(page)
     await see(page, 'pod-vechi')
-    ok('a name, a room and its backup code')
+    ok('a room and its backup code')
 
     await page.click('#power')
     await see(page, 'Windows wouldn’t set up Alan’s network connection.')
@@ -160,16 +175,30 @@ try {
     await see(page, 'The invite is withdrawn.')
     await button(page, 'Menu of Sorin').waitFor({ state: 'detached' })
     ok('two invites, and one withdrawn')
+
+    await choose(page, 'System', 'Front desk…')
+    closedPass = await makePass(page, 'Radu')
+    pass = await makePass(page, 'Maria')
+    await choose(page, 'Menu of Radu', 'Withdraw…')
+    await page.locator('dialog button.danger').click()
+    await button(page, 'Menu of Radu').waitFor({ state: 'detached' })
+    ok('two passes, and one withdrawn')
   })
 
   await withWindow('two', async (page) => {
     await introduce(page, 'Maria')
-    await button(page, 'I don’t have one yet').click()
-    await page.click('#power')
-    await see(page, 'The power button works once you’re in a room.')
-    await picture(page, 'two-needs-an-invite')
-    ok('without a room, the switch says what is missing')
-
+    const question = /^Join .*front desk\?$/
+    await accept(page, setup, 'Set up this front desk?', 'Set it up')
+    await see(page, 'the front desk has an owner already')
+    await button(page, 'Back').click()
+    await accept(page, closedPass, question)
+    await see(page, 'The front desk doesn’t let you in with this.')
+    await button(page, 'Back').click()
+    ok('a used setup link and a withdrawn pass let nobody in')
+    await accept(page, pass, question)
+    await see(page, 'Ask a friend for an invite to a room.')
+    await button(page, 'Done').click()
+    ok('a pass lets her in')
     await button(page, 'Join a room').click()
     await accept(page, lost)
     await see(page, 'This invite no longer works')
