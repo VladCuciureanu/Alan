@@ -111,8 +111,8 @@ describe("the vectors of crates/core", () => {
 	});
 
 	it("agrees on signed requests", async () => {
-		const { method, path, body, headers } = vectors.request;
-		const message = requestMessage(method, path, headers["Alan-Time"], headers["Alan-Nonce"], await sha256Hex(bytes(body)));
+		const { method, host, path, body, headers } = vectors.request;
+		const message = requestMessage(method, host, path, headers["Alan-Time"], headers["Alan-Nonce"], await sha256Hex(bytes(body)));
 		expect(await verify(headers["Alan-Id"], headers["Alan-Sig"], message)).toBe(true);
 	});
 });

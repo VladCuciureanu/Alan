@@ -43,7 +43,7 @@ class Device {
 		connections++;
 		const [time, nonce] = [String(now()), randomBytes(16).toString("hex")];
 		const hash = createHash("sha256").digest("hex");
-		const message = Buffer.from(`alan/v1/request\0GET\n/v1/live\n${time}\n${nonce}\n${hash}`);
+		const message = Buffer.from(`alan/v3/request\0GET\n127.0.0.1:${PORT}\n/v1/live\n${time}\n${nonce}\n${hash}`);
 		const signed = { "Alan-Format": "3", "Alan-Id": this.id, "Alan-Time": time, "Alan-Nonce": nonce, "Alan-Sig": this.key.sign(message) };
 		return { ...signed, ...shown };
 	}

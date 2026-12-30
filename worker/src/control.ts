@@ -212,14 +212,17 @@ export class Control extends DurableObject<Env> {
 		if (shown.kind === "pass") {
 			const proven = await verify(shown.pass, shown.proof, passMessage(desk, id));
 			const pass = this.openPass(shown.pass, id);
-			return proven && pass ? { shares: [], note: () => this.noteUse(pass, id) } : null;
+			return proven && pass ? { shares: [], note: () => this.noteUse(this.openPass(pass.id, id), id) } : null;
 		}
 		const { room, invite, proof } = shown;
 		const shares = (await verify(invite, proof, deviceMessage(id))) ? this.sharesOf(room, invite) : null;
 		if (!shares) return null;
 		// Who has the key of a room was let in once, and has only lost the device.
 		if (room !== invite && this.registry()?.invites_let_in === false) throw new ApiError("pass_needed");
-		const note = () => this.sql.exec("UPDATE invites SET devices = devices + 1 WHERE room = ? AND key = ?", room, invite);
+		const note = () => {
+			if (room !== invite && !this.sharesOf(room, invite)) throw new ApiError("not_allowed");
+			this.sql.exec("UPDATE invites SET devices = devices + 1 WHERE room = ? AND key = ?", room, invite);
+		};
 		return { shares, note };
 	}
 
@@ -358,8 +361,9 @@ export class Control extends DurableObject<Env> {
 		return pass.used < pass.uses || this.count("SELECT COUNT(*) AS n FROM users WHERE pass = ? AND id = ?", key, id) ? pass : null;
 	}
 
-	/** Call it in a transaction, and with nothing waited for since `openPass`. */
-	private noteUse(pass: PassRow, id: string) {
+	/** Call it in a transaction, with the pass as `openPass` gives it at that moment: others may have used it up meanwhile. */
+	private noteUse(pass: PassRow | null, id: string) {
+		if (!pass) throw new ApiError("not_allowed");
 		this.sql.exec("INSERT OR IGNORE INTO users (pass, id) VALUES (?, ?)", pass.id, id);
 		if (pass.makes) this.sql.exec("INSERT OR IGNORE INTO makers (id) VALUES (?)", id);
 	}

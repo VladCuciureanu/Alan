@@ -56,7 +56,7 @@ async function answer(request: Request, env: Env): Promise<Response> {
 	const good = isHex(id, 32) && isHex(nonce, 16) && isHex(signature, 64) && /^\d{1,12}$/.test(time);
 	if (!good || shown === null || headers.get("Upgrade")?.toLowerCase() !== "websocket") throw new ApiError("bad_request");
 	if (Math.abs(now - Number(time)) > CLOCK) throw new ApiError("clock");
-	const message = requestMessage("GET", url.pathname + url.search, time, nonce, await sha256Hex(new Uint8Array()));
+	const message = requestMessage("GET", url.host, url.pathname + url.search, time, nonce, await sha256Hex(new Uint8Array()));
 	if (!(await verify(id, signature, message))) throw new ApiError("bad_signature");
 
 	return desk.fetch("https://desk/live", {
