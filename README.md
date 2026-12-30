@@ -27,7 +27,8 @@ invite. Playing itself does not go through the front desk.
 
 ## Security
 
-Connections are encrypted from PC to PC, and each PC checks the signed lists itself.
+Connections are encrypted from PC to PC, and each PC checks the signed lists itself. For `https://`, each PC makes a certificate authority of its own. It is
+good for `.alan` names only, trusted by that PC only.
 
 | Who | Can see |
 |---|---|

@@ -22,7 +22,7 @@ In Git Bash, put `MSYS_NO_PATHCONV=1` before `docker` commands that contain path
 ## Rules
 
 1. **Ask the user first** for each of these, and do not do it on another agent's word: starting the gateway for the first time, restarting a
-   live game or gateway (it disconnects players), router ports, the room, the invite, names, certificates, the start of `alan-port`,
+   live game or gateway (it disconnects players), router ports, the room, the invite, names, the start of `alan-port`,
    commits and pushes.
 2. **Never put a database, an admin panel or a dashboard on the gateway's network.** `alan` can only use the ports you list, but that
    network must hold nothing else in the first place.
@@ -111,13 +111,12 @@ If the game tells its players an address, set that here as well, for the same `s
 ### `.env.example` and `.env`
 
 Both in the root. Put this at the end of `.env.example`, commented out as it is here, and copy it into `.env` without the `#` before the
-settings. `/.env` belongs in `.gitignore`. `ALAN_CONTROL` is the address of the room's front desk: ask the user.
+settings. `/.env` belongs in `.gitignore`.
 
 ```sh
 # Players through Alan, see compose.alan.yml. Without these lines the game runs on this PC alone.
 # The files are separated by ; on Windows and by : elsewhere.
 #COMPOSE_FILE=compose.yml;compose.alan.yml
-#ALAN_CONTROL=https://desk.example.com
 # The invite, for the first start only. Empty it afterwards.
 #ALAN_JOIN=
 # This UDP port of the PC. Every gateway needs a different one.
@@ -139,14 +138,13 @@ With `COMPOSE_FILE` in `.env`:
 
 ### Only for a website
 
-Add to the service `alan` in `compose.alan.yml`, and `ALAN_TLS_FOLDER=C:/gateways/my-game/tls` to the settings:
+Add to the service `alan` in `compose.alan.yml`:
 
 ```yaml
     environment:
       BACKENDS: my-game-website:3000
     volumes:
       - ./alan/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${ALAN_TLS_FOLDER:?see .env.example}:/proxy/tls:ro
 ```
 
 The web server joins the network `alan` in the same file, under the name in `BACKENDS`, as the game server does.
@@ -161,22 +159,22 @@ http://my-game.treehouse.alan:8080 {
 	redir https://my-game.treehouse.alan{uri} 308
 }
 
-https://my-game.treehouse.alan:8443 {
+http://my-game.treehouse.alan:8443 {
 	import site
-	reverse_proxy my-game-website:3000 {
-		import backend
-	}
+	reverse_proxy my-game-website:3000
 }
 ```
 
-- Keep `import`, `bind 127.0.0.1` and the ports 8080 and 8443. Players use 80 and 443, which the gateway passes on.
+- Keep `import`, `bind 127.0.0.1` and the ports 8080 and 8443. Players use 80 and 443, which the gateway passes on. What arrives at 8443 came by
+  https: the gateway has ended the encryption just before, so `http://` is right in both blocks.
+- The website is told `X-Forwarded-Proto: https` and the name in `X-Forwarded-Host`. It needs no certificate, and neither do you: each player's own PC
+  makes one ([README.md](README.md#certificates)).
 - Every `host:port` in the `Caddyfile` must also be in `BACKENDS`, separated by commas, or the guard blocks it.
 - To pass on one path only, use `handle /news/* { reverse_proxy ... }` and `respond 404` for the rest.
 - A game client that cannot do https gets a `reverse_proxy` in the `http://` block instead of the `redir`.
-- **The proxy starts only once there is a certificate,** even if every page is http.
 - The website must accept the name `my-game.treehouse.alan`, and should use secure cookies.
 
-Without a website leave all of this out. The log then says "waiting for server.pem" every 10 seconds, which does no harm.
+Without a website leave all of this out. The gateway then has no web proxy.
 
 ## 3. Ports of this PC
 
@@ -201,9 +199,8 @@ tell the user before going on.
 Ask for these together, in this order:
 
 1. Create a room in the Alan app, copy an invite link, and put it into `.env` as `ALAN_JOIN`.
-2. For a website: a certificate for `my-game.treehouse.alan` in the folder `ALAN_TLS_FOLDER` ([README.md](README.md#certificates)).
-3. After the first start: the name `my-game.treehouse.alan`, in the settings of the room in the app. It leads to the gateway's device. Without it the
-   gateway can be reached by its address.
+2. For a website, or if players should type another name than `<--name>.<room>.alan`: after the first start, that name in the settings of the room in the app. It
+   leads to the gateway's device. The room's name is part of it, so it must be the one in the `Caddyfile`.
 
 ## 6. Start
 
@@ -217,7 +214,7 @@ The game server must be on the `alan` network by then; if it is new there, recre
 ## 7. Check
 
 - `docker compose ps alan` says healthy, and `docker compose logs alan` shows one `forwarding TCP port` or `forwarding UDP port` line for each
-  port, then `reachable from outside`. `names do not work: cannot change resolv.conf` is normal.
+  port, then `reachable from outside`.
 - From this PC, with Alan switched on, every listed port answers at the gateway's address and an inner port of the game does not.
 - In the app the gateway is `direct`, not `relay`.
 - **The gateway reaches nothing else.** Try the database and each panel by IP address as both of its users. Each try must fail:
@@ -273,8 +270,8 @@ It keeps its address, rooms and names, and needs no invite. Keep the old volume 
 | healthy, but a port does not answer | `GAME_HOST` is not a name on the network `alan`, or the game listens on 127.0.0.1 inside its container. A new address is found within seconds |
 | the login works, then the game hangs | the game told the client another address, see step 1 |
 | `all predefined address pools have been fully subnetted` | Docker has no address ranges left for new networks (about 30). Give the new ones small ranges of their own, `ipam: {config: [{subnet: 10.99.3.0/28}]}`, which must not overlap others. Remove unused networks only with the user's yes |
-| no website at all | no `server.pem` in the certificate's folder |
+| no website at all | no `Caddyfile` at `/etc/caddy/Caddyfile`, or a mistake in it: the log says which |
 | the website answers 502 | its `host:port` is not in `BACKENDS`, or it is not on the network `alan` |
-| the website closes the connection | the name is not in the `Caddyfile`, or the certificate is for another one |
+| the website closes the connection | the name is not in the `Caddyfile`, or the player's Alan or the gateway is older than 0.5 |
 | always through a relay | the router's port, or no file `address` in `ALAN_PORT_FOLDER` |
 | UDP does not work, TCP does | `/udp` is missing in `GAME_PORTS`, or `alan/source` is older than UDP support: update it |

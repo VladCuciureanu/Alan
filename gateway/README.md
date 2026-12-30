@@ -21,12 +21,12 @@ A game that uses both on one port gets both: `47624,47624/udp`. By UDP the game 
 program, and it keeps that port until neither side has sent anything for two minutes. One player can have 64 such connections per port.
 Datagrams larger than 1122 bytes cross Alan in pieces, and arrive whole or not at all.
 
-Inside are three programs, each as a user of its own:
+Inside are up to three programs, each as a user of its own:
 
-- **The guard** (`guard.sh`, root) closes the network before anything else starts, creates the network adapter, starts the other two, and
+- **The guard** (`guard.sh`, root) closes the network before anything else starts, creates the network adapter, starts the others, and
   sets the one address that `alan` asks for, if it is in 10.213.0.0/16. It listens on nothing.
 - **`alan gateway`** holds the device's key and talks to the internet. It has no rights over the network.
-- **Caddy**, for https, holds the certificate. It listens inside the container only, so all players come through Alan, which allows each
+- **Caddy**, only if there is a `Caddyfile`, passes on websites. It listens inside the container only, so all players come through Alan, which allows each
   of them 64 connections per port. It passes on WebSockets, but no other `Upgrade` and no `CONNECT`.
 
 If one of them ends, all end, and Docker starts the container again. Its files are read-only, and it publishes one UDP port.
@@ -35,8 +35,8 @@ If one of them ends, all end, and Docker starts the container again. Its files a
 
 | | Internet | The game | This PC, home network, Tailscale, other containers, IPv6 | Can read |
 |---|---|---|---|---|
-| `alan` | all of IPv4, TCP and UDP | the ports in `GAME_PORTS`, each by its own protocol | nothing | the device's key and the invite |
-| Caddy | only DNS questions | the web servers in `BACKENDS` | nothing | the certificate's key |
+| `alan` | all of IPv4, TCP and UDP | the ports in `GAME_PORTS`, each by its own protocol | nothing | the device's key, the invite, and what browsers send |
+| Caddy | only DNS questions | the web servers in `BACKENDS` | nothing | what browsers send |
 | the guard | everything | everything on its network | everything, because it can remove the rules | what both can read, because it can become either |
 
 `alan` and Caddy also reach each other's open ports inside the container, and `alan` can send to the members of its room.
@@ -61,21 +61,21 @@ This puts one website into a room, without a project around it. A room with nobo
        docker network create --internal alan-books
 
 2. **Room and invite.** Create a room in the app and copy an invite link.
-3. **Certificate.** Make one for `books.<room>.alan`, see "Certificates".
-4. **Settings.** Copy the folder `private` to a new one beside it, and in that `.env.example` to `.env`. Each copy has its own `LABEL`, `ALAN_PORT` and `GAME_NETWORK`.
-   `ALAN_CONTROL` is the address of the room's front desk, such as `https://desk.example.com`, and the invite goes to `ALAN_JOIN`.
-5. **Router.** Forward the UDP port `ALAN_PORT` to this PC, same port outside and inside. Every gateway has its own. Without this it
+3. **Settings.** Copy the folder `private` to a new one beside it, and in that `.env.example` to `.env`. Each copy has its own `LABEL`, `ALAN_PORT` and `GAME_NETWORK`.
+   The invite goes to `ALAN_JOIN`.
+4. **Router.** Forward the UDP port `ALAN_PORT` to this PC, same port outside and inside. Every gateway has its own. Without this it
    still works, but often through a relay and slower. The gateway finds and announces the home address by itself (`ALAN_EXTERNAL=auto`).
    A fixed address can stand there instead; several are separated by commas. With this PC's address at home, e.g. `auto,192.168.1.10`,
    this PC and others at home connect directly even if the router does not lead its public address back inside.
    If the provider shares one public address between customers (CGNAT), forwarding on the router is not enough: see "A shared public address".
-6. **Start,** in the folder with the `.env`:
+5. **Start,** in the folder with the `.env`:
 
        docker compose up -d --build
 
-7. When the app shows the gateway in the room, empty `ALAN_JOIN` in `.env`. The invite is used up. The device's key is in the volume
+6. When the app shows the gateway in the room, empty `ALAN_JOIN` in `.env`. The invite is used up. The device's key is in the volume
    `alan-gateway-<LABEL>_state`: **do not delete it,** or the gateway gets a new address.
-8. **Name.** Add the name `books` in the room's settings, for the gateway's device. It becomes `books.<room>.alan`.
+7. **Name.** The gateway is `<LABEL>.<room>.alan` by itself. For another name, add one in the room's settings, for the gateway's device. `SITE` in `.env` must be the
+   same name.
 
 The gateway's address is the one that starts with `10.213.`:
 
@@ -83,15 +83,12 @@ The gateway's address is the one that starts with `10.213.`:
 
 ## Certificates
 
-A website needs a certificate for its `.alan` name, from [`alan-pki`](../crates/pki/README.md). **Browsers accept it only on PCs that trust your root,** and the
-public installer of Alan brings none: each friend would have to trust yours. Games that use no website need no certificate.
+Websites open with `https://`, and nobody has to do anything for it. The gateway makes a key at each start, and every player's own Alan certifies
+it on the player's PC, for the names that lead to this gateway. Only that PC trusts the certificate. [DESIGN.md](../DESIGN.md#certificates) has the details.
 
-They last 90 days. Once a month, or as a scheduled task, in the root of this repository:
-
-    target\release\alan-pki.exe renew-all --dir C:\alan-ca --list C:\alan-ca\servers.txt
-
-It replaces what has less than 30 days left. Each gateway notices the new `server.pem` within seconds; nothing is restarted and nobody
-who is playing is cut off. If a file is damaged, the gateway keeps the old certificate and says so in its log.
+- `alan` ends the encryption of `https://` and speaks plain HTTP with Caddy, inside the container.
+- Both sides need Alan 0.5 or newer. With an older one on either side, games work and `https://` does not.
+- Firefox may have to be started again once after Alan was installed.
 
 ## A shared public address
 

@@ -74,8 +74,7 @@ installer\release.ps1 -Installer target\installer\Alan_<version>_x64-setup.exe `
     -PrivateKey C:\alan-update\alan-update.key -UpdateKey installer\alan-update.key.pub -Out C:\alan-update\<version>
 ```
 
-Without the two update parameters, this Alan never looks for updates. With them, the build refuses a root certificate or the address of a front desk, because
-the installer is for everybody. `-NotPublic` allows it for an installer that only friends get. `release.ps1` refuses an installer that was built for another
+Without the two update parameters, this Alan never looks for updates. `release.ps1` refuses an installer that was built for another
 key or without updates, or changed since: whoever installed that would never get another version. It knows this from the `.build.json` that the build writes
 beside the installer, which is not for uploading. Upload the other two files with their names unchanged, and publish the release only when both are there.
 
@@ -84,7 +83,8 @@ The first Alan with updates has to be installed by hand. Older ones do not know 
 ## Tests
 
 `cargo test -p alan-app --features custom-protocol` tries wrong signatures, changed, older, replayed, large, cut and swapped files. `npm run test:window`
-in `app` tries the texts. `test-release.ps1 -Installer <file>` tries the release tool with throwaway keys.
+in `app` tries the texts. `test-release.ps1 -Installer <file>` tries the release tool with throwaway keys. `test-admin.ps1` installs, uses and removes Alan in a
+VM and compares Windows before and after; its first lines say how.
 
 What only a real installation shows, in a VM ([outside](outside/README.md) makes one). This builds two versions, the present one and the next, with a key
 that is deleted afterwards, and installs nothing:
