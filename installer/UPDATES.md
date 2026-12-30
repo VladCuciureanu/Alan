@@ -39,41 +39,47 @@ npx --no-install tauri signer generate --write-keys C:\alan-update\alan-update.k
 Pop-Location
 ```
 
-It asks for the password twice. Put `alan-update.key` and the password into a password manager. `alan-update.key.pub` is no secret.
+It asks for the password twice. Put `alan-update.key` and the password into a password manager. Neither goes to GitHub, not even as a secret there.
+`alan-update.key.pub` is no secret: copy it to `installer\alan-update.key.pub` and commit it, because GitHub builds with it.
 
 ## Each release
 
-1. Raise `version` in `Cargo.toml`.
-2. Write the list of licences anew with `node installer\third-party.mjs`, and commit `THIRD-PARTY.md` if it changed.
-3. Build. The address is the one where the version list will be, and it cannot change later for those who have this Alan:
+GitHub builds the installer, and your PC signs it. So nobody who gets into GitHub can make an update that an installed Alan takes.
+
+1. Raise `version` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and commit.
+2. Push a tag with the same version, such as `v0.5.0`. "Release build" on GitHub makes the installer and publishes nothing.
+3. When it is done, sign and publish:
 
    ```powershell
-   installer\build.ps1 -Wintun <path of wintun.dll> `
-       -UpdateList https://github.com/<owner>/<repository>/releases/latest/download/updates.json `
-       -UpdateKey C:\alan-update\alan-update.key.pub
+   installer\publish.ps1 -Version 0.5.0 -PrivateKey C:\alan-update\alan-update.key -Private <list>
    ```
 
-   Without the last two, this Alan never looks for updates. With them, the build refuses a root certificate or the address of a front desk, because the
-   installer is for everybody. `-NotPublic` allows it for an installer that only friends get.
-4. Look for private things in the installer and the sources. The list with one value in each line stays outside of the repository:
+   It fetches the installer, checks that GitHub built it from this tag, looks for private things, and asks for the password. Then it shows the checksum and
+   asks once more. After that, the release is on GitHub and every Alan finds it within a day.
 
-   ```powershell
-   installer\check-public.ps1 -Installer target\installer\Alan_<version>_x64-setup.exe -Private <list>
-   ```
-5. Sign it. This asks for the password and uploads nothing:
+`<list>` is a file outside of the repository with one private value in each line, see `check-public.ps1`. `publish.ps1` needs GitHub's program `gh`, signed in.
 
-   ```powershell
-   installer\release.ps1 -Installer target\installer\Alan_<version>_x64-setup.exe `
-       -PrivateKey C:\alan-update\alan-update.key -UpdateKey C:\alan-update\alan-update.key.pub -Out C:\alan-update\<version>
-   ```
+Alan looks at `https://github.com/VladCuciureanu/Alan/releases/latest/download/updates.json`. The address is built into each Alan and cannot change later for
+those who have him. A release that is marked as a pre-release is not "latest", so nobody is offered it.
 
-   It refuses an installer that was built for another key or without updates, or changed since: whoever installed that would never get another version.
-   It knows this from `Alan_<version>_x64-setup.exe.build.json`, which the build writes beside the installer. That file is not for uploading.
-6. Try it in the VM, see below.
-7. Make a release on GitHub that is not marked as a pre-release, and upload both files from that folder with their names unchanged. Publish it only when both
-   are there.
+### Without GitHub's build
 
-The first Alan with these parameters has to be installed by hand. Older ones do not know about updates.
+For a trial in the VM, or when GitHub is not available. `release.ps1` uploads nothing:
+
+```powershell
+installer\build.ps1 -Wintun (installer\get-wintun.ps1 -Out C:\alan-update\wintun) -UpdateKey installer\alan-update.key.pub `
+    -UpdateList https://github.com/VladCuciureanu/Alan/releases/latest/download/updates.json
+installer\check-public.ps1 -Installer target\installer\Alan_<version>_x64-setup.exe -Private <list>
+installer\release.ps1 -Installer target\installer\Alan_<version>_x64-setup.exe `
+    -PrivateKey C:\alan-update\alan-update.key -UpdateKey installer\alan-update.key.pub -Out C:\alan-update\<version>
+```
+
+Without the two update parameters, this Alan never looks for updates. With them, the build refuses a root certificate or the address of a front desk, because
+the installer is for everybody. `-NotPublic` allows it for an installer that only friends get. `release.ps1` refuses an installer that was built for another
+key or without updates, or changed since: whoever installed that would never get another version. It knows this from the `.build.json` that the build writes
+beside the installer, which is not for uploading. Upload the other two files with their names unchanged, and publish the release only when both are there.
+
+The first Alan with updates has to be installed by hand. Older ones do not know about updates.
 
 ## Tests
 
