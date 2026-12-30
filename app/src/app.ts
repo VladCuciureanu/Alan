@@ -96,11 +96,24 @@ function receive(message: Message) {
     app.invite = message.code
   } else {
     app.failure ??= { code: 'service_gone', message: '' }
-    if (app.state) app.state = { ...app.state, power: 'off', problem: null, relay: null }
+    if (app.state) app.state = switchedOff(app.state)
     wishes.clear()
   }
   render()
 }
+
+/** What the service would say after switching off, for when it can no longer say so. */
+const switchedOff = (state: State): State => ({
+  ...state,
+  power: 'off',
+  problem: null,
+  relay: null,
+  rooms: state.rooms.map((room) => ({
+    ...room,
+    members: room.members.map((one) => ({ ...one, online: false, path: 'none', rtt_ms: null })),
+    hosted: room.hosted.filter((game) => game.by === state.me.id),
+  })),
+})
 
 /** Rooms that the user is leaving at this moment. */
 const leaving = new Set<string>()

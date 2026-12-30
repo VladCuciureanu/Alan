@@ -701,13 +701,23 @@ await test('nothing moves when the user wants less motion', async () => {
 })
 
 assert.deepEqual(problems, [])
-await test('the end of the service is shown, with a way out', async () => {
-  const page = await window.page({ on: true })
+await test('the end of the service is shown in every look, with a way out', async () => {
+  const pages = await Promise.all((['classic', 'shell', 'display'] as const).map((style) => window.page({ on: true, style })))
+  const live = '.member.here, .member .path, .member .kind:not(.away)'
+  for (const page of pages) {
+    assert.notEqual(await page.locator('.member.here').count(), 0)
+    assert.notEqual(await page.locator('.member .path').count(), 0)
+  }
   await window.stopService()
-  await see(page, 'Alan’s background part stopped')
-  await see(page, 'You’re offline')
-  await button(page, 'Try again').click()
-  await see(page, 'A part of Alan is missing on this PC.')
+  for (const page of pages) {
+    await see(page, 'Alan’s background part stopped')
+    await see(page, 'You’re offline')
+    // Nobody stays green or keeps a ping
+    assert.equal(await page.locator(live).count(), 0)
+    await button(page, 'Try again').click()
+    await see(page, 'A part of Alan is missing on this PC.')
+    assert.equal(await page.locator(live).count(), 0)
+  }
 })
 
 await window.close()
