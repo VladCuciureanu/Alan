@@ -103,6 +103,8 @@ try {
             targets = @('nsis')
             publisher = 'Alan'
             resources = $resources
+            # Tauri registers it, and hooks.nsh corrects what that does to a program that has this ending already.
+            fileAssociations = @(@{ ext = @('alan'); name = 'Alan.Code'; description = 'Invitation to Alan'; role = 'Viewer' })
             windows = @{
                 # Otherwise the installer downloads Microsoft's into the user's folder and runs it with admin rights.
                 webviewInstallMode = @{ type = 'skip' }
