@@ -68,6 +68,8 @@ New-Item -ItemType Directory -Force $files, $Out | Out-Null
 [IO.File]::WriteAllBytes("$files\wintun.dll", $bytes)
 Copy-Item "$PSScriptRoot\old-roots.txt" $files
 if ($RootCertificate) { Copy-Item -LiteralPath $RootCertificate "$files\root.crt" }
+# Most licences want their text to come along.
+Invoke-Program 'third-party.mjs' { node "$PSScriptRoot\third-party.mjs" --texts "$files\THIRD-PARTY.txt" }
 
 # Beside the first and the last page. The installer has no other decoration, because decorated ones look like malware.
 # panel.png is panel.svg at twice its size, for screens with scaling; the installer takes only BMP.
