@@ -17,6 +17,7 @@ use tauri::ipc::Channel;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use link::Given;
 use request::Request;
 use service::{Failure, Message, Service};
 
@@ -30,19 +31,25 @@ struct Alan {
     window: Mutex<Listener>,
 }
 
-/// The page, once it listens, and an invite that came before that.
+/// The page, once it listens, and what came before that through a link or a file.
 #[derive(Default)]
 struct Listener {
     channel: Option<Channel<Message>>,
-    invite: Option<String>,
+    given: Option<Given>,
 }
 
 impl Listener {
-    fn pass_on_invite(&mut self) {
-        if let (Some(channel), Some(code)) = (&self.channel, &self.invite)
-            && channel.send(Message::Link { code: code.clone() }).is_ok()
-        {
-            self.invite = None;
+    fn pass_on(&mut self) {
+        let (Some(channel), Some(given)) = (&self.channel, &self.given) else {
+            return;
+        };
+        let message = match given {
+            Given::Link(text) => Message::Link { text: text.clone() },
+            Given::File(text) => Message::File { text: text.clone() },
+            Given::BadFile => Message::BadFile,
+        };
+        if channel.send(message).is_ok() {
+            self.given = None;
         }
     }
 }
@@ -58,7 +65,7 @@ async fn connect(
     {
         let mut listener = alan.window.lock().unwrap();
         listener.channel = Some(messages.clone());
-        listener.pass_on_invite();
+        listener.pass_on();
     }
     let mut current = alan.service.lock().await;
     *current = None;
@@ -90,12 +97,20 @@ fn open_name(name: String, https: bool) -> Result<(), Failure> {
     open::that_detached(address).map_err(|e| Failure::new("no_browser", e.to_string()))
 }
 
-fn take_invite(app: &AppHandle, args: &[String]) {
-    let Some(code) = link::invite_in(args) else { return };
+/// Puts a link into a file in the user's folder for downloads, and answers with the file's name.
+#[tauri::command(async)]
+fn save_link(name: String, link: String, app: AppHandle) -> Result<String, Failure> {
+    let failed = |e: String| Failure::new("not_saved", e);
+    let folder = app.path().download_dir().map_err(|e| failed(e.to_string()))?;
+    link::save(&folder, &name, &link).map_err(|e| failed(e.to_string()))
+}
+
+fn take_given(app: &AppHandle, args: &[String]) {
+    let Some(given) = link::given_in(args) else { return };
     let alan = app.state::<Alan>();
     let mut listener = alan.window.lock().unwrap();
-    listener.invite = Some(code);
-    listener.pass_on_invite();
+    listener.given = Some(given);
+    listener.pass_on();
 }
 
 fn main() {
@@ -106,7 +121,7 @@ fn main() {
         // The first plugin, so that a second start ends before it does anything.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             tray::show(app);
-            take_invite(app, &args);
+            take_given(app, &args);
         }))
         .manage(Alan::default())
         .invoke_handler(tauri::generate_handler![
@@ -114,6 +129,7 @@ fn main() {
             request,
             admin::admin_change,
             open_name,
+            save_link,
             look::accent,
             look::title_bar,
             tray::tray,
@@ -121,7 +137,7 @@ fn main() {
             update::update_install
         ])
         .setup(|app| {
-            take_invite(app.handle(), &std::env::args().collect::<Vec<_>>());
+            take_given(app.handle(), &std::env::args().collect::<Vec<_>>());
             let (width, height) = fitting_size(app.handle());
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Alan")
@@ -132,6 +148,8 @@ fn main() {
                 .shadow(true)
                 .center()
                 .visible(false)
+                // The page takes dropped files itself, and sees what is in them but not where they are
+                .disable_drag_drop_handler()
                 .on_navigation(|url| {
                     url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") || cfg!(dev)
                 })

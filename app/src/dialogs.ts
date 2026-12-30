@@ -1,69 +1,13 @@
-import { app, ask, closeDialog, go, keepDialog, openDialog, render, roomOf, Task, toast } from './app.ts'
-import { type Child, clean, h, icon } from './dom.ts'
+import { app, asFailure, ask, closeDialog, go, keepDialog, openDialog, render, roomOf, Task, toast } from './app.ts'
+import { deskChoices } from './desks.ts'
+import { clean, h, icon } from './dom.ts'
 import { type Game, games, parsePorts, toSlug } from './games.ts'
-import { parseInvite } from './code.ts'
 import type { Port, Room } from './model.ts'
-import { actions, button, copy, field, form, helpText, icons, problems, radios, select, stacked, submit, textInput } from './parts.ts'
+import { actions, button, copy, field, form, helpText, icons, problems, radios, select, submit, textInput } from './parts.ts'
+import { handOut } from './share.ts'
 import { dateTime, t } from './text/index.ts'
 
 const cancel = (label = t('cancel')) => button(label, closeDialog)
-
-/** The part of joining that the first start and the dialog share. Only the button joins. `joined`: what happens next. */
-export function joinForm(given = '', dismiss: Child = null, joined?: () => unknown) {
-  let text = given
-  let wrong = Boolean(given) && !parseInvite(given)
-  const task = new Task()
-  const join = async () => {
-    const invite = parseInvite(text)
-    wrong = !invite
-    if (!invite) return task.fail(null)
-    await task.run(async () => {
-      const { room } = await ask<{ room?: string }>({ do: 'join', code: invite.code })
-      app.welcoming = false
-      closeDialog()
-      go({ at: 'rooms' })
-      joined?.()
-      // The new state may come after the answer
-      for (let i = 0; i < 20 && room && !roomOf(room); i++) await new Promise((done) => setTimeout(done, 100))
-      toast(t(joined || app.state?.power === 'on' ? 'joined' : 'joinedOff', { room: clean((room && roomOf(room)?.name) || '…') }))
-      // What a device without a room hears about any invite that is used up, withdrawn or too old
-    }, { not_allowed: t('inviteDead') })
-  }
-  const body = () => {
-    const invite = parseInvite(text)
-    const known = invite && roomOf(invite.room)
-    const error = wrong ? t('inviteBad') : task.error
-    const input = h('input', {
-      id: 'invite',
-      'aria-invalid': error && 'true',
-      'aria-describedby': error && 'invite-error',
-      spellcheck: 'false',
-      autocomplete: 'off',
-      autofocus: !given,
-      value: given,
-      oninput: (event: Event) => {
-        text = (event.target as HTMLInputElement).value
-        wrong = false
-        task.fail(null)
-        // The start of a pasted link says more than its end
-        if (parseInvite(text)) requestAnimationFrame(() => document.getElementById('invite')?.scrollTo(0, 0))
-      },
-    })
-    return form(
-      () => void join(),
-      h('div', { class: invite && !error ? 'invite checked' : 'invite' }, field(t('inviteLabel'), input), icon(icons.check)),
-      h('p', { class: 'hidden', role: 'status' }, invite && !known && t('joinUnknown')),
-      // One place for all three, as high as the highest, so that the buttons stay where they are
-      stacked(helpText(t('joinPrivacy')), error ? h('p', { class: 'error', id: 'invite-error', role: 'alert' }, error) : known && h('p', {}, t('joinKnown', { room: clean(known.name) }))),
-      actions(submit(task, t('join')), dismiss),
-    )
-  }
-  return { body, join }
-}
-
-export function joinDialog(code = '') {
-  openDialog({ title: () => t('joinTitle'), body: joinForm(code, cancel()).body })
-}
 
 export function inviteDialog(room: Room) {
   const task = new Task()
@@ -86,15 +30,14 @@ export function inviteDialog(room: Room) {
       expires = made.expires ?? Date.now() / 1000 + Number(hours) * 3600
       keepDialog()
       copied = await copy(link, true)
+      render()
       queueMicrotask(() => document.getElementById('copyLink')?.focus())
     })
   const result = () => {
     const values = { name: clean(label), date: dateTime(new Date(expires * 1000)) }
-    const input = h('input', { id: 'link', readonly: true, value: link, onclick: (event: Event) => (event.target as HTMLInputElement).select() })
     return [
       h('p', {}, t(label.trim() ? 'linkReady' : 'linkReadyAnyone', values), copied && ` ${t('linkCopied')}`),
-      field(t('link'), input),
-      actions(button([icon(icons.copy), t('copy')], () => void copy(link), { class: 'primary', id: 'copyLink' }), cancel(t('done'))),
+      handOut(link, t('link'), clean(room.name)),
     ]
   }
   const ask_ = () =>
@@ -206,23 +149,38 @@ export function hostDialog(at = hostRooms()[0]!) {
   openDialog({ title: () => t('hostTitle'), body })
 }
 
-export function createDialog() {
+/** `at`: the front desk that it is about; without one, there is a question if several come into question. */
+export function createDialog(at?: string, dismiss: () => void = closeDialog) {
   const task = new Task()
   let slug = ''
   let bad = false
+  let desk = at
+  /** The service knows of more than the window. */
+  let which = false
+  const choices = () => {
+    const all = app.state!.desks
+    const able = all.filter((one) => one.create)
+    return at ? [] : able.length > 1 ? able : which ? all : []
+  }
   const create = () => {
     bad = !slug
     if (bad) return task.fail(null)
     void task.run(async () => {
-      const { backup } = await ask<{ backup: string }>({ do: 'create_room', name: slug })
-      app.welcoming = false
-      backupDialog(slug, backup)
+      try {
+        const { backup } = await ask<{ backup: string }>({ do: 'create_room', name: slug, desk: desk ?? choices()[0]?.id })
+        app.welcoming = false
+        backupDialog(t('backupText', { room: slug }), backup, () => go({ at: 'rooms' }))
+      } catch (error) {
+        which ||= asFailure(error).code === 'which_desk'
+        throw error
+      }
     })
   }
   openDialog({
     title: () => t('createTitle'),
-    body: () =>
-      form(
+    body: () => {
+      const several = choices()
+      return form(
         create,
         field(
           t('roomName'),
@@ -238,13 +196,15 @@ export function createDialog() {
           t('roomNameHelp', { room: slug || '…' }),
           bad ? t('roomNameBad') : task.error,
         ),
-        actions(submit(task, t('create')), cancel()),
-      ),
+        several.length > 0 && field(t('whichDesk'), select('desk', deskChoices(several), desk ?? several[0]!.id, (value) => (desk = value)), t('whichDeskHelp')),
+        actions(submit(task, t('create')), button(t('cancel'), dismiss)),
+      )
+    },
   })
 }
 
 /** The code is shown this once, so the dialog stays until the user has shown that it is saved. */
-function backupDialog(room: string, code: string) {
+export function backupDialog(text: string, code: string, done: () => void) {
   const bare = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, '')
   let typed = ''
   let wrong = false
@@ -252,7 +212,7 @@ function backupDialog(room: string, code: string) {
     wrong = bare(typed) !== bare(code).slice(-5)
     if (wrong) return render()
     closeDialog()
-    go({ at: 'rooms' })
+    done()
   }
   openDialog({
     must: true,
@@ -263,7 +223,7 @@ function backupDialog(room: string, code: string) {
         { 'data-key': 'backup' },
         form(
           check,
-          h('p', {}, t('backupText', { room })),
+          h('p', {}, text),
           h('code', { class: 'code', 'aria-label': t('backupCode') }, code),
           actions(button([icon(icons.copy), t('copy')], () => void copy(code))),
           field(

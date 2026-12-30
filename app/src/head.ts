@@ -1,8 +1,10 @@
 import { iconColors } from './look.ts'
 import { backend } from './backend.ts'
 import { app, connect, go, openDialog, people, wish, wished, closeDialog } from './app.ts'
-import { createDialog, hostDialog, hostRooms, joinDialog } from './dialogs.ts'
+import { deskName, ownDesks } from './desks.ts'
+import { createDialog, hostDialog, hostRooms } from './dialogs.ts'
 import { type Child, clean, h, icon } from './dom.ts'
+import { joinDialog } from './join.ts'
 import { menuButton, openMenu } from './menu.ts'
 import type { Power } from './model.ts'
 import { actions, button, copy, icons, logo } from './parts.ts'
@@ -33,14 +35,15 @@ function menuBar() {
       app.state && { label: t(power === 'off' ? 'switchOn' : 'switchOff'), run: () => press(power), strong: true },
       'line',
       app.state && { label: `${t('settings')}…`, run: () => go({ at: 'settings' }) },
-      app.admin && { label: `${t('administration')}…`, run: () => go({ at: 'admin' }) },
+      // Its name only where there are several
+      ...ownDesks().map((desk, _, { length }) => ({ label: `${length > 1 ? t('frontDeskOf', { name: deskName(desk) }) : t('frontDesk')}…`, run: () => go({ at: 'desk', id: desk.id }) })),
       'line',
       { label: t('quit'), run: quit },
     ]),
     app.state &&
       menuButton(t('roomMenu'), t('roomMenu'), () => [
-        { label: `${t('joinRoom')}…`, run: () => joinDialog() },
-        { label: `${t('createRoom')}…`, run: createDialog },
+        { label: `${t('joinRoom')}…`, run: () => joinDialog('joinRoom') },
+        { label: `${t('createRoom')}…`, run: () => createDialog() },
         'line',
         power === 'on' && hostRooms().length > 0 && { label: `${t('hostGame')}…`, run: () => hostDialog() },
       ]),

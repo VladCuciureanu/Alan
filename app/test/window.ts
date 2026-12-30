@@ -1,12 +1,15 @@
 /** npm run test:window: what the window does, against the stand-in service. */
 import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
-import { checkAccess, choose, invite, open, problems } from './browser.ts'
+import { scan } from './scan.ts'
+import { checkAccess, choose, code, invite, link, type Look, open, problems } from './browser.ts'
 
 const window = await open()
 let failed = 0
 
+const only = process.argv[2]
 async function test(name: string, run: () => Promise<void>) {
+  if (only && !name.includes(only)) return
   try {
     await run()
     console.log(`ok      ${name}`)
@@ -46,7 +49,7 @@ await test('a second press stops the start', async () => {
 })
 
 await test('a link joins only after a click', async () => {
-  const page = await window.page({ on: true, invite: invite() })
+  const page = await window.page({ on: true, link: invite() })
   await page.waitForSelector('dialog[open]')
   await page.waitForTimeout(700)
   assert.equal((await rooms(page)).includes('summer-house'), false)
@@ -61,19 +64,26 @@ await test('a new user gives a name and an invite, and Alan switches on by himse
   await page.fill('#myName', 'Sorin')
   await button(page, 'Next').dblclick()
   await see(page, 'Good to meet you, Sorin.')
-  await page.waitForFunction(() => document.activeElement?.id === 'invite')
-  const places = () => page.evaluate(() => [...document.querySelectorAll('.face, #invite, #page button')].map((one) => one.getBoundingClientRect().top))
+  await page.waitForFunction(() => document.activeElement?.id === 'code')
+  const places = () => page.evaluate(() => [...document.querySelectorAll('.face, #code, #page button')].map((one) => one.getBoundingClientRect().top))
   await page.waitForTimeout(700)
   const before = await places()
-  await page.fill('#invite', `https://example.org/i#${invite()}`)
+  await page.fill('#code', link('invite'))
   assert.equal(await page.locator('.invite.checked').count(), 1)
-  await page.waitForFunction(() => document.getElementById('invite')!.scrollLeft === 0)
+  await page.waitForFunction(() => document.getElementById('code')!.scrollLeft === 0)
   assert.deepEqual(await places(), before)
-  await page.fill('#invite', invite('1'))
+  await page.fill('#code', 'https://desk.example.com/i#0C0')
   await page.keyboard.press('Enter')
-  await see(page, 'already been used')
+  await see(page, 'That’s not a whole link or code.')
   assert.deepEqual(await places(), before)
-  await page.fill('#invite', invite())
+  await page.fill('#code', invite('1'))
+  await page.keyboard.press('Enter')
+  await see(page, 'Join this room?')
+  await button(page, 'Join').click()
+  await see(page, 'already been used')
+  await button(page, 'Back').click()
+  await page.fill('#code', invite())
+  await button(page, 'Next').click()
   await button(page, 'Join').click()
   await see(page, 'You’re in. Welcome to summer-house.')
   await page.waitForFunction(() => document.documentElement.dataset.power === 'on')
@@ -84,8 +94,6 @@ await test('without an invite, the first start leads to the rooms and stays off'
   const page = await window.page({ scenario: 'first-start' })
   await page.fill('#myName', 'Sorin')
   await page.keyboard.press('Enter')
-  await page.waitForSelector('#invite')
-  await page.waitForTimeout(700)
   await button(page, 'I don’t have one yet').click()
   await see(page, 'No rooms yet')
   assert.equal(await page.getAttribute('.head', 'data-look'), 'off')
@@ -99,45 +107,301 @@ await test('the first start speaks the other language after a choice', async () 
   assert.equal(await page.inputValue('#myName'), 'Sorin')
 })
 
-await test('with an invite link, a new user gives only a name; an invite that fails says why', async () => {
-  const page = await window.page({ scenario: 'first-start', invite: invite() })
+await test('with an invite link, a new user gives a name and says yes; an invite that fails says why', async () => {
+  const page = await window.page({ scenario: 'first-start', link: invite() })
   await see(page, 'Your friends are waiting for you.')
   await page.fill('#myName', 'Sorin')
+  await button(page, 'Next').click()
+  await see(page, 'Join this room?')
   await button(page, 'Join').click()
   await see(page, 'You’re in. Welcome to summer-house.')
-  const other = await window.page({ scenario: 'first-start', invite: invite('1') })
-  await see(other, 'Your friends are waiting for you.')
+  const other = await window.page({ scenario: 'first-start', link: invite('1') })
   await other.fill('#myName', 'Sorin')
+  await button(other, 'Next').click()
   await button(other, 'Join').click()
   await see(other, 'already been used')
-  await see(other, 'Good to meet you, Sorin.')
-  assert.match(await other.inputValue('#invite'), /^0C000/)
+  await button(other, 'Back').click()
+  assert.match(await other.inputValue('#code'), /^0C000/)
 })
 
 await test('a link joins nothing until a new user has a name', async () => {
-  const page = await window.page({ scenario: 'first-start', invite: invite() })
+  const page = await window.page({ scenario: 'first-start', link: invite() })
   await see(page, 'Your friends are waiting for you.')
   assert.equal(await page.locator('dialog[open]').count(), 0)
   await page.waitForFunction(() => document.activeElement?.id === 'myName')
-  await button(page, 'Join').click()
+  await button(page, 'Next').click()
   await see(page, 'Type a name of 1 to 32 characters.')
-  assert.equal(await page.locator('.greeting').count(), 1)
+  assert.equal(await page.locator('.facts').count(), 0)
 })
 
 await test('refused and incomplete invites say what to do', async () => {
   const page = await window.page({ scenario: 'no-rooms' })
   await button(page, 'Join a room').click()
-  for (const [text, answer] of [
-    ['https://x/i#0400', 'That’s not a whole invite.'],
-    [invite('1'), 'already been used'],
-    [invite('2'), 'too old'],
-    [invite('3'), 'doesn’t exist any more'],
-  ] as const) {
-    await page.fill('#invite', text)
+  for (const text of ['', 'hello', 'https://x/i#0400', 'A'.repeat(5000)]) {
+    await page.fill('#code', text)
     await page.keyboard.press('Enter')
-    await see(page, answer)
-    assert.equal(await page.getAttribute('#invite', 'aria-invalid'), 'true')
+    await see(page, 'That’s not a whole link or code.')
+    assert.equal(await page.getAttribute('#code', 'aria-invalid'), 'true')
+    await page.fill('#code', 'x')
+    assert.equal(await page.getAttribute('#code', 'aria-invalid'), null)
   }
+  for (const [end, answer] of [['1', 'already been used'], ['2', 'too old'], ['3', 'doesn’t exist any more'], ['4', 'wants to know you first'], ['6', 'The front desk can’t be reached.']] as const) {
+    await page.fill('#code', invite(end))
+    await page.keyboard.press('Enter')
+    await button(page, 'Join').click()
+    await see(page, answer)
+    await button(page, 'Back').click()
+  }
+})
+
+/** What the page asks of the service. */
+async function requests(page: Page) {
+  const all: string[] = []
+  page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => all.push(String(payload))))
+  await page.reload()
+  await page.waitForSelector('#page')
+  return () => all.flatMap((text) => /"do":"(\w+)"/.exec(text)?.[1] ?? []).filter((name) => !['scenario', 'hello'].includes(name))
+}
+const hello = async (page: Page, next = 'Next') => {
+  await page.fill('#myName', 'Sorin')
+  await button(page, next).click()
+  await page.waitForFunction(() => document.activeElement?.id === 'code')
+}
+const give = async (page: Page, text: string, next = 'Next') => {
+  await page.fill('#code', text)
+  await button(page, next).click()
+  await page.waitForSelector('.facts')
+}
+
+await test('a pass asks first, with its name, address and words, and nothing is contacted before the yes', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  const asked = await requests(page)
+  await hello(page)
+  await give(page, link('pass'))
+  await see(page, 'Join Vlad’s front desk?')
+  await see(page, 'Nothing has been sent yet.')
+  await page.waitForFunction(() => document.activeElement?.tagName === 'H1')
+  const facts = await page.locator('.facts').innerText()
+  assert.match(facts, /desk\.example\.com/)
+  assert.match(facts, /\b[a-z]+-[a-z]+-[a-z]+\b/)
+  assert.deepEqual(asked(), ['set_name', 'read_code'])
+  await button(page, 'Join').click()
+  await see(page, 'You’re in: Vlad’s front desk')
+  await see(page, 'Ask a friend for an invite to a room.')
+  assert.deepEqual(asked(), ['set_name', 'read_code', 'add_desk'])
+  assert.equal(await page.getByRole('button', { name: 'Create a room' }).count(), 0)
+  await button(page, 'Done').click()
+  await see(page, 'No rooms yet')
+})
+
+await test('the second half of a double click does not say yes', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  const asked = await requests(page)
+  await hello(page)
+  await page.fill('#code', link('pass'))
+  await button(page, 'Next').dblclick()
+  await see(page, 'Join Vlad’s front desk?')
+  await page.waitForTimeout(500)
+  assert.equal(asked().includes('add_desk'), false)
+})
+
+await test('a pass that allows it leads to a room of one’s own', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  await give(page, code('pass', { end: '5' }))
+  await button(page, 'Join').click()
+  await button(page, 'Create a room').click()
+  await button(page, 'Cancel').click()
+  await button(page, 'Create a room').click()
+  await page.fill('#roomName', 'Attic')
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.code')
+  await page.fill('#backupCheck', '0B-ZJ5')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => !document.querySelector('.greeting'))
+  assert.deepEqual(await rooms(page), ['attic'])
+})
+
+await test('a refused pass, a setup that is over and a missing connection say so, in both languages', async () => {
+  const say = {
+    en: ['Next', 'Join', 'Set it up', 'Back', 'The front desk doesn’t let you in with this.', 'This link no longer works', 'The front desk can’t be reached.'],
+    ro: ['Mai departe', 'Intră', 'Pregătește-o', 'Înapoi', 'Recepția nu te lasă să intri cu asta.', 'Linkul nu mai merge', 'Recepția nu poate fi contactată.'],
+  } as const
+  for (const [language, [next, join, setUp, back, refused, over, away]] of Object.entries(say)) {
+    const page = await window.page({ scenario: 'first-start', language })
+    await hello(page, next)
+    for (const [text, yes, answer] of [[link('pass', { end: '1' }), join, refused], [link('setup', { end: '1' }), setUp, over], [link('pass', { end: '6' }), join, away]] as const) {
+      await give(page, text, next)
+      await button(page, yes).click()
+      await see(page, answer)
+      await button(page, back).click()
+    }
+  }
+})
+
+await test('setting up a front desk shows the backup code first, and then what comes next', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  await give(page, link('setup'))
+  await see(page, 'Set up this front desk?')
+  await see(page, 'You will be its owner.')
+  await button(page, 'Set it up').click()
+  await see(page, 'Keep this code somewhere safe')
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Escape')
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('dialog[open] .code').count(), 1)
+  await page.fill('#backupCheck', 'AAAAA')
+  await page.keyboard.press('Enter')
+  await see(page, 'Those aren’t the last 5 characters.')
+  await page.fill('#backupCheck', '0b qk7')
+  await page.keyboard.press('Enter')
+  await see(page, 'Friends meet in rooms. Create one')
+  await button(page, 'Invite people').click()
+  await button(page, 'Cancel').click()
+  await button(page, 'Later').click()
+  await choose(page, 'System', 'Front desk…')
+  await see(page, 'New people')
+})
+
+await test('setting up another front desk works from the settings, too', async () => {
+  const page = await window.page({ on: true })
+  await choose(page, 'System', 'Settings…')
+  await button(page, 'Add a front desk').click()
+  await give(page, link('setup', { address: 'second.example.net' }))
+  await button(page, 'Set it up').click()
+  await page.fill('#backupCheck', '0BQK7')
+  await page.keyboard.press('Enter')
+  await see(page, 'You’re in: second.example.net')
+  await button(page, 'Later').click()
+  await button(page, 'Settings').or(page.getByRole('heading', { name: 'Settings' })).first().waitFor()
+  await page.locator('[data-key="Front desks"]').getByText('second.example.net').waitFor()
+  await button(page, 'Menu of second.example.net').waitFor()
+})
+
+await test('backup codes bring a room and a front desk back', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  await give(page, link('room_backup'))
+  await see(page, 'Bring this room back?')
+  await button(page, 'Bring it back').click()
+  await see(page, 'You’re in. Welcome to attic.')
+  const other = await window.page({ scenario: 'first-start' })
+  await hello(other)
+  await give(other, link('owner_backup'))
+  await see(other, 'Bring this front desk back?')
+  await button(other, 'Bring it back').click()
+  await button(other, 'Invite people').waitFor()
+})
+
+await test('whoever wants to host one hears what that is, and loses nothing', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  await page.fill('#code', 'https://desk')
+  await button(page, 'I want to host one').click()
+  await see(page, 'The guide “Host a front desk”')
+  await button(page, 'Back').click()
+  assert.equal(await page.inputValue('#code'), 'https://desk')
+})
+
+/** Drops files on the window as the mouse would. */
+const drop = (page: Page, files: [name: string, content: string | number][], act = 'drop') =>
+  page.evaluate(
+    ([files, act]) => {
+      const dataTransfer = new DataTransfer()
+      for (const [name, content] of files) dataTransfer.items.add(new File([typeof content === 'number' ? 'A'.repeat(content) : content], name))
+      const event = new DragEvent(act, { bubbles: true, cancelable: true, dataTransfer })
+      document.body.dispatchEvent(event)
+      return event.defaultPrevented
+    },
+    [files, act] as const,
+  )
+
+await test('a file can be dropped anywhere, at the first start and later', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  assert.equal(await drop(page, [['x.alan', 'x']], 'dragover'), true)
+  await page.locator('#drop').getByText('Let go').waitFor()
+  assert.equal(await drop(page, [['Vlads front desk.alan', `${link('pass')}\r\n`]]), true)
+  await see(page, 'Join Vlad’s front desk?')
+  assert.equal(await page.locator('#drop').isVisible(), false)
+  // Another one takes its place
+  await drop(page, [['room.alan', link('invite')]])
+  await see(page, 'Join this room?')
+
+  const later = await window.page({ on: true })
+  await drop(later, [['pass.alan', link('pass')]])
+  await later.locator('dialog h1', { hasText: 'Join Vlad’s front desk?' }).waitFor()
+  await button(later, 'Cancel').click()
+  // While something else is open, it waits
+  await roomMenu(later, 'treehouse', 'Invite a friend…')
+  await drop(later, [['pass.alan', link('pass')]])
+  await later.waitForTimeout(300)
+  await see(later, 'Who is it for?')
+  await button(later, 'Cancel').click()
+  await see(later, 'Join Vlad’s front desk?')
+})
+
+await test('wrong files, large ones and several are refused, and what is in them is not shown', async () => {
+  const wrong: [[string, string | number][], string][] = [
+    [[['photo.png', link('pass')]], 'That’s not a file from Alan'],
+    [[['pass.alan', 4097]], 'That’s not a file from Alan'],
+    [[['pass.alan', 4096]], 'That’s not a file from Alan'],
+    [[['pass.alan', `${link('pass')}\n${link('pass')}`]], 'That’s not a file from Alan'],
+    [[['pass.alan', '\ufeffsecret words']], 'That’s not a file from Alan'],
+    [[['pass.alan', '']], 'That’s not a file from Alan'],
+    [[['a.alan', link('pass')], ['b.alan', link('pass')]], 'One file at a time'],
+  ]
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  for (const [files, answer] of wrong) {
+    await drop(page, files)
+    await page.locator('.error').getByText(answer).waitFor()
+    assert.equal(await page.inputValue('#code'), '')
+    await page.fill('#code', 'x')
+    await page.fill('#code', '')
+  }
+  const later = await window.page({ on: true })
+  await drop(later, [['photo.png', 'x']])
+  await later.locator('#toast.error').getByText('That’s not a file from Alan').waitFor()
+  await drop(later, [['a.alan', 'x'], ['b.alan', 'x']])
+  await later.locator('#toast.error').getByText('One file at a time').waitFor()
+  assert.equal(await later.locator('dialog[open]').count(), 0)
+})
+
+await test('a file can be chosen with the keyboard', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  await page.focus('.dropHere button')
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')])
+  assert.equal(chooser.isMultiple(), false)
+  await chooser.setFiles({ name: 'Vlads front desk.alan', mimeType: '', buffer: Buffer.from(link('pass')) })
+  await see(page, 'Join Vlad’s front desk?')
+})
+
+await test('a file that Alan is opened with asks at once, and a wrong one says so', async () => {
+  const page = await window.page({ on: true, file: `${link('pass')}\n` })
+  await page.locator('dialog h1', { hasText: 'Join Vlad’s front desk?' }).waitFor()
+  await page.waitForTimeout(400)
+  await checkAccess(page, 'opened with a pass')
+  await button(page, 'Join').click()
+  await see(page, 'You’re in: Vlad’s front desk')
+  const wrong = await window.page({ on: true, file: 'secret words' })
+  await see(wrong, 'That’s not a file from Alan')
+  assert.equal(await wrong.inputValue('#code'), '')
+  const unreadable = await window.page({ on: true, badFile: true })
+  await unreadable.locator('#toast.error').getByText('That’s not a file from Alan').waitFor()
+})
+
+await test('names in a pass stay text, and hidden characters are refused', async () => {
+  const page = await window.page({ scenario: 'first-start' })
+  await hello(page)
+  await give(page, link('pass', { name: '<img src=x onerror=alert(1)>' }))
+  await see(page, 'Join <img src=x onerror=alert(1)>?')
+  assert.equal(await page.locator('#app img').count(), 0)
+  await button(page, 'Back').click()
+  await page.fill('#code', link('pass', { name: 'Vlad\u202egnp' }))
+  await button(page, 'Next').click()
+  await see(page, 'That’s not a whole link or code.')
 })
 
 await test('names from others stay text', async () => {
@@ -152,8 +416,8 @@ await test('names from others stay text', async () => {
 await test('Open asks for the right address', async () => {
   const page = await window.page({ on: true })
   const opened = page.waitForEvent('console', (message) => message.text().startsWith('open '))
-  await button(page, 'Open mygame.alan in the browser').click()
-  assert.equal((await opened).text(), 'open https://mygame.alan/')
+  await button(page, 'Open my-game.alan in the browser').click()
+  assert.equal((await opened).text(), 'open https://my-game.alan/')
 })
 
 await test('hosting a game and stopping it', async () => {
@@ -394,7 +658,7 @@ await test('one item is marked at a time, and the bar goes from menu to menu', a
   await page.locator('#menu').getByText('Settings…').hover()
   assert.equal(await marked(), 'Settings…')
   await page.keyboard.press('ArrowDown')
-  assert.equal(await marked(), 'Manage Alan…')
+  assert.equal(await marked(), 'Front desk…')
   await button(page, 'Room').hover()
   assert.deepEqual((await items()).map((text) => text.trim()), ['Join a room…', 'Create a room…', 'Host a game…'])
   assert.equal(await button(page, 'System').getAttribute('aria-expanded'), null)
@@ -415,10 +679,10 @@ await test('a right click never opens the browser’s own menu, except where tex
   for (const place of ['.wordmark', '#power', '.address', '.status', '.room header', '.body > p', '.row', '.thing .link', '#page']) assert.equal(await allowed(place), false, place)
   await page.keyboard.press('Escape')
   await page.locator('.thing .link').first().click({ button: 'right' })
-  assert.deepEqual((await page.locator('#menu button').allInnerTexts()).map((text) => text.trim()), ['Open mygame.alan', 'Copy the link'])
+  assert.deepEqual((await page.locator('#menu button').allInnerTexts()).map((text) => text.trim()), ['Open my-game.alan', 'Copy the link'])
   await page.locator('#menu').getByText('Copy the link').click()
   await see(page, 'Copied.')
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://mygame.alan/')
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://my-game.alan/')
   await choose(page, 'System', 'Settings…')
   assert.equal(await allowed('#myName'), true)
 })
@@ -457,7 +721,7 @@ await test('a click beside a dialog closes it only while nothing is lost', async
   await roomMenu(page, 'treehouse', 'Invite a friend…')
   await button(page, 'Make a link').click()
   await see(page, 'It’s copied already')
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /#0C/)
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^https:\/\/desk\.example\.com\/i#0C/)
   await page.mouse.click(5, 500)
   await page.waitForTimeout(300)
   assert.equal(await page.locator('dialog[open] #link').count(), 1)
@@ -576,7 +840,7 @@ await test('a double click opens the page of a machine', async () => {
   const page = await window.page({ on: true })
   const opened = page.waitForEvent('console', (message) => message.text().startsWith('open '))
   await row(page, 'home-server').locator('.row .name').dblclick()
-  assert.equal((await opened).text(), 'open https://mygame.alan/')
+  assert.equal((await opened).text(), 'open https://my-game.alan/')
 })
 
 await test('a folded room stays folded', async () => {
@@ -600,13 +864,13 @@ await test('a member gets a short menu', async () => {
   await button(page, 'Close').click()
 })
 
-await test('administration only for the admin', async () => {
+await test('the page of a front desk is only for its owner', async () => {
   const page = await window.page({ scenario: 'crowd', on: true })
   await button(page, 'System').click()
   await page.locator('#menu').getByText('Settings…').waitFor()
-  assert.equal(await page.locator('#menu').getByText('Manage Alan').count(), 0)
+  assert.equal(await page.locator('#menu').getByText('Front desk').count(), 0)
   const admin = await window.page({ on: true })
-  await choose(admin, 'System', 'Manage Alan…')
+  await choose(admin, 'System', 'Front desk…')
   await choose(admin, 'Menu of Maria', 'Ban…')
   await admin.locator('dialog button.danger').click()
   await admin.locator('[data-key="Devices"] li', { hasText: 'Maria' }).getByText('banned').waitFor()
@@ -615,7 +879,7 @@ await test('administration only for the admin', async () => {
 
 await test('saying no to Windows is not an error, and changes nothing', async () => {
   const page = await window.page({ scenario: 'declined', on: true })
-  await choose(page, 'System', 'Manage Alan…')
+  await choose(page, 'System', 'Front desk…')
   await see(page, 'Windows asks for permission')
   const maria = page.locator('[data-key="Devices"] li', { hasText: 'Maria' })
   await maria.getByText('can create rooms').waitFor()
@@ -623,6 +887,188 @@ await test('saying no to Windows is not an error, and changes nothing', async ()
   await see(page, 'Nothing was changed.')
   assert.equal(await page.locator('#toast.error').count(), 0)
   await maria.getByText('can create rooms').waitFor()
+})
+
+/** Reads the QR code from the picture that the window shows, with the light edge inside the picture alone. */
+async function scanned(page: Page) {
+  const box = (await page.locator('.qr').boundingBox())!
+  // Only whole pixels of it: half a pixel beside it is the dialog
+  const [x, y] = [Math.ceil(box.x), Math.ceil(box.y)]
+  const shot = await page.screenshot({ clip: { x, y, width: Math.floor(box.x + box.width) - x, height: Math.floor(box.y + box.height) - y } })
+  const pixels = await page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))
+    const picture = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+    const canvas = new OffscreenCanvas(picture.width, picture.height).getContext('2d')!
+    canvas.drawImage(picture, 0, 0)
+    return { width: picture.width, height: picture.height, data: [...canvas.getImageData(0, 0, picture.width, picture.height).data] }
+  }, shot.toString('base64'))
+  return scan(pixels)
+}
+const newPass = async (page: Page, words: { system: string; desk: string; invite: string; make: string }) => {
+  await choose(page, words.system, words.desk)
+  await button(page, words.invite).click()
+  await button(page, words.make).click()
+  await page.waitForSelector('.qr')
+}
+const words = {
+  en: { system: 'System', desk: 'Front desk…', invite: 'Invite people', make: 'Make a pass' },
+  ro: { system: 'Sistem', desk: 'Recepție…', invite: 'Invită oameni', make: 'Fă un permis' },
+}
+
+await test('the QR code can be scanned in every look, light and dark, and holds the link', async () => {
+  for (const style of ['classic', 'shell', 'display'] as const) {
+    for (const dark of [false, true]) {
+      const language = dark ? 'ro' : 'en'
+      const page = await window.page({ on: true, style, dark, language })
+      await newPass(page, words[language])
+      const { text, point, quiet } = await scanned(page)
+      assert.equal(text, await page.inputValue('#link'))
+      assert.ok(point >= 4 && quiet >= 3.7, `${point} ${quiet}`)
+      const wide = await page.evaluate(() => document.querySelector('dialog')!.scrollWidth > document.querySelector('dialog')!.clientWidth)
+      assert.equal(wide, false)
+      await checkAccess(page, `pass ${style} ${language}`)
+      await page.context().close()
+    }
+  }
+})
+
+await test('a room’s invite has a QR code and a file, too', async () => {
+  const page = await window.page({ on: true })
+  await roomMenu(page, 'treehouse', 'Invite a friend…')
+  await button(page, 'Make a link').click()
+  await page.waitForSelector('.qr')
+  const url = await page.inputValue('#link')
+  assert.equal((await scanned(page)).text, url)
+  const saved = page.waitForEvent('console', (message) => message.text().startsWith('save '))
+  await button(page, 'Save as file').click()
+  assert.deepEqual(JSON.parse((await saved).text().slice(5)), { name: 'treehouse', link: url })
+  await see(page, 'Saved in your downloads: treehouse.alan')
+})
+
+await test('the owner makes a pass, sees it in the list and withdraws it', async () => {
+  const page = await window.page({ on: true })
+  await choose(page, 'System', 'Front desk…')
+  const list = page.locator('[data-key="New people"] li')
+  await list.filter({ hasText: 'School friends' }).getByText('2 of 10 used · until').waitFor()
+  await list.filter({ hasText: 'Gabi' }).getByText('1 of 1 used · used up').waitFor()
+  await list.filter({ hasText: 'Last summer' }).getByText('3 of 5 used · expired').waitFor()
+  assert.equal(await button(page, 'Menu of Gabi').count(), 0)
+  await button(page, 'Invite people').click()
+  assert.deepEqual([await page.inputValue('#uses'), await page.locator('input[name=days]:checked').inputValue(), await page.locator('#mayCreate').isChecked(), await page.inputValue('#deskName')], ['1', '7', false, 'Vlad\'s front desk'])
+  for (const bad of ['0', '51', 'x', '']) {
+    await page.fill('#uses', bad)
+    await button(page, 'Make a pass').click()
+    await see(page, 'Type a number from 1 to 50.')
+  }
+  await page.fill('#uses', '12')
+  await page.fill('#deskName', ' ')
+  await button(page, 'Make a pass').click()
+  await see(page, 'Type a name of 1 to 32 characters.')
+  await page.fill('#deskName', 'The treehouse gang')
+  await page.getByRole('radio', { name: '30 days' }).check()
+  await page.getByRole('switch', { name: 'May create rooms' }).check()
+  await page.fill('#note', 'Football')
+  await button(page, 'Make a pass').click()
+  await see(page, 'Whoever has this can join until it is used up.')
+  await see(page, 'It lets in 12 PCs')
+  await page.waitForFunction(() => document.activeElement?.id === 'copyLink')
+  // It is shown only now, so a click beside it closes nothing
+  await page.mouse.click(5, 300)
+  const url = await page.inputValue('#link')
+  await button(page, 'Copy the link').click()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url)
+  await button(page, 'Done').click()
+  await list.filter({ hasText: 'Football' }).getByText('0 of 12 used').waitFor()
+  await list.filter({ hasText: 'Football' }).getByText('can create rooms').waitFor()
+  await choose(page, 'Menu of Football', 'Withdraw…')
+  await see(page, 'Whoever is in already stays in.')
+  await page.locator('dialog button.danger').click()
+  await see(page, 'The pass is withdrawn.')
+  await list.filter({ hasText: 'Football' }).waitFor({ state: 'detached' })
+
+  // What comes out goes in again
+  await drop(page, [['The treehouse gang.alan', url]])
+  await page.locator('dialog h1', { hasText: 'Join The treehouse gang?' }).waitFor()
+  await see(page, 'You already use this front desk.')
+})
+
+await test('the owner decides whether invites let new people in', async () => {
+  const page = await window.page({ on: true })
+  await choose(page, 'System', 'Front desk…')
+  await see(page, 'gets in without a pass')
+  await page.locator('#letIn').click()
+  await see(page, 'New people need a pass from you first.')
+  assert.equal(await page.locator('#letIn').isChecked(), false)
+  const no = await window.page({ scenario: 'declined', on: true })
+  await choose(no, 'System', 'Front desk…')
+  await no.locator('#letIn').click()
+  await see(no, 'Nothing was changed.')
+  assert.equal(await no.locator('#letIn').isChecked(), true)
+})
+
+await test('several front desks are named where there is a choice', async () => {
+  const page = await window.page({ scenario: 'desks', on: true })
+  await choose(page, 'System', 'Front desk: Constantin-Alexandru Brâncoveanu…')
+  await page.locator('#page h1', { hasText: 'Constantin-Alexandru Brâncoveanu' }).waitFor()
+  await choose(page, 'System', 'Front desk: Vlad\'s front desk…')
+  await page.locator('#page h1', { hasText: 'Vlad\'s front desk' }).waitFor()
+  await page.keyboard.press('Escape')
+  await choose(page, 'Room', 'Create a room…')
+  assert.deepEqual(await page.locator('#desk option').allInnerTexts(), ['Vlad\'s front desk', 'Constantin-Alexandru Brâncoveanu'])
+  await page.fill('#roomName', 'Attic')
+  await page.selectOption('#desk', { label: 'Constantin-Alexandru Brâncoveanu' })
+  await button(page, 'Create').click()
+  await page.waitForSelector('.code')
+  const one = await window.page({ on: true })
+  await choose(one, 'Room', 'Create a room…')
+  await one.waitForSelector('#roomName')
+  assert.equal(await one.locator('#desk').count(), 0)
+})
+
+await test('a front desk is removed only when nothing depends on it', async () => {
+  const page = await window.page({ scenario: 'desks', on: true })
+  await choose(page, 'System', 'Settings…')
+  const remove = async (name: string) => {
+    await choose(page, `Menu of ${name}`, 'Remove…')
+    await page.locator('dialog button.danger').click()
+  }
+  await remove('Vlad\'s front desk')
+  await see(page, 'You still have rooms at this front desk.')
+  await button(page, 'Cancel').click()
+  await remove('Constantin-Alexandru Brâncoveanu')
+  await see(page, 'This is the only PC that runs this front desk')
+  await button(page, 'Cancel').click()
+  await remove('games.example.net')
+  await see(page, 'games.example.net is removed.')
+  await button(page, 'Menu of games.example.net').waitFor({ state: 'detached' })
+})
+
+await test('nothing about joining is cut off, in any look, language or with long names', async () => {
+  const long = { name: 'Wolfeschlegelsteinhausenbergerdo', address: `${'a-very-long-label-'.repeat(3)}x.somebody-else.example.org` }
+  const looks: Look[] = (['classic', 'shell', 'display'] as const).flatMap((style) => [{ style, language: 'en' }, { style, language: 'ro', dark: true }, { style, language: 'ro', width: 240, height: 360 }])
+  const texts = { en: ['Next', 'Join'], ro: ['Mai departe', 'Intră'] } as const
+  for (const look of looks) {
+    const [next, yes] = texts[look.language as 'en' | 'ro']
+    const page = await window.page({ scenario: 'first-start', ...look })
+    const about = `${look.style} ${look.language} ${look.width ?? ''}`
+    const fits = async (step: string) => {
+      const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('#page, .head, #page p, #page button, #page dd, .hello h1')].filter((one) => one.scrollWidth > one.clientWidth + 1).map((one) => one.outerHTML.slice(0, 80)))
+      assert.deepEqual(wide, [], `${about} ${step}`)
+      await checkAccess(page, `${about} ${step}`)
+    }
+    await hello(page, next)
+    await fits('code')
+    if (!look.width) {
+      const last = await page.locator('#page button').last().evaluate((one) => one.getBoundingClientRect().bottom - document.getElementById('page')!.getBoundingClientRect().bottom)
+      assert.ok(last <= 0, `${about}: ${last} pixels of the last button are out of sight`)
+    }
+    await give(page, link('pass', { ...long, end: '1' }), next)
+    await fits('question')
+    await button(page, yes).click()
+    await page.waitForSelector('.error')
+    await fits('refused')
+    await page.context().close()
+  }
 })
 
 await test('every problem has a sentence of its own, in both languages', async () => {
@@ -736,6 +1182,43 @@ await test('a new version is offered in every look and both languages, and insta
         await page.context().close()
       }
     }
+  }
+})
+
+await test('after an update Alan switches on again if he was on, once', async () => {
+  const kept = (page: Page) => page.evaluate(() => localStorage.getItem('on-before-update'))
+  const on = await window.page({ on: true, update: '0.4.0' })
+  await button(on, 'Update').click()
+  await see(on, 'Say yes when Windows asks.')
+  const note = JSON.parse((await kept(on))!)
+  assert.ok(Math.abs(note.at - Date.now()) < 5000)
+  const no = await window.page({ on: true, update: '0.4.0', answer: 'not_changed' })
+  await button(no, 'Update').click()
+  await see(no, 'Finish your game first')
+  assert.equal(await kept(no), null)
+  const off = await window.page({ update: '0.4.0' })
+  await button(off, 'Update').click()
+  await see(off, 'Say yes when Windows asks.')
+  assert.equal(await kept(off), null)
+
+  /** A start with a note that an Alan of this version has left. */
+  const start = async (version: string, minutes: number) => {
+    const page = await window.page()
+    await page.evaluate(([version, at]) => localStorage.setItem('on-before-update', JSON.stringify({ version, at })), [version, Date.now() - minutes * 60_000] as const)
+    await page.reload()
+    await page.waitForSelector('#power')
+    return page
+  }
+  const page = await start('0.0.1', 1)
+  await see(page, 'You’re online')
+  assert.equal(await kept(page), null)
+  await page.reload()
+  await see(page, 'You’re offline')
+  for (const [version, minutes] of [[note.version, 1], ['0.0.1', 6]] as const) {
+    const page = await start(version, minutes)
+    await page.waitForTimeout(500)
+    assert.equal(await page.getAttribute('.head', 'data-look'), 'off')
+    assert.equal(await kept(page), null)
   }
 })
 

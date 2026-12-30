@@ -1,15 +1,33 @@
 /** npm run screenshots: pictures of all screens in app/screenshots */
 import { mkdirSync, rmSync } from 'node:fs'
 import type { Page } from 'playwright-core'
-import { checkAccess, choose, invite, type Look, open, problems } from './browser.ts'
+import { checkAccess, choose, code, invite, link, type Look, open, problems } from './browser.ts'
 
 const click = (role: 'button' | 'radio', name: string) => (page: Page) => page.getByRole(role, { name, exact: true }).first().click()
 const pick = (menu: string, item: string) => (page: Page) => choose(page, menu, item)
 
 const scroll = (to: number) => (page: Page) => page.locator('#page').evaluate((list, y) => list.scrollTo(0, y), to)
+const name = (name: string, next = 'Next') => async (page: Page) => {
+  await page.fill('#myName', name)
+  await click('button', next)(page)
+  await page.waitForSelector('#code')
+}
+const give = (text: string, next = 'Next') => async (page: Page) => {
+  await page.fill('#code', text)
+  await click('button', next)(page)
+  await page.waitForSelector('.facts')
+}
+const LONG = { name: 'Constantin-Alexandru Brâncoveanu', address: 'the-very-long-name-of-a-front-desk.somebody-else.example.org' }
+const passes = (page: Page) => page.getByText('School friends').waitFor()
+const hover = (page: Page) =>
+  page.evaluate(() => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['x'], 'pass.alan'))
+    document.body.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }))
+  })
 const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['01-first-start-name', { scenario: 'first-start' }],
-  ['02-first-start-invite', { scenario: 'first-start' }, (page) => page.fill('#myName', 'Vlad'), click('button', 'Next'), (page) => page.waitForSelector('#invite')],
+  ['02-first-start-invite', { scenario: 'first-start' }, (page) => page.fill('#myName', 'Vlad'), click('button', 'Next'), (page) => page.waitForSelector('#code')],
   ['03-off', {}],
   ['04-starting', {}, (page) => page.click('#power'), (page) => page.waitForTimeout(700)],
   ['05-on', { on: true }],
@@ -23,8 +41,8 @@ const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['13-crowd', { scenario: 'crowd', on: true }],
   ['14-crowd-dark-romanian', { scenario: 'crowd', on: true, dark: true, language: 'ro' }],
   ['15-hostile-names', { scenario: 'hostile', on: true }],
-  ['16-join-by-link', { on: true, invite: invite() }, (page) => page.waitForSelector('dialog[open]')],
-  ['17-join-refused', { on: true, invite: invite('1') }, click('button', 'Join'), (page) => page.waitForSelector('dialog .error')],
+  ['16-join-by-link', { on: true, link: invite() }, (page) => page.waitForSelector('dialog[open]')],
+  ['17-join-refused', { on: true, link: invite('1') }, click('button', 'Join'), (page) => page.waitForSelector('dialog .error')],
   ['18-host', { on: true }, pick('Menu of treehouse', 'Host a game…')],
   ['19-host-ports-refused', { on: true }, pick('Menu of treehouse', 'Host a game…'), (page) => page.selectOption('#game', 'other'), (page) => page.fill('#gameName', 'Doom'), (page) => page.fill('#ports', '3389'), click('button', 'Host')],
   ['20-hosting', { on: true }, pick('Menu of treehouse', 'Host a game…'), click('button', 'Host'), (page) => page.waitForSelector('dialog', { state: 'hidden' })],
@@ -38,14 +56,14 @@ const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['37-page-help', { on: true }, pick('Help', 'A page won’t open?')],
   ['27-delete-room', { on: true }, pick('Menu of treehouse', 'Delete the room…')],
   ['28-settings', { on: true, height: 1000 }, pick('System', 'Settings…')],
-  ['29-admin', { on: true, height: 1150 }, pick('System', 'Manage Alan…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
-  ['30-admin-dark', { on: true, height: 1150, dark: true }, pick('System', 'Manage Alan…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
+  ['29-admin', { on: true, height: 1150 }, pick('System', 'Front desk…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
+  ['30-admin-dark', { on: true, height: 1150, dark: true }, pick('System', 'Front desk…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
   // The usual window on a 1366x768 screen: 150 % and 200 % leave this many points
   ['31-scaled-150', { on: true, height: 430, scale: 1.5 }],
   ['32-scaled-200', { on: true, height: 322, scale: 2 }],
   ['33-smallest', { on: true, width: 240, height: 360, scale: 1.25, language: 'ro' }],
   ['34-smallest-crowd', { scenario: 'crowd', on: true, width: 240, height: 560, scale: 1.25 }],
-  ['35-smallest-admin', { on: true, width: 240, height: 1500 }, pick('System', 'Manage Alan…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
+  ['35-smallest-admin', { on: true, width: 240, height: 1500 }, pick('System', 'Front desk…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
   ['38-menu-of-a-room', { on: true }, (page) => page.click('[aria-label="Menu of treehouse"]')],
   ['39-menu-of-a-member', { on: true, dark: true }, (page) => page.getByText('Maria').click({ button: 'right' })],
   ['40-about', { on: true }, pick('Help', 'About Alan')],
@@ -72,13 +90,13 @@ const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['73-details-of-the-owner', { on: true, style: 'display' }, pick('Menu of cousins', 'Switch this room on'), pick('Menu of Dragoș', 'Details…')],
   // As narrow as Hamachi's window
   ['92-narrow', { on: true, width: 263 }],
-  ['93-narrow-admin', { on: true, width: 263, height: 1150 }, pick('System', 'Manage Alan…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
+  ['93-narrow-admin', { on: true, width: 263, height: 1150 }, pick('System', 'Front desk…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
   ['74-wider', { on: true, width: 380, height: 680 }],
   ['75-own-relay', { on: true, height: 1300 }, pick('System', 'Settings…'), (page) => page.getByText('Advanced', { exact: true }).click()],
   ['76-shell-room-settings', { on: true, height: 1200, style: 'shell' }, pick('Menu of treehouse', 'Room settings…')],
   ['77-shell-room-settings-dark', { on: true, height: 1200, style: 'shell', color: 'pine', dark: true }, pick('Menu of treehouse', 'Room settings…')],
-  ['78-shell-admin', { on: true, height: 1200, style: 'shell' }, pick('System', 'Manage Alan…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
-  ['79-display-admin', { on: true, height: 1200, style: 'display' }, pick('System', 'Manage Alan…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
+  ['78-shell-admin', { on: true, height: 1200, style: 'shell' }, pick('System', 'Front desk…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
+  ['79-display-admin', { on: true, height: 1200, style: 'display' }, pick('System', 'Front desk…'), (page) => page.getByText('Maria', { exact: true }).first().waitFor()],
   ['80-display-settings', { on: true, height: 900, style: 'display', color: 'plum' }, pick('System', 'Settings…')],
   ['81-shell-details', { on: true, style: 'shell' }, pick('Menu of Ioana', 'Details…')],
   ['82-display-details', { on: true, style: 'display' }, pick('Menu of Ioana', 'Details…')],
@@ -115,14 +133,42 @@ const shots: [string, Look, ...((page: Page) => Promise<unknown>)[]][] = [
   ['53-system-yellow-display', { on: true, style: 'display', accent: '#ffb900' }],
   ['54-system-gray-dark', { on: true, dark: true, accent: '#7a7574' }],
   ['55-shell-first-start', { scenario: 'first-start', style: 'shell' }],
-  ['103-first-start-by-link', { scenario: 'first-start', invite: invite() }],
-  ['104-first-start-found', { scenario: 'first-start', style: 'display' }, (page) => page.fill('#myName', 'Vlad'), click('button', 'Next'), (page) => page.fill('#invite', invite())],
-  ['105-first-start-refused', { scenario: 'first-start', style: 'shell', dark: true, language: 'ro' }, (page) => page.fill('#myName', 'Ștefan'), click('button', 'Mai departe'), (page) => page.fill('#invite', invite('1')), click('button', 'Intră'), (page) => page.waitForSelector('.error')],
+  ['103-first-start-by-link', { scenario: 'first-start', link: invite() }],
+  ['104-first-start-found', { scenario: 'first-start', style: 'display' }, name('Vlad'), (page) => page.fill('#code', link('invite'))],
+  ['105-first-start-refused', { scenario: 'first-start', style: 'shell', dark: true, language: 'ro' }, name('Ștefan', 'Mai departe'), (page) => page.fill('#code', invite('1')), click('button', 'Mai departe'), click('button', 'Intră'), (page) => page.waitForSelector('.error')],
   ['106-first-start-dark-romanian', { scenario: 'first-start', dark: true, language: 'ro' }],
-  ['107-first-start-smallest', { scenario: 'first-start', width: 240, height: 360, scale: 1.25, language: 'ro' }, (page) => page.fill('#myName', 'Ștefan'), click('button', 'Mai departe'), (page) => page.waitForSelector('#invite')],
-  ['110-first-start-long-name', { scenario: 'first-start' }, (page) => page.fill('#myName', 'Wolfeschlegelsteinhausenbergerdorf'.slice(0, 32)), click('button', 'Next'), (page) => page.fill('#invite', 'https://example.org/i#04'), click('button', 'Join')],
+  ['107-first-start-smallest', { scenario: 'first-start', width: 240, height: 360, scale: 1.25, language: 'ro' }, name('Ștefan', 'Mai departe'), (page) => page.waitForSelector('#code')],
   ['108-first-start-display', { scenario: 'first-start', style: 'display' }],
-  ['109-first-start-switches-on', { scenario: 'first-start' }, (page) => page.fill('#myName', 'Vlad'), click('button', 'Next'), (page) => page.fill('#invite', invite()), click('button', 'Join'), (page) => page.getByText('Welcome to').waitFor(), (page) => page.waitForTimeout(1500)],
+  ['109-first-start-switches-on', { scenario: 'first-start' }, name('Vlad'), (page) => page.fill('#code', invite()), click('button', 'Next'), click('button', 'Join'), (page) => page.getByText('Welcome to').waitFor(), (page) => page.waitForTimeout(1500)],
+  ['110-first-start-long-name', { scenario: 'first-start' }, name('Wolfeschlegelsteinhausenbergerdorf'.slice(0, 32)), (page) => page.fill('#code', 'https://example.org/i#04'), click('button', 'Next'), (page) => page.waitForSelector('.error')],
+  // Joining a front desk
+  ['120-ask-pass', { scenario: 'first-start' }, name('Vlad'), give(link('pass'))],
+  ['121-ask-pass-shell-dark-romanian', { scenario: 'first-start', style: 'shell', dark: true, language: 'ro' }, name('Vlad', 'Mai departe'), give(link('pass'), 'Mai departe')],
+  ['122-ask-pass-display', { scenario: 'first-start', style: 'display' }, name('Vlad'), give(link('pass', LONG))],
+  ['123-ask-invite', { scenario: 'first-start' }, name('Vlad'), give(link('invite'))],
+  ['124-ask-setup', { scenario: 'first-start' }, name('Vlad'), give(link('setup'))],
+  ['125-owner-backup', { scenario: 'first-start' }, name('Vlad'), give(link('setup')), click('button', 'Set it up'), (page) => page.waitForSelector('.code')],
+  ['126-owner-next', { scenario: 'first-start' }, name('Vlad'), give(link('setup')), click('button', 'Set it up'), (page) => page.fill('#backupCheck', 'E0BQK7'.slice(-5)), click('button', 'I’ve saved it'), (page) => page.getByText('Friends meet').waitFor()],
+  ['127-pass-ask-a-friend', { scenario: 'first-start' }, name('Vlad'), give(link('pass')), click('button', 'Join'), (page) => page.getByText('Ask a friend').waitFor()],
+  ['128-pass-refused', { scenario: 'first-start' }, name('Vlad'), give(link('pass', { end: '1' })), click('button', 'Join'), (page) => page.waitForSelector('.error')],
+  ['129-host-one', { scenario: 'first-start' }, name('Vlad'), click('button', 'I want to host one')],
+  ['130-ask-pass-dialog', { on: true, link: code('pass', LONG) }, (page) => page.waitForSelector('dialog .facts')],
+  ['131-add-a-desk', { on: true, height: 1000 }, pick('System', 'Settings…'), click('button', 'Add a front desk')],
+  ['132-dropping', { on: true }, hover],
+  ['133-dropping-display', { on: true, style: 'display' }, hover],
+  ['134-desks-in-the-settings', { scenario: 'desks', on: true, height: 1300 }, pick('System', 'Settings…'), scroll(1000)],
+  ['135-desk-with-passes', { on: true, height: 1500 }, pick('System', 'Front desk…'), passes],
+  ['136-desk-with-passes-display-dark-romanian', { on: true, height: 1500, style: 'display', dark: true, language: 'ro' }, pick('Sistem', 'Recepție…'), passes],
+  ['137-desk-with-passes-shell', { on: true, height: 1500, style: 'shell' }, pick('System', 'Front desk…'), passes],
+  ['138-invite-people', { on: true, height: 700 }, pick('System', 'Front desk…'), click('button', 'Invite people')],
+  ['139-invite-people-usual', { on: true, language: 'ro', dark: true }, pick('Sistem', 'Recepție…'), click('button', 'Invită oameni')],
+  ['140-pass', { on: true, height: 700 }, pick('System', 'Front desk…'), click('button', 'Invite people'), click('button', 'Make a pass'), (page) => page.waitForSelector('.qr')],
+  ['141-pass-dark', { on: true, height: 700, dark: true }, pick('System', 'Front desk…'), click('button', 'Invite people'), click('button', 'Make a pass'), (page) => page.waitForSelector('.qr')],
+  ['142-pass-display-romanian', { on: true, height: 700, style: 'display', language: 'ro' }, pick('Sistem', 'Recepție…'), click('button', 'Invită oameni'), click('button', 'Fă un permis'), (page) => page.waitForSelector('.qr')],
+  ['143-pass-shell-usual', { on: true, style: 'shell' }, pick('System', 'Front desk…'), click('button', 'Invite people'), click('button', 'Make a pass'), (page) => page.waitForSelector('.qr')],
+  ['144-which-desk', { scenario: 'desks', on: true }, pick('Room', 'Create a room…')],
+  ['145-menu-of-several-desks', { scenario: 'desks', on: true }, click('button', 'System')],
+  ['146-ask-pass-smallest', { scenario: 'first-start', width: 240, height: 360, language: 'ro' }, name('Vlad', 'Mai departe'), give(link('pass'), 'Mai departe')],
   ['56-display-no-rooms', { scenario: 'no-rooms', style: 'display', on: true }],
   ['57-shell-problem', { scenario: 'name_lookup_bypassed', on: true, style: 'shell', color: 'copper' }],
   ['58-classic-pine-hosting', { on: true, color: 'pine' }, pick('Menu of treehouse', 'Host a game…')],

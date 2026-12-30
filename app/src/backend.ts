@@ -1,7 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { AdminChange, Failure, Hello, Request, State } from './model.ts'
 
-export type Message = { kind: 'state'; state: State } | { kind: 'link'; code: string } | { kind: 'gone' | 'closing' | 'press' }
+export type Message = { kind: 'state'; state: State } | { kind: 'link' | 'file'; text: string } | { kind: 'bad_file' | 'gone' | 'closing' | 'press' }
 
 /** The menu next to the clock. */
 export interface Tray {
@@ -20,6 +20,8 @@ interface Backend {
   /** One of the changes that need admin rights: Windows asks for them. */
   adminChange(change: AdminChange): Promise<void>
   openName(name: string, https: boolean): Promise<void>
+  /** Puts a link into a file in the folder for downloads, and answers with the file's name. */
+  saveLink(name: string, link: string): Promise<string>
   /** The system's accent color, as `#rrggbb`. */
   accent(): Promise<string | null>
   /** `close` asks for the message `closing`, and `hide` does it. */
@@ -36,6 +38,7 @@ const tauri: Backend = {
   request: (request) => invoke('request', { request }),
   adminChange: (change) => invoke('admin_change', { change }),
   openName: (name, https) => invoke('open_name', { name, https }),
+  saveLink: (name, link) => invoke('save_link', { name, link }),
   accent: () => invoke('accent'),
   titleBar: (act) => invoke('title_bar', { act }),
   tray: (texts) => invoke('tray', { texts }),
@@ -74,13 +77,20 @@ function browser(hot: NonNullable<ImportMeta['hot']>): Backend {
       await send({ do: 'scenario', name: query.get('scenario') ?? 'friends', on: query.has('on') })
       const hello = await send<Hello>({ do: 'hello', protocol: 2 })
       listener = listen
-      const code = query.get('invite')
-      if (code) listen({ kind: 'link', code })
+      // `?link=` and `?file=` are what Alan was opened with
+      const [link, file] = [query.get('link'), query.get('file')]
+      if (link) listen({ kind: 'link', text: link })
+      if (file) listen({ kind: 'file', text: file })
+      if (query.has('badfile')) listen({ kind: 'bad_file' })
       return hello
     },
     request: send,
     adminChange: send,
     openName: async (name, https) => console.info(`open ${https ? 'https' : 'http'}://${name}/`),
+    async saveLink(name, link) {
+      console.info(`save ${JSON.stringify({ name, link })}`)
+      return `${name}.alan`
+    },
     accent: async () => new URLSearchParams(location.search).get('accent'),
     titleBar: async (act) => {
       console.info(`window ${act}`)

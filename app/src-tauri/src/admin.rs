@@ -8,7 +8,10 @@ use crate::request::Request;
 use crate::service::Failure;
 
 fn is_admin_change(request: &Request) -> bool {
-    matches!(request, Request::AdminCreators { .. } | Request::AdminBan { .. })
+    matches!(
+        request,
+        Request::AdminCreators { .. } | Request::AdminBan { .. } | Request::DeskRules { .. }
+    )
 }
 
 #[tauri::command]
@@ -148,17 +151,23 @@ mod tests {
     #[test]
     fn only_signed_changes_ask_for_admin_rights() {
         let is = |value| is_admin_change(&serde_json::from_value(value).unwrap());
-        assert!(is(json!({"do": "admin_ban", "device": "a", "banned": true})));
         assert!(is(
-            json!({"do": "admin_creators", "device": "a", "allowed": true})
+            json!({"do": "admin_ban", "desk": "d", "device": "a", "banned": true})
         ));
-        assert!(!is(json!({"do": "admin_overview"})));
+        assert!(is(
+            json!({"do": "admin_creators", "desk": "d", "device": "a", "allowed": true})
+        ));
+        assert!(is(
+            json!({"do": "desk_rules", "desk": "d", "invites_let_in": false})
+        ));
+        assert!(!is(json!({"do": "admin_overview", "desk": "d"})));
         assert!(!is(json!({"do": "off"})));
     }
 
     #[test]
     fn arguments_have_no_quotes_or_spaces_of_others() {
         let change = Request::AdminBan {
+            desk: "d".to_owned(),
             device: "\" & calc \\\" --forget".to_owned(),
             banned: true,
         };

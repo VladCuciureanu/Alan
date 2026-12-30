@@ -1,9 +1,10 @@
 import { backend, type Message } from './backend.ts'
+import type { Given } from './code.ts'
 import { type Child, clean, h, patchChildren } from './dom.ts'
 import type { Failure, Request, Room, State } from './model.ts'
 import { explain, t } from './text/index.ts'
 
-export type Page = { at: 'rooms' | 'settings' | 'admin' } | { at: 'room'; id: string }
+export type Page = { at: 'rooms' | 'settings' } | { at: 'room' | 'desk'; id: string }
 
 interface Dialog {
   title: () => Child
@@ -15,13 +16,12 @@ interface Dialog {
 export const app = {
   state: null as State | null,
   version: '',
-  admin: false,
   /** Why there is no connection to the service. */
   failure: null as Failure | null,
   page: { at: 'rooms' } as Page,
   dialog: null as Dialog | null,
-  /** An invite that came with a link and waits until the user can look at it. */
-  invite: null as string | null,
+  /** What came with a link or a file and waits until the user can look at it. */
+  given: null as Given | null,
   /** Whether the user has said what friends call them. The service starts with the name of the computer. */
   named: null as boolean | null,
   /** The first start is not over yet. */
@@ -39,9 +39,16 @@ const dialogElement = document.getElementById('dialog') as HTMLDialogElement
 const toastElement = document.getElementById('toast')!
 
 let draw: () => Child = () => null
-let offer: (code: string) => void = () => {}
-let onClosing: () => void = () => {}
-let onPress: () => void = () => {}
+interface Handlers {
+  /** Says whether it was taken. */
+  given: (given: Given) => boolean
+  badFile: () => void
+  closing: () => void
+  press: () => void
+  /** The first connection to the service. */
+  started: () => void
+}
+let on: Handlers
 let planned = false
 
 /** Draws everything again, once, after the current work. */
@@ -52,31 +59,35 @@ export function render() {
     planned = false
     patchChildren(appElement, h('div', {}, draw()))
     if (app.dialog) patchChildren(dialogElement, h('div', {}, dialogContent(app.dialog)))
-    offerInvite()
+    offerGiven()
   })
 }
 
-export function start(page: () => Child, on: { invite: (code: string) => void; closing: () => void; press: () => void }) {
+export function start(page: () => Child, handlers: Handlers) {
   draw = page
-  offer = on.invite
-  onClosing = on.closing
-  onPress = on.press
+  on = handlers
   render()
   void connect()
 }
 
 // The service
 
+let started = false
+
 export async function connect() {
   app.failure = null
   render()
   try {
     const hello = await backend.connect(receive)
-    Object.assign(app, { version: hello.version, admin: hello.admin, state: hello.state })
+    Object.assign(app, { version: hello.version, state: hello.state })
     const { me, rooms } = hello.state
     // Without an id, what the service has stored is damaged. With another one than before, Alan was removed and is new.
     app.named ??= Boolean(!me.id || rooms.length || localStorage.getItem(NAMED) === me.id)
     app.welcoming ??= !app.named
+    if (!started) {
+      started = true
+      on.started()
+    }
   } catch (error) {
     app.failure = asFailure(error)
   }
@@ -89,11 +100,15 @@ function receive(message: Message) {
     app.state = message.state
     for (const [key, wish] of wishes) if (wish.answered) wishes.delete(key)
   } else if (message.kind === 'closing') {
-    return onClosing()
+    return on.closing()
   } else if (message.kind === 'press') {
-    return onPress()
+    return on.press()
   } else if (message.kind === 'link') {
-    app.invite = message.code
+    app.given = { text: message.text, file: false }
+  } else if (message.kind === 'file') {
+    app.given = { text: message.text, file: true }
+  } else if (message.kind === 'bad_file') {
+    return on.badFile()
   } else {
     app.failure ??= { code: 'service_gone', message: '' }
     if (app.state) app.state = switchedOff(app.state)
@@ -268,12 +283,10 @@ dialogElement.addEventListener('pointerup', (event) => {
   if (pressedOutside && isOutside(event) && !app.dialog?.must && !worth) closeDialog()
 })
 
-/** Shows a waiting invite as soon as nothing else is open. Only a click in the dialog joins. */
-function offerInvite() {
-  if (!app.invite || app.dialog || !app.state || app.welcoming) return
-  const code = app.invite
-  app.invite = null
-  offer(code)
+/** Shows what waits as soon as there is a place for it. Only a click there joins. */
+function offerGiven() {
+  if (!app.given || !app.state || !on.given(app.given)) return
+  app.given = null
   render()
 }
 

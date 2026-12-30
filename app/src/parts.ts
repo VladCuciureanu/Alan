@@ -1,5 +1,5 @@
 /** The pieces that all pages and dialogs are made of. A page that needs a new kind of piece adds it here; parts.test.ts watches. */
-import { type Child, h, icon } from './dom.ts'
+import { type Child, draw, h, icon } from './dom.ts'
 import { type Task, toast } from './app.ts'
 import { t } from './text/index.ts'
 
@@ -14,6 +14,7 @@ export const icons = {
   out: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9',
   copy: 'M9 9h10v10H9zM5 15V5h10',
   detour: 'M4 17a8 8 0 0 1 15-3M20 7v7h-7',
+  file: 'M6 3.5h8l4.500 4.500v12.500h-12.500zM14 3.500v4.500h4.500M9 13h6M9 16.500h6',
   check: 'M5 12.500l4.500 4.500L19 7.500',
   warning: 'M12 4L2.8 20h18.400zM12 10v4.500M12 17.200h.01',
   plus: 'M12 5v14M5 12h14',
@@ -28,19 +29,13 @@ const MOUTH = 'M15 32h34a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5v5a2 2 0 0 1-2 2H22a2 
 const TEETH = 'M23 32v6M32 32v6M41 32v6'
 
 export function logo() {
-  const part = (name: string, attributes: Record<string, string>, ...parts: Element[]) => {
-    const element = document.createElementNS('http://www.w3.org/2000/svg', name)
-    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value)
-    element.append(...parts)
-    return element
-  }
   const paint = 'url(#logo)'
-  return part(
+  return draw(
     'svg',
     { class: 'logo', viewBox: '0 0 64 64', 'aria-hidden': 'true' },
-    part('linearGradient', { id: 'logo', gradientUnits: 'userSpaceOnUse', x2: '0', y2: '64' }, part('stop', {}), part('stop', { offset: '1' })),
-    part('path', { fill: paint, 'fill-rule': 'evenodd', d: FACE + EYES + MOUTH }),
-    part('path', { stroke: paint, 'stroke-width': '3.4', 'stroke-linecap': 'round', d: TEETH }),
+    draw('linearGradient', { id: 'logo', gradientUnits: 'userSpaceOnUse', x2: '0', y2: '64' }, draw('stop', {}), draw('stop', { offset: '1' })),
+    draw('path', { fill: paint, 'fill-rule': 'evenodd', d: FACE + EYES + MOUTH }),
+    draw('path', { stroke: paint, 'stroke-width': '3.4', 'stroke-linecap': 'round', d: TEETH }),
   )
 }
 

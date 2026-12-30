@@ -1,3 +1,5 @@
+import type { Kind } from './code.ts'
+
 /** What the service says; the contract is in DESIGN.md, "Service pipe". Optional fields are not in it yet. */
 
 export type Power = 'off' | 'starting' | 'on' | 'stopping'
@@ -59,7 +61,40 @@ export interface State {
   find_lan_games: boolean
   rooms: Room[]
   hosting: { id: string; label: string; room: string; ports: Port[] }[]
-  desks: { id: string; address: string; up: boolean; create: boolean; owner: boolean }[]
+  desks: Desk[]
+}
+
+export interface Desk {
+  id: string
+  address: string
+  /** Three words for its key, for the eye only. */
+  words: string
+  /** What somebody has typed who made a pass for it. */
+  name: string | null
+  up: boolean
+  create: boolean
+  owner: boolean
+  invites_let_in: boolean
+}
+
+/** What is in a code. The service reads it without contacting anybody. */
+export interface Found {
+  kind: Kind
+  address: string
+  words: string
+  name?: string
+  /** This front desk is here already. */
+  known: boolean
+}
+
+export interface Pass {
+  pass: string
+  /** Stays on this PC. */
+  note: string
+  uses: number
+  used: number
+  expires: number
+  create: boolean
 }
 
 export interface Failure {
@@ -89,7 +124,12 @@ export interface Overview {
 }
 
 export type Request =
-  | { do: 'on' | 'off' | 'admin_overview' }
+  | { do: 'on' | 'off' }
+  | { do: 'admin_overview' | 'passes' | 'forget_desk'; desk: string }
+  | { do: 'read_code'; text: string }
+  | { do: 'add_desk' | 'restore_room'; code: string }
+  | { do: 'make_pass'; desk: string; name: string; uses: number; days: number; create: boolean; note: string }
+  | { do: 'close_pass'; desk: string; pass: string }
   | { do: 'set_name'; name: string }
   | { do: 'join'; code: string }
   | { do: 'leave' | 'delete_room'; room: string }
@@ -98,7 +138,7 @@ export type Request =
   | { do: 'find_lan_games'; on: boolean }
   | { do: 'host'; room: string; ports: Port[]; label: string }
   | { do: 'unhost'; game: string }
-  | { do: 'create_room'; name: string }
+  | { do: 'create_room'; name: string; desk?: string }
   | { do: 'rules'; room: string; name?: string; admins?: string[]; invite?: Who; remove?: Who; names_by?: Who }
   | { do: 'invite'; room: string; label: string; hours: number }
   | { do: 'cancel_invite'; room: string; invite: string }
@@ -112,5 +152,6 @@ export type Request =
 
 /** What the owner of a front desk signs. The service takes it only from a program with admin rights. */
 export type AdminChange =
-  | { do: 'admin_creators'; device: string; allowed: boolean }
-  | { do: 'admin_ban'; device: string; banned: boolean }
+  | { do: 'admin_creators'; desk: string; device: string; allowed: boolean }
+  | { do: 'admin_ban'; desk: string; device: string; banned: boolean }
+  | { do: 'desk_rules'; desk: string; invites_let_in: boolean }

@@ -1,7 +1,12 @@
 import { choose, COLORS, look, type Look, MODES, STYLES } from './look.ts'
 import { act, app, ask, go, Task, toast, render, wish, wished } from './app.ts'
-import { clean, h } from './dom.ts'
-import { field, foldedPart, form, helpText, pageHead, part, radios, select, textInput, toggle } from './parts.ts'
+import { clean, dotted, h, name } from './dom.ts'
+import { confirmDialog } from './dialogs.ts'
+import { deskName, deskOf } from './desks.ts'
+import { joinDialog } from './join.ts'
+import { entry } from './menu.ts'
+import type { Desk } from './model.ts'
+import { addButton, field, foldedPart, form, helpText, hintText, pageHead, part, radios, select, textInput, toggle } from './parts.ts'
 import { language, languageNames, setLanguage, t } from './text/index.ts'
 
 const LANGUAGE = 'language'
@@ -94,6 +99,28 @@ function relayPart() {
   )
 }
 
+function desksPart(desks: Desk[]) {
+  const line = (desk: Desk) => {
+    const who = deskName(desk)
+    const remove = () =>
+      confirmDialog(t('forgetTitle', { name: who }), t('forgetText'), t('remove'), async () => {
+        await ask({ do: 'forget_desk', desk: desk.id })
+        toast(t('nameRemoved', { name: who }))
+      })
+    const facts = [desk.name && [dotted(clean(desk.address)), ' · '], clean(desk.words), desk.owner && ` · ${t('yourDesk')}`]
+    return entry(desk.id, who, null, desk.name ? name(desk.name) : dotted(who), facts, () => [
+      desk.owner && { label: `${t('manage')}…`, run: () => deskOf(desk.id) && go({ at: 'desk', id: desk.id }), strong: true },
+      'line',
+      { label: `${t('remove')}…`, run: remove, danger: true },
+    ])
+  }
+  return part(
+    t('frontDesks'),
+    desks.length === 0 ? hintText(t('noDesks')) : h('ul', { class: 'rows' }, desks.map(line)),
+    addButton(t('addDesk'), () => joinDialog('addDesk')),
+  )
+}
+
 let myName: (() => HTMLElement) | null = null
 
 export function settingsPage() {
@@ -114,6 +141,7 @@ export function settingsPage() {
       field(t('lanIn'), select('lanRoom', rooms, wished('lan', state.find_lan_games ? (state.lan_room ?? '') : ''), (room) => void findLan(room)), t('findLanHelp')),
     ),
     lookPart(),
+    desksPart(state.desks),
     state.rooms.some((room) => room.role === 'owner') && relayPart(),
   )
 }
