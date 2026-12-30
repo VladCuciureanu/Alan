@@ -1,16 +1,9 @@
 //! The requests of `DESIGN.md`, "Service pipe".
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
-
 use alan_core::{
     Id, Refused, RulesChange, Signer,
-    addresses::home,
     code::InviteCode,
-    desk::Desk,
-    documents::{self, More, Registry, Site, Who},
+    documents::{self, More, Site, Who},
     envelope::Envelope,
     filter::Port,
     request::registration_proof,
@@ -23,12 +16,12 @@ use uuid::Uuid;
 
 use crate::{
     book::Hosting,
-    control::{DeskError, Line},
+    control::{DeskError, Shown},
     daemon::{Daemon, Failure},
     node::is_label,
     store::RelayHost,
     sync::Keeper,
-    util::{fill, new_secret, random, random_ms, unix_now},
+    util::{fill, new_secret, random, unix_now},
     vault::{RegistryChange, RoomKey},
 };
 
@@ -74,8 +67,42 @@ pub enum Request {
     },
     CreateRoom {
         name: String,
-        /// The key of a front desk.
+        /// The key of a front desk. Needed if several allow it.
         desk: Option<Id>,
+    },
+    /// Contacts nobody.
+    ReadCode {
+        text: String,
+    },
+    /// A pass, a setup link, or the backup code of an owner.
+    AddDesk {
+        code: String,
+    },
+    RestoreRoom {
+        code: String,
+    },
+    ForgetDesk {
+        desk: Id,
+    },
+    MakePass {
+        desk: Id,
+        /// How the front desk is shown to who gets it.
+        name: String,
+        uses: u32,
+        days: u32,
+        create: bool,
+        note: String,
+    },
+    ClosePass {
+        desk: Id,
+        pass: Id,
+    },
+    Passes {
+        desk: Id,
+    },
+    DeskRules {
+        desk: Id,
+        invites_let_in: bool,
     },
     Rules {
         room: Id,
@@ -128,12 +155,16 @@ pub enum Request {
         on: bool,
         url: String,
     },
-    AdminOverview {},
+    AdminOverview {
+        desk: Id,
+    },
     AdminCreators {
+        desk: Id,
         device: Id,
         allowed: bool,
     },
     AdminBan {
+        desk: Id,
         device: Id,
         banned: bool,
     },
@@ -146,7 +177,7 @@ pub enum Request {
 pub struct Client {
     /// Owns the network if it switches on.
     pub connection: Option<u64>,
-    /// Has admin rights on this system. Without them the Alan key signs nothing: any program of the owner's account can
+    /// Has admin rights on this system. Without them no registry is signed: any program of the owner's account can
     /// open the pipe.
     pub admin: bool,
 }
@@ -157,9 +188,9 @@ pub const OURSELVES: Client = Client {
     admin: true,
 };
 
-type Answer<T = Value> = Result<T, Failure>;
+pub(crate) type Answer<T = Value> = Result<T, Failure>;
 
-fn bad(message: &str) -> Failure {
+pub(crate) fn bad(message: &str) -> Failure {
     Failure::new("bad_request", message)
 }
 
@@ -168,31 +199,27 @@ impl Request {
         serde_json::from_value(request).map_err(|e| bad(&e.to_string()))
     }
 
-    /// What the Alan key signs for it, if it does.
-    pub fn registry_change(&self) -> Answer<Option<RegistryChange>> {
-        Ok(Some(match self {
-            Request::AdminCreators { device, allowed } => RegistryChange::Creator {
-                device: *device,
-                allowed: *allowed,
-            },
-            Request::AdminBan { device, banned } => RegistryChange::Ban {
-                device: *device,
-                banned: *banned,
-            },
-            _ => return Ok(None),
-        }))
-    }
-
-    /// Whether the Alan key signs something for it.
-    fn needs_admin(&self) -> bool {
-        matches!(self, Request::AdminCreators { .. } | Request::AdminBan { .. })
+    /// What the owner key of a front desk signs for it, if an administrator asks.
+    pub fn registry_change(&self) -> Option<(Id, RegistryChange)> {
+        Some(match *self {
+            Request::AdminCreators {
+                desk,
+                device,
+                allowed,
+            } => (desk, RegistryChange::Creator { device, allowed }),
+            Request::AdminBan { desk, device, banned } => (desk, RegistryChange::Ban { device, banned }),
+            Request::DeskRules { desk, invites_let_in } => {
+                (desk, RegistryChange::InvitesLetIn(invites_let_in))
+            }
+            _ => return None,
+        })
     }
 }
 
 impl Daemon {
     /// Answers with the fields that belong next to `ok`.
     pub async fn handle(&self, request: Request, client: Client) -> Answer {
-        if request.needs_admin() && !client.admin {
+        if request.registry_change().is_some() && !client.admin {
             return Err(Failure::new("needs_admin", "this needs admin rights"));
         }
         match request {
@@ -205,7 +232,7 @@ impl Daemon {
                 let state: Value = serde_json::from_str(&self.states().borrow()).unwrap_or_default();
                 return Ok(json!({
                     "version": env!("CARGO_PKG_VERSION"),
-                    "admin": book.is_some_and(|b| matches!(b.vault.has_alan_key(), Ok(true))),
+                    "admin": book.is_some_and(|b| !b.settings().owned.is_empty()),
                     "state": state,
                 }));
             }
@@ -214,7 +241,7 @@ impl Daemon {
                 self.off();
                 return Ok(json!({}));
             }
-            Request::On {} => return self.on(client.connection).await.map(|()| json!({})),
+            Request::On {} => return self.on(client.connection).map(|()| json!({})),
             _ => {}
         }
         let keeper = self.keeper()?;
@@ -263,6 +290,22 @@ impl Daemon {
             }
             Request::Unhost { game } => book.change_hosting(|all| all.retain(|h| h.id != game))?,
             Request::CreateRoom { name, desk } => return self.create_room(&name, desk).await,
+            Request::ReadCode { text } => return self.read_code(&text),
+            Request::AddDesk { code } => return self.add_desk(&code).await,
+            Request::RestoreRoom { code } => {
+                return self.restore_room(&code).await.map(|room| json!({"room": room}));
+            }
+            Request::ForgetDesk { desk } => self.forget_desk(&desk).await?,
+            Request::MakePass {
+                desk,
+                name,
+                uses,
+                days,
+                create,
+                note,
+            } => return self.make_pass(&desk, &name, (uses, days), create, note).await,
+            Request::ClosePass { desk, pass } => self.close_pass(&desk, &pass).await?,
+            Request::Passes { desk } => return self.passes(&desk).await,
             Request::Rules {
                 room,
                 name,
@@ -371,10 +414,10 @@ impl Daemon {
                 book.vault.delete_room_key(&room)?;
             }
             Request::RelayHost { on, url } => keeper.set_relay_host(RelayHost { on, url }).await?,
-            Request::AdminOverview {} => return self.overview().await,
-            Request::AdminCreators { .. } | Request::AdminBan { .. } => {
-                if let Some(change) = request.registry_change()? {
-                    self.change_registry(&change).await?;
+            Request::AdminOverview { desk } => return self.overview(&desk).await,
+            Request::AdminCreators { .. } | Request::AdminBan { .. } | Request::DeskRules { .. } => {
+                if let Some((desk, change)) = request.registry_change() {
+                    self.change_registry(&desk, &change).await?;
                 }
             }
         }
@@ -398,7 +441,8 @@ impl Daemon {
         if book.with_room(&room, |_, r| *r.desk() != desk) == Some(true) {
             return Err(Refused::OtherDesk.into());
         }
-        let line = keeper.connect_to(&code).await?;
+        let line = keeper.line(&desk)?;
+        keeper.connect(&line, Shown::Invite(&code)).await?;
         let settings = book.settings();
         let proof = registration_proof(&code.key, &book.me);
         let asked = json!({"room": room, "invite": code.key.id(), "proof": proof});
@@ -445,11 +489,11 @@ impl Daemon {
     }
 
     async fn create_room(&self, name: &str, desk: Option<Id>) -> Answer {
-        self.ensure_registered().await?;
         text::check_name(name)?;
         let keeper = self.keeper()?;
         let book = &keeper.book;
-        let (line, desk) = keeper.desk_for_new_room(desk).await?;
+        let line = keeper.desk_for_new_room(desk).await?;
+        let desk = line.desk.clone();
         let rooms = book.snapshot();
         // Before the room exists: without its key nobody could ever change it.
         let (room, backup) = book.vault.create_room_key(&desk)?;
@@ -481,98 +525,6 @@ impl Daemon {
         }
         Ok(json!({"room": new.id, "backup": backup}))
     }
-
-    fn needs_alan_key(&self) -> Answer<()> {
-        let here = self.keeper()?.book.vault.has_alan_key()?;
-        here.then_some(())
-            .ok_or(Failure::new("not_allowed", "the Alan key is not on this device"))
-    }
-
-    /// Has the next registry signed, on top of the newest one, and publishes it at the front desk that this Alan was
-    /// started with.
-    pub async fn change_registry(&self, change: &RegistryChange) -> Answer<()> {
-        self.needs_alan_key()?;
-        self.ensure_registered().await?;
-        let keeper = self.keeper()?;
-        let line = keeper.home()?;
-        let mut result = Err(DeskError::Conflict(None));
-        for _ in 0..5 {
-            let stored = registry(&line).await?;
-            let signed = keeper.book.vault.sign_registry(change, stored.as_ref())?;
-            let set = line.ask::<Value>("set_registry", json!({"doc": signed})).await;
-            result = set.map(|_| ());
-            match &result {
-                Err(DeskError::Conflict(_)) => tokio::time::sleep(random_ms(50, 500)).await,
-                _ => break,
-            }
-        }
-        Ok(result?)
-    }
-
-    /// The front desk knows only ids. Names are those that this device can read in its own rooms.
-    async fn overview(&self) -> Answer {
-        #[derive(Deserialize)]
-        struct Overview {
-            rooms: Vec<OneRoom>,
-            devices: Vec<OneDevice>,
-        }
-        #[derive(Deserialize)]
-        struct OneRoom {
-            id: Id,
-            created_by: Id,
-            members: Vec<Id>,
-            joins: Vec<Id>,
-            online: Vec<Id>,
-        }
-        #[derive(Deserialize)]
-        struct OneDevice {
-            id: Id,
-            seen: u64,
-            version: Option<String>,
-            online: bool,
-        }
-        self.needs_alan_key()?;
-        let line = self.keeper()?.home()?;
-        let all: Overview = line.ask("overview", json!({})).await?;
-        let known = registry(&line).await?;
-        let known = known.and_then(|doc| doc.open_as::<Registry>().ok());
-        let known = known.as_ref().map(|r| r.content());
-        let here = self.keeper()?.book.snapshot();
-        let names: BTreeMap<Id, String> = here
-            .rooms()
-            .flat_map(|r| here.members(r))
-            .map(|m| (m.id, m.name))
-            .collect();
-        let rooms = all.rooms.iter().map(|r| {
-            let name = here.room(&r.id).map(|r| here.name_of(r));
-            let members: BTreeSet<&Id> = r.members.iter().chain(&r.joins).collect();
-            json!({"id": r.id, "name": name, "created_by": r.created_by, "members": members.len(), "online": r.online.len()})
-        });
-        let devices = all.devices.iter().map(|d| {
-            // The text of another computer.
-            let version = d
-                .version
-                .iter()
-                .flat_map(|v| v.chars())
-                .filter(|c| !c.is_control());
-            json!({
-                "id": d.id, "name": names.get(&d.id), "ip": home(&d.id), "last_seen": d.seen, "online": d.online,
-                "version": version.take(32).collect::<String>(),
-                "creator": known.is_some_and(|r| r.creators.contains(&d.id)),
-                "banned": known.is_some_and(|r| r.banned.contains(&d.id)),
-            })
-        });
-        Ok(json!({"rooms": rooms.collect::<Vec<_>>(), "devices": devices.collect::<Vec<_>>()}))
-    }
-}
-
-/// Who may create rooms at this front desk, and who is blocked there. For its owner only.
-async fn registry(line: &Line) -> Result<Option<Envelope>, DeskError> {
-    #[derive(Deserialize)]
-    struct Stored {
-        doc: Option<Envelope>,
-    }
-    Ok(line.ask::<Stored>("registry", json!({})).await?.doc)
 }
 
 fn new_uuid() -> Uuid {
@@ -583,27 +535,6 @@ impl Keeper {
     fn known(&self, room: &Id) -> Answer<()> {
         let known = self.book.with_room(room, |_, _| ());
         known.ok_or(Failure::new("not_found", "this device is not in that room"))
-    }
-
-    /// The one with this key, or the one that this Alan was started with, or else one that allows it.
-    async fn desk_for_new_room(&self, wanted: Option<Id>) -> Answer<(Arc<Line>, Desk)> {
-        let home = self.home()?;
-        let mut result = Err(Refused::NotAllowed.into());
-        let others = self.book.desks().into_iter().filter_map(|d| self.line(&d).ok());
-        for line in [home].into_iter().chain(others) {
-            if wanted.is_some() && line.key() != wanted {
-                continue;
-            }
-            match self.connect(&line, None).await {
-                Ok(hello) if hello.create => {
-                    let desk = line.desk().ok_or(Refused::BadDesk)?;
-                    return Ok((line, desk));
-                }
-                Ok(_) => {}
-                Err(e) => result = Err(e.into()),
-            }
-        }
-        result
     }
 
     async fn tell(&self, room: &Id, what: &str, fields: Value) -> Result<Value, DeskError> {

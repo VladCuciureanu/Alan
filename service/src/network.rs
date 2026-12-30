@@ -18,7 +18,7 @@ use alan_net::{
     pipe::serve_connection,
     store::{Settings, StoreError},
     util::lock,
-    vault::{Loaded, RegistryChange, Vault},
+    vault::{Loaded, RegistryChange, Terms, Vault},
 };
 use anyhow::{Context, Result, anyhow};
 use iroh::{Endpoint, endpoint::presets};
@@ -31,8 +31,8 @@ use crate::{
     packets, run,
 };
 
-/// The handles are numbers of inherited ones: for calls, for the windows, and for the log.
-pub fn run([calls, windows, log]: [&str; 3], desk: &str) -> Result<()> {
+/// The handles are numbers of inherited ones: for calls, for the windows, and for the log. `desk`: for tests.
+pub fn run([calls, windows, log]: [&str; 3], desk: Option<&str>) -> Result<()> {
     let number = |text: &str| text.parse::<usize>().context("not a handle");
     let (calls, windows) = (number(calls)?, number(windows)?);
     // SAFETY: inherited for this, and used by nobody else.
@@ -51,7 +51,7 @@ pub fn run([calls, windows, log]: [&str; 3], desk: &str) -> Result<()> {
             other: caller.clone(),
             rooms: Mutex::default(),
         }),
-        desk: desk.into(),
+        desk: desk.map(String::from),
         port: 0,
         external: vec![],
         endpoint: Box::new(|| Endpoint::builder(presets::N0)),
@@ -170,10 +170,6 @@ impl Vault for FarVault {
         self.ask(&Ask::SaveSettings(settings.clone()))
     }
 
-    fn has_alan_key(&self) -> Stored<bool> {
-        self.ask(&Ask::HasAlanKey)
-    }
-
     fn has_room_key(&self, room: &Id) -> Stored<bool> {
         if let Some(known) = lock(&self.rooms).get(room) {
             return Ok(*known);
@@ -187,6 +183,12 @@ impl Vault for FarVault {
         let new: (Id, String) = self.ask(&Ask::CreateRoomKey(desk.clone()))?;
         lock(&self.rooms).insert(new.0, true);
         Ok(new)
+    }
+
+    fn restore_room_key(&self, key: &Secret) -> Stored<()> {
+        let () = self.ask(&Ask::RestoreRoomKey(key.to_bytes()))?;
+        lock(&self.rooms).insert(key.id(), true);
+        Ok(())
     }
 
     fn delete_room_key(&self, room: &Id) -> Stored<()> {
@@ -205,8 +207,40 @@ impl Vault for FarVault {
             .map_err(|_| StoreError::Lost("not a signature".into()))
     }
 
-    fn sign_registry(&self, change: &RegistryChange, on_top_of: Option<&Envelope>) -> Stored<Envelope> {
+    fn has_owner_key(&self, desk: &Id) -> Stored<bool> {
+        self.ask(&Ask::HasOwnerKey(*desk))
+    }
+
+    fn create_owner_key(&self, desk: &Desk) -> Stored<(Id, String)> {
+        self.ask(&Ask::CreateOwnerKey(desk.clone()))
+    }
+
+    fn restore_owner_key(&self, desk: &Id, key: &Secret) -> Stored<bool> {
+        let (desk, key) = (*desk, key.to_bytes());
+        self.ask(&Ask::RestoreOwnerKey { desk, key })
+    }
+
+    fn delete_owner_key(&self, desk: &Id) -> Stored<()> {
+        self.ask(&Ask::DeleteOwnerKey(*desk))
+    }
+
+    fn owner_proof(&self, desk: &Id) -> Stored<String> {
+        self.ask(&Ask::OwnerProof(*desk))
+    }
+
+    fn sign_pass(&self, desk: &Id, terms: &Terms) -> Stored<Envelope> {
+        let (desk, terms) = (*desk, terms.clone());
+        self.ask(&Ask::SignPass { desk, terms })
+    }
+
+    fn sign_registry(
+        &self,
+        desk: &Id,
+        change: &RegistryChange,
+        on_top_of: Option<&Envelope>,
+    ) -> Stored<Envelope> {
         self.ask(&Ask::SignRegistry {
+            desk: *desk,
             change: change.clone(),
             on_top_of: on_top_of.cloned(),
         })

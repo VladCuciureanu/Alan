@@ -1,5 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
-import { deviceMessage, helloMessage, isHex, openHash, restoreMessage, toHex, verify } from "./crypto";
+import {
+	deviceMessage,
+	helloMessage,
+	isHex,
+	newOwnerMessage,
+	openHash,
+	ownerMessage,
+	passMessage,
+	restoreMessage,
+	setupMessage,
+	toHex,
+	verify,
+} from "./crypto";
 import {
 	type Doc,
 	type Envelope,
@@ -31,15 +43,29 @@ interface RoomState {
 	envelopes: { room: Envelope; rules: Envelope; members: Envelope };
 }
 type InviteRow = { key: string; expires: number; doc: string; joined_by: string | null; joined: string | null };
-/** What a new device shows to be let in. Where `invite` is the room's own id, it has the key of the room. */
-type Introduction = { room: string; invite: string; proof: string };
+type PassRow = { id: string; uses: number; used: number; expires: number; makes: number; closed: number };
+/** What a device shows. Where `invite` is the room's own id, it has the key of the room. */
+type Introduction =
+	| { kind: "invite"; room: string; invite: string; proof: string }
+	| { kind: "pass"; pass: string; proof: string }
+	| { kind: "setup"; proof: string }
+	| { kind: "owner"; proof: string };
+/** What becomes of a new device: whose daily shares it takes from, and what is counted besides. */
+type Entry = { shares: Share[]; note?: () => void };
 /** Something of which there is so much a day. */
 type Share = [key: string, max: number];
 /**
  * What stays with a connection while the object sleeps. `at`: sealed, where the device can be reached. `holds`: the room
- * of which it showed the key.
+ * of which it showed the key. `as`: it showed the owner key, or the setup key, with which it can do nothing but `setup`.
  */
-type Attachment = { id: string; since: number; rooms: string[]; at: Record<string, string>; holds?: string };
+type Attachment = {
+	id: string;
+	since: number;
+	rooms: string[];
+	at: Record<string, string>;
+	holds?: string;
+	as?: "setup" | "owner";
+};
 type Live = Attachment & { ws: WebSocket };
 /** A request over the connection, and the fields of its answer. */
 type Ask = Record<string, unknown>;
@@ -49,12 +75,13 @@ type Act = (id: string, ask: Ask, ws: WebSocket) => Answer | Promise<Answer>;
 const DONE: Answer = {};
 const seconds = () => Math.floor(Date.now() / 1000);
 const DAY = 86400;
+/** How long a pass is remembered after its end. */
+const PASS_KEPT = 30 * DAY;
 
 export class Control extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 	private readonly failedDevices = new Counter(LIMITS.failedDevicesPerAddressHour, 3600);
 	private readonly messages = new WeakMap<WebSocket, { start: number; count: number }>();
-	private readonly admins: string[];
 	private cachedRegistry: Registry | null | undefined;
 	private key: Promise<{ id: string; key: CryptoKey }> | undefined;
 
@@ -69,15 +96,19 @@ export class Control extends DurableObject<Env> {
 		delete: (id, ask) => this.deleteRoom(id, idIn(ask, "room")),
 		restore: (id, ask, ws) => this.restore(id, ask, ws),
 		relay: (_, ask, ws) => this.setRelays(ask.at, ws),
-		registry: (id) => this.getRegistry(id),
-		set_registry: (id, ask) => this.putRegistry(id, ask.doc),
-		overview: (id) => this.overview(id),
+		setup: (id, ask, ws) => this.setUp(id, ask, ws),
+		use_pass: (id, ask) => this.usePass(id, ask),
+		registry: (id, _, ws) => this.getRegistry(id, ws),
+		set_registry: (id, ask, ws) => this.putRegistry(id, ask.doc, ws),
+		set_pass: (id, ask, ws) => this.setPass(id, ask.doc, ws),
+		close_pass: (id, ask, ws) => this.closePass(id, idIn(ask, "pass"), ws),
+		passes: (id, _, ws) => this.listPasses(id, ws),
+		overview: (id, _, ws) => this.overview(id, ws),
 	};
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.sql = ctx.storage.sql;
-		this.admins = (env.ADMIN_IDS ?? "").split(",").map((s) => s.trim()).filter((s) => isHex(s, 32));
 		this.sql.exec(`
 			CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS devices (
@@ -96,6 +127,12 @@ export class Control extends DurableObject<Env> {
 				posted_by TEXT NOT NULL, devices INTEGER NOT NULL DEFAULT 0,
 				PRIMARY KEY (room, key)
 			) WITHOUT ROWID;
+			CREATE TABLE IF NOT EXISTS passes (
+				id TEXT PRIMARY KEY, uses INTEGER NOT NULL, expires INTEGER NOT NULL, makes INTEGER NOT NULL,
+				closed INTEGER NOT NULL DEFAULT 0
+			) WITHOUT ROWID;
+			CREATE TABLE IF NOT EXISTS users (pass TEXT, id TEXT, PRIMARY KEY (pass, id)) WITHOUT ROWID;
+			CREATE TABLE IF NOT EXISTS makers (id TEXT PRIMARY KEY) WITHOUT ROWID;
 		`);
 		ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
 	}
@@ -115,16 +152,20 @@ export class Control extends DurableObject<Env> {
 		}));
 	}
 
-	async deskKey(): Promise<string> {
+	private async deskKey(): Promise<string> {
 		return (await this.self()).id;
+	}
+
+	/** For everybody. */
+	async about(): Promise<{ desk: string; owned: boolean }> {
+		return { desk: await this.deskKey(), owned: !!this.meta("owner") };
 	}
 
 	private async hello(id: string, nonce: string) {
 		const { id: desk, key } = await this.self();
 		const sig = toHex(await crypto.subtle.sign({ name: "Ed25519" }, key, helloMessage(id, nonce)));
 		const relay = this.env.RELAY_URL && isRelay(this.env.RELAY_URL) ? this.env.RELAY_URL : null;
-		const owner = this.admins.includes(id);
-		return JSON.stringify({ kind: "hello", format: FORMAT, desk, sig, relay, create: this.mayCreate(id), owner });
+		return JSON.stringify({ kind: "hello", format: FORMAT, desk, sig, relay, ...this.rights(id) });
 	}
 
 	// ---- Devices
@@ -137,26 +178,52 @@ export class Control extends DurableObject<Env> {
 		this.sql.exec("UPDATE devices SET seen = ?, nonces = ? WHERE id = ?", now, remember(row.nonces, time, nonce, now), id);
 	}
 
-	/** Lets a device in that this front desk knows, or that has an invite. */
-	private async enter(visit: Visit) {
-		const { id, address, invite } = visit;
-		if (this.isKnown(id)) return this.admit(visit);
-		if (this.admins.includes(id)) return this.register(visit, []);
+	/** Lets a device in that this front desk knows, or that shows what lets it in. Answers with what it may do besides. */
+	private async enter(visit: Visit): Promise<Attachment["as"]> {
+		const { id, address, shown } = visit;
+		if (!this.meta("owner")) {
+			if (!this.failedDevices.take(address, seconds())) throw new ApiError("limit");
+			if (shown?.kind !== "setup" || !(await this.showsSetup(setupMessage(await this.deskKey(), id), shown.proof))) {
+				throw new ApiError("not_allowed");
+			}
+			this.failedDevices.giveBack(address);
+			return "setup";
+		}
+		if (this.isKnown(id) && shown?.kind !== "owner") return void this.admit(visit);
 		// Counted before anything is waited for, so that many attempts at once do not slip through.
 		if (!this.failedDevices.take(address, seconds())) throw new ApiError("limit");
-		const proven = !!invite && (await verify(invite.invite, invite.proof, deviceMessage(id)));
-		if (this.isKnown(id)) {
-			this.failedDevices.giveBack(address);
-			return this.admit(visit);
-		}
+		const entry = await this.entry(id, shown);
+		const known = this.isKnown(id);
 		// One answer for every reason, and nothing is written.
-		const shares = proven ? this.sharesOf(invite) : null;
-		if (!shares) throw new ApiError("not_allowed");
+		if (!entry && !(known && shown?.kind !== "owner")) throw new ApiError("not_allowed");
 		this.failedDevices.giveBack(address);
-		this.register(visit, shares);
+		if (known) this.admit(visit);
+		else this.register(visit, entry!);
+		return shown?.kind === "owner" ? "owner" : undefined;
 	}
 
-	private register({ id, time, nonce, invite }: Visit, shares: Share[]) {
+	/** What the device shows, if it lets a new one in now. The signature is checked first, whatever it is for. */
+	private async entry(id: string, shown: Introduction | null): Promise<Entry | null> {
+		if (!shown || shown.kind === "setup") return null;
+		const desk = await this.deskKey();
+		if (shown.kind === "owner") {
+			return (await verify(this.meta("owner")!, shown.proof, ownerMessage(desk, id))) ? { shares: [] } : null;
+		}
+		if (shown.kind === "pass") {
+			const proven = await verify(shown.pass, shown.proof, passMessage(desk, id));
+			const pass = this.openPass(shown.pass, id);
+			return proven && pass ? { shares: [], note: () => this.noteUse(pass, id) } : null;
+		}
+		const { room, invite, proof } = shown;
+		const shares = (await verify(invite, proof, deviceMessage(id))) ? this.sharesOf(room, invite) : null;
+		if (!shares) return null;
+		// Who has the key of a room was let in once, and has only lost the device.
+		if (room !== invite && this.registry()?.invites_let_in === false) throw new ApiError("pass_needed");
+		const note = () => this.sql.exec("UPDATE invites SET devices = devices + 1 WHERE room = ? AND key = ?", room, invite);
+		return { shares, note };
+	}
+
+	private register({ id, time, nonce }: Pick<Visit, "id" | "time" | "nonce">, { shares, note }: Entry) {
 		if (isBanned(this.registry(), id)) throw new ApiError("not_allowed");
 		const now = seconds();
 		this.ctx.storage.transactionSync(() => {
@@ -168,9 +235,7 @@ export class Control extends DurableObject<Env> {
 				"INSERT INTO devices (id, created, seen, nonces) VALUES (?, ?, ?, ?)",
 				id, now, now, remember("[]", time, nonce, now),
 			);
-			if (invite) {
-				this.sql.exec("UPDATE invites SET devices = devices + 1 WHERE room = ? AND key = ?", invite.room, invite.invite);
-			}
+			note?.();
 		});
 	}
 
@@ -178,7 +243,7 @@ export class Control extends DurableObject<Env> {
 	 * If this invite is stored here, open and valid now, and has not registered too many devices: whose daily shares a new
 	 * device takes from. Only reads.
 	 */
-	private sharesOf({ room, invite }: Introduction): Share[] | null {
+	private sharesOf(room: string, invite: string): Share[] | null {
 		if (room === invite) {
 			const made = this.sql.exec<{ made_by: string }>("SELECT made_by FROM rooms WHERE id = ?", room).toArray()[0];
 			return made ? [[`into ${room}`, LIMITS.devicesPerRoomDay], [`made by ${made.made_by}`, LIMITS.devicesPerCreatorDay]] : null;
@@ -225,24 +290,150 @@ export class Control extends DurableObject<Env> {
 		}
 	}
 
+	// ---- The owner
+
+	/** Whether `message` was signed with the key of the setup link, while that is good. */
+	private async showsSetup(message: Uint8Array<ArrayBuffer>, proof: unknown): Promise<boolean> {
+		const [key, end, ...more] = (this.env.SETUP ?? "").split(".");
+		const left = Number(end) - seconds();
+		// One that is good for longer than an hour was not made by the script.
+		const good = !more.length && /^\d{1,12}$/.test(end ?? "") && left > 0 && left <= 3600 + CLOCK;
+		return good && isHex(key, 32) && isHex(proof, 64) && (await verify(key, proof, message));
+	}
+
+	/** Once: who has the setup link makes a key the owner's, and hands in the first registry. */
+	private async setUp(id: string, ask: Ask, ws: WebSocket): Promise<Answer> {
+		const owner = idIn(ask, "owner");
+		if (attached(ws).as !== "setup") throw new ApiError("not_allowed");
+		const doc = await open("registry", ask.registry);
+		const good = await this.showsSetup(newOwnerMessage(await this.deskKey(), owner), ask.proof);
+		if (!good || doc.by !== owner || !doc.body.owners.includes(id) || isBanned(doc.body, id)) throw new ApiError("not_allowed");
+		if (doc.body.version > seconds()) throw new Refused("future_version");
+		// Nothing is waited for from here on, so the second of two is too late.
+		if (this.meta("owner")) throw new ApiError("not_allowed");
+		this.ctx.storage.transactionSync(() => {
+			this.setMeta("owner", owner);
+			this.setMeta("registry", JSON.stringify(doc.envelope));
+			this.cachedRegistry = doc.body;
+			if (!this.isKnown(id)) this.register({ id, time: 0, nonce: "" }, { shares: [] });
+		});
+		const { as: _, ...rest } = attached(ws);
+		ws.serializeAttachment(rest satisfies Attachment);
+		for (const other of this.sockets()) if (other.as === "setup") this.drop(other.ws, 4403, "not_allowed");
+		return this.rights(id);
+	}
+
+	private isOwner = (id: string) => !!this.registry()?.owners.includes(id) && !isBanned(this.registry(), id);
+
+	private mustOwn(id: string, ws: WebSocket) {
+		if (attached(ws).as !== "owner" && !this.isOwner(id)) throw new ApiError("not_allowed");
+	}
+
+	private mayCreate(id: string): boolean {
+		const registry = this.registry();
+		if (!registry || isBanned(registry, id)) return false;
+		if (registry.owners.includes(id) || registry.creators.includes(id)) return true;
+		return !registry.no_creators.includes(id) && this.count("SELECT COUNT(*) AS n FROM makers WHERE id = ?", id) > 0;
+	}
+
+	/** What a device is told of itself, and of whether its invites are enough for somebody new. */
+	private rights = (id: string) => ({
+		create: this.mayCreate(id),
+		owner: this.isOwner(id),
+		invites_let_in: this.registry()?.invites_let_in !== false,
+	});
+
+	// ---- Passes
+
+	private pass(key: string): PassRow | undefined {
+		return this.sql
+			.exec<PassRow>("SELECT *, (SELECT COUNT(*) FROM users WHERE pass = passes.id) AS used FROM passes WHERE id = ?", key)
+			.toArray()[0];
+	}
+
+	/** The pass if it is good for this device now: always once it was counted, else while uses are left. */
+	private openPass(key: string, id: string): PassRow | null {
+		const pass = this.pass(key);
+		if (!pass || pass.closed || pass.expires <= seconds()) return null;
+		return pass.used < pass.uses || this.count("SELECT COUNT(*) AS n FROM users WHERE pass = ? AND id = ?", key, id) ? pass : null;
+	}
+
+	/** Call it in a transaction, and with nothing waited for since `openPass`. */
+	private noteUse(pass: PassRow, id: string) {
+		this.sql.exec("INSERT OR IGNORE INTO users (pass, id) VALUES (?, ?)", pass.id, id);
+		if (pass.makes) this.sql.exec("INSERT OR IGNORE INTO makers (id) VALUES (?)", id);
+	}
+
+	/** For a device that is known already. The pass counts it only if it may create rooms from now on. */
+	private async usePass(id: string, ask: Ask): Promise<Answer> {
+		const key = idIn(ask, "pass");
+		const proven = isHex(ask.proof, 64) && (await verify(key, ask.proof, passMessage(await this.deskKey(), id)));
+		const pass = this.openPass(key, id);
+		if (!proven || !pass) throw new ApiError("not_allowed");
+		const gains = pass.makes && !this.mayCreate(id) && !this.registry()?.no_creators.includes(id);
+		if (gains) {
+			this.ctx.storage.transactionSync(() => this.noteUse(pass, id));
+			for (const { ws, id: other } of this.sockets()) if (other === id) this.tellRights(ws, id);
+		}
+		return DONE;
+	}
+
+	private async setPass(id: string, value: unknown, ws: WebSocket): Promise<Answer> {
+		this.mustOwn(id, ws);
+		const { by, body } = await open("pass", value);
+		if (by !== this.meta("owner")) throw new ApiError("not_allowed");
+		const now = seconds();
+		if (body.expires <= now) throw new Refused("expired");
+		if (body.expires > now + 30 * DAY + CLOCK) throw new Refused("too_far_ahead");
+		const same = this.pass(body.pass);
+		if (same) {
+			if (!same.closed && same.uses === body.uses && same.expires === body.expires && !!same.makes === body.create) return DONE;
+			throw new ApiError("conflict");
+		}
+		const stillOpen = `SELECT COUNT(*) AS n FROM passes
+			WHERE NOT closed AND expires > ? AND uses > (SELECT COUNT(*) FROM users WHERE pass = passes.id)`;
+		if (this.count(stillOpen, now) >= LIMITS.passes) throw new ApiError("limit");
+		this.ctx.storage.transactionSync(() => {
+			this.takeShares([["passes", LIMITS.passesPerDay]], now);
+			this.sql.exec(
+				"INSERT INTO passes (id, uses, expires, makes) VALUES (?, ?, ?, ?)",
+				body.pass, body.uses, body.expires, Number(body.create),
+			);
+		});
+		return DONE;
+	}
+
+	/** It stays until it is forgotten, so that nobody can put the same one here again. */
+	private closePass(id: string, key: string, ws: WebSocket): Answer {
+		this.mustOwn(id, ws);
+		if (!this.sql.exec("UPDATE passes SET closed = 1 WHERE id = ?", key).rowsWritten) throw new ApiError("not_found");
+		return DONE;
+	}
+
+	private listPasses(id: string, ws: WebSocket): Answer {
+		this.mustOwn(id, ws);
+		const rows = this.sql
+			.exec<PassRow>(
+				`SELECT *, (SELECT COUNT(*) FROM users WHERE pass = passes.id) AS used FROM passes
+				WHERE NOT closed ORDER BY expires DESC LIMIT ?`,
+				LIMITS.passesListed,
+			)
+			.toArray();
+		return { passes: rows.map(({ id, uses, used, expires, makes }) => ({ pass: id, uses, used, expires, create: !!makes })) };
+	}
+
 	// ---- Registry
 
-	private getRegistry(id: string): Answer {
-		this.mustOwn(id);
+	private getRegistry(id: string, ws: WebSocket): Answer {
+		this.mustOwn(id, ws);
 		const stored = this.meta("registry");
 		return { doc: stored && JSON.parse(stored) };
 	}
 
-	private mustOwn(id: string) {
-		if (!this.admins.includes(id)) throw new ApiError("not_allowed");
-	}
-
-	private mayCreate = (id: string) => !!this.registry()?.creators.includes(id) && !isBanned(this.registry(), id);
-
-	private async putRegistry(id: string, value: unknown): Promise<Answer> {
-		this.mustOwn(id);
+	private async putRegistry(id: string, value: unknown, ws: WebSocket): Promise<Answer> {
+		this.mustOwn(id, ws);
 		const doc = await open("registry", value);
-		if (!isHex(this.env.ALAN_KEY, 32) || doc.by !== this.env.ALAN_KEY) throw new ApiError("not_allowed");
+		if (doc.by !== this.meta("owner")) throw new ApiError("not_allowed");
 
 		const stored = this.meta("registry");
 		if (stored && doc.body.version <= reopen("registry", stored).body.version) {
@@ -250,7 +441,7 @@ export class Control extends DurableObject<Env> {
 			throw new ApiError("conflict", { current: JSON.parse(stored) });
 		}
 		if (doc.body.version > seconds()) throw new Refused("future_version");
-		const could = this.sockets().map(({ ws, id }) => ({ ws, id, create: this.mayCreate(id) }));
+		const before = this.sockets().map(({ ws, id }) => ({ ws, id, had: JSON.stringify(this.rights(id)) }));
 		this.setMeta("registry", JSON.stringify(doc.envelope));
 		this.cachedRegistry = doc.body;
 		// Whoever a banned device had invited loses the room as well, until an admin has listed them.
@@ -258,16 +449,21 @@ export class Control extends DurableObject<Env> {
 			this.tidy(id);
 			this.dismiss(id);
 		}
-		for (const { ws, id, create } of could) {
+		for (const { ws, id, had } of before) {
 			if (isBanned(doc.body, id)) this.drop(ws, 4403, "not_allowed");
-			else if (this.mayCreate(id) !== create) send(ws, JSON.stringify({ kind: "rights", create: !create }));
+			else if (JSON.stringify(this.rights(id)) !== had) this.tellRights(ws, id);
 		}
 		return DONE;
 	}
 
+	private tellRights(ws: WebSocket, id: string) {
+		send(ws, JSON.stringify({ kind: "rights", ...this.rights(id) }));
+	}
+
 	private registry(): Registry | null {
 		if (this.cachedRegistry === undefined) {
-			const stored = this.meta("registry");
+			// Without an owner there is only one that somebody else signed, before there were owners.
+			const stored = this.meta("owner") && this.meta("registry");
 			this.cachedRegistry = stored ? reopen("registry", stored).body : null;
 		}
 		return this.cachedRegistry;
@@ -386,7 +582,7 @@ export class Control extends DurableObject<Env> {
 
 	private deleteRoom(id: string, key: string): Answer {
 		const row = this.sql.exec<{ created_by: string }>("SELECT created_by FROM rooms WHERE id = ?", key).toArray()[0];
-		const admin = this.admins.includes(id);
+		const admin = this.isOwner(id);
 		if (!row || (!admin && !this.isMember(id, key))) throw new ApiError("not_found");
 		if (!admin && row.created_by !== id) throw new ApiError("not_allowed");
 		this.ctx.storage.transactionSync(() => {
@@ -615,9 +811,10 @@ export class Control extends DurableObject<Env> {
 		const id = headers.get("X-Id")!;
 		const nonce = headers.get("X-Nonce")!;
 		let hello: string;
+		let as: Attachment["as"];
 		try {
-			const invite = introduction(headers.get("X-Invite")!);
-			await this.enter({ id, time: Number(headers.get("X-Time")), nonce, address: headers.get("X-Address")!, invite });
+			const shown = introduction(headers.get("X-Shown")!);
+			as = await this.enter({ id, time: Number(headers.get("X-Time")), nonce, address: headers.get("X-Address")!, shown });
 			hello = await this.hello(id, nonce);
 			if ((await this.ctx.storage.getAlarm()) === null) await this.scheduleSweep();
 			if (this.sockets().length >= LIMITS.sockets) throw new ApiError("limit");
@@ -629,7 +826,7 @@ export class Control extends DurableObject<Env> {
 		for (const ws of own.slice(0, Math.max(0, own.length - LIMITS.socketsPerDevice + 1))) this.drop(ws, 4409, "replaced");
 		const { 0: client, 1: server } = new WebSocketPair();
 		this.ctx.acceptWebSocket(server, [id]);
-		server.serializeAttachment({ id, since: seconds(), rooms: [], at: {} } satisfies Attachment);
+		server.serializeAttachment({ id, since: seconds(), rooms: [], at: {}, ...(as && { as }) } satisfies Attachment);
 		send(server, hello);
 		return new Response(null, { status: 101, webSocket: client });
 	}
@@ -637,13 +834,14 @@ export class Control extends DurableObject<Env> {
 	override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
 		const ask = this.tooMany(ws) ? null : question(message);
 		if (!ask) return this.drop(ws, 4400, "bad_request");
-		const { id } = attached(ws);
+		const { id, as } = attached(ws);
 		if (isBanned(this.registry(), id)) return this.drop(ws, 4403, "not_allowed");
 		const { n } = ask;
 		const act = Object.hasOwn(this.acts, String(ask.do)) ? this.acts[String(ask.do)] : null;
 		let answer: object;
 		try {
 			if (!act) throw new ApiError("bad_request");
+			if (as === "setup" && ask.do !== "setup") throw new ApiError("not_allowed");
 			answer = { n, ok: true, ...(await act(id, ask, ws)) };
 		} catch (error) {
 			const known = error instanceof ApiError ? error : new ApiError("limit");
@@ -726,11 +924,14 @@ export class Control extends DurableObject<Env> {
 		if (this.sockets().length) await this.scheduleSweep();
 	}
 
-	/** Once a day: joins that nobody wrote into a list in time. All other changes to a room tidy it at once. */
+	/** Once a day: passes that ended long ago, and joins that nobody wrote into a list in time. All other changes to a room tidy it at once. */
 	private dropExpired() {
 		const day = String(Math.floor(seconds() / DAY));
 		if (this.meta("swept") === day) return;
 		this.setMeta("swept", day);
+		const old = seconds() - PASS_KEPT;
+		this.sql.exec("DELETE FROM users WHERE pass IN (SELECT id FROM passes WHERE expires <= ?)", old);
+		this.sql.exec("DELETE FROM passes WHERE expires <= ?", old);
 		const rooms = this.sql
 			.exec<{ room: string }>("SELECT DISTINCT room FROM invites WHERE expires <= ?", seconds() - JOIN_AFTER_EXPIRY)
 			.toArray();
@@ -800,8 +1001,8 @@ export class Control extends DurableObject<Env> {
 
 	// ---- For the owner
 
-	private overview(id: string): Answer {
-		this.mustOwn(id);
+	private overview(id: string, ws: WebSocket): Answer {
+		this.mustOwn(id, ws);
 		const live = this.sockets();
 		const online = new Set(live.map((s) => s.id));
 		const devices = this.sql
@@ -811,7 +1012,7 @@ export class Control extends DurableObject<Env> {
 			.toArray();
 		const keys = this.sql.exec<{ id: string }>("SELECT id FROM rooms").toArray();
 		return {
-			devices: devices.map((row) => ({ ...row, online: online.has(row.id) })),
+			devices: devices.map((row) => ({ ...row, online: online.has(row.id), create: this.mayCreate(row.id) })),
 			rooms: keys.map(({ id: key }) => {
 				const { room, members } = this.load(key)!;
 				return {
@@ -859,15 +1060,16 @@ interface Visit {
 	nonce: string;
 	/** Of the internet, only to be counted. */
 	address: string;
-	invite: Introduction | null;
+	shown: Introduction | null;
 }
 
-/** From the header `Alan-Invite`. */
+/** From the Worker, which has checked the form: the kind, and the parts of the header. */
 function introduction(text: string): Introduction | null {
-	if (!text) return null;
-	const [room, invite, proof, ...more] = text.split(".");
-	if (more.length || !isHex(room, 32) || !isHex(invite, 32) || !isHex(proof, 64)) throw new ApiError("bad_request");
-	return { room, invite, proof };
+	const [kind, ...rest] = text.split(".") as [string, ...string[]];
+	const proof = rest.at(-1)!;
+	if (kind === "invite") return { kind, room: rest[0]!, invite: rest[1]!, proof };
+	if (kind === "pass") return { kind, pass: rest[0]!, proof };
+	return kind === "setup" || kind === "owner" ? { kind, proof } : null;
 }
 
 function question(message: string | ArrayBuffer): Ask | null {

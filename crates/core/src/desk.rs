@@ -122,6 +122,30 @@ pub fn restore_proof(room: &Secret, device: &Id) -> String {
     HEXLOWER.encode(&room.sign(&[b"alan/v3/restore\0", &device.as_bytes()[..]].concat()))
 }
 
+fn proof(key: &Secret, domain: &[u8], desk: &Id, whom: &Id) -> String {
+    HEXLOWER.encode(&key.sign(&[domain, desk.as_bytes(), whom.as_bytes()].concat()))
+}
+
+/// Shows this front desk, and no other, that `device` has the key of a pass.
+pub fn pass_proof(pass: &Secret, desk: &Id, device: &Id) -> String {
+    proof(pass, b"alan/v3/pass\0", desk, device)
+}
+
+/// Shows a front desk without an owner that `device` has the setup link.
+pub fn setup_proof(setup: &Secret, desk: &Id, device: &Id) -> String {
+    proof(setup, b"alan/v3/setup\0", desk, device)
+}
+
+/// Makes `owner` the owner key of a front desk that has none.
+pub fn new_owner_proof(setup: &Secret, desk: &Id, owner: &Id) -> String {
+    proof(setup, b"alan/v3/new-owner\0", desk, owner)
+}
+
+/// Shows a front desk that `device` acts for whoever has its owner key.
+pub fn owner_proof(owner: &Secret, desk: &Id, device: &Id) -> String {
+    proof(owner, b"alan/v3/owner\0", desk, device)
+}
+
 /// Names a set of open invites, each with the device that joined with it.
 pub fn open_hash(invites: impl IntoIterator<Item = (Id, Option<Id>)>) -> Id {
     let mut all: Vec<_> = invites.into_iter().collect();

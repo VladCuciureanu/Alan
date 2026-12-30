@@ -4,8 +4,8 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import vectors from "./vectors.json";
 import { type Envelope, reopen, type Type } from "../src/docs";
 import { codeFor } from "../src/errors";
-import { type Answer, Device, sign } from "./helpers";
-import { ADMIN, ALAN, testKey } from "./keys";
+import { type Answer, Device, haveOwner, sign } from "./helpers";
+import { ADMIN, OWNER, testKey } from "./keys";
 
 /** The sequences of crates/core, sent through the whole Worker at the time that they were made for. */
 
@@ -31,6 +31,7 @@ beforeEach(async () => {
 		}
 	});
 	await evictDurableObject(control());
+	await haveOwner();
 	for (const device of devices.values()) device.leave();
 });
 
@@ -44,9 +45,9 @@ function deliver(doc: Envelope): Promise<Answer> {
 const skipped: string[] = [];
 it.each(vectors.sequences)("$name", async ({ name, before, then, ok, reason }) => {
 	const creator = [...devices.values()][0];
-	const registry = { format: 3, version: 1, creators: [creator.id], banned: [] };
 	const owner = await Device.create(ADMIN);
-	expect((await owner.ask("set_registry", { doc: await sign("registry", registry, ALAN) })).ok).toBe(true);
+	const registry = { format: 3, version: 1, owners: [owner.id], creators: [creator.id], no_creators: [], banned: [] };
+	expect((await owner.ask("set_registry", { doc: await sign("registry", registry, OWNER) })).ok).toBe(true);
 
 	const docs = before as { type: Type }[] as Envelope[];
 	const current = new Map<Type, any>();
@@ -83,8 +84,8 @@ it.each(vectors.sequences)("$name", async ({ name, before, then, ok, reason }) =
 it("neither stores nor tells a name", async () => {
 	const [creator, , , guest] = [...devices.values()];
 	const owner = await Device.create(ADMIN);
-	const registry = { format: 3, version: 1, creators: [creator.id], banned: [] };
-	await owner.ask("set_registry", { doc: await sign("registry", registry, ALAN) });
+	const registry = { format: 3, version: 1, owners: [owner.id], creators: [creator.id], no_creators: [], banned: [] };
+	await owner.ask("set_registry", { doc: await sign("registry", registry, OWNER) });
 	const doc = (name: string) => vectors.valid.find((v) => v.name === name)!.envelope as { type: Type } as Envelope;
 	const heard: unknown[] = [];
 	const tell = async (device: Device, what: string, fields: object) => {

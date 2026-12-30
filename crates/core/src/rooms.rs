@@ -396,7 +396,7 @@ impl Rooms {
 
     fn apply(&mut self, envelope: &Envelope, now: u64, confirmed: bool) -> Result<Change> {
         match envelope.open()? {
-            Document::Registry(_) => Err(Refused::UnknownType),
+            Document::Registry(_) | Document::Pass(_) => Err(Refused::UnknownType),
             Document::Room(doc) => {
                 let at = self.position(&doc.content().room)?;
                 let room = &mut self.rooms[at];
