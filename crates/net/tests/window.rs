@@ -47,6 +47,7 @@ fn every_request_of_the_window_is_understood() {
         Asked::AddDesk { code: "code".into() },
         Asked::RestoreRoom { code: "code".into() },
         Asked::ForgetDesk { desk: id() },
+        Asked::BackupKept { desk: id() },
         Asked::MakePass {
             desk: id(),
             name: "Desk of friends".into(),

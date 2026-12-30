@@ -55,6 +55,9 @@ pub enum Request {
     ForgetDesk {
         desk: String,
     },
+    BackupKept {
+        desk: String,
+    },
     MakePass {
         desk: String,
         name: String,
@@ -204,6 +207,7 @@ mod tests {
         same(json!({"do": "add_desk", "code": "c"}));
         same(json!({"do": "restore_room", "code": "c"}));
         same(json!({"do": "forget_desk", "desk": "d"}));
+        same(json!({"do": "backup_kept", "desk": "d"}));
         same(
             json!({"do": "make_pass", "desk": "d", "name": "n", "uses": 1, "days": 7, "create": false, "note": ""}),
         );

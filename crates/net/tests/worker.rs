@@ -927,6 +927,7 @@ async fn owners_change_the_registry_at_once() {
     // The setup link is over for everybody, also for an owner.
     let (link, desk) = setup_link(&world);
     assert_eq!(code(add(&world, &link).await.1), "setup_over");
+    one.ask(json!({"do": "backup_kept", "desk": desk})).await.unwrap();
     let again = one.ask(json!({"do": "add_desk", "code": link})).await;
     assert_eq!(code(again), "setup_over");
     let wrong = Code::OwnerBackup {

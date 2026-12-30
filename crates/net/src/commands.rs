@@ -84,6 +84,10 @@ pub enum Request {
     ForgetDesk {
         desk: Id,
     },
+    /// The user has kept the owner's backup code.
+    BackupKept {
+        desk: Id,
+    },
     MakePass {
         desk: Id,
         /// How the front desk is shown to who gets it.
@@ -296,6 +300,7 @@ impl Daemon {
                 return self.restore_room(&code).await.map(|room| json!({"room": room}));
             }
             Request::ForgetDesk { desk } => self.forget_desk(&desk).await?,
+            Request::BackupKept { desk } => self.backup_kept(&desk)?,
             Request::MakePass {
                 desk,
                 name,
@@ -441,6 +446,7 @@ impl Daemon {
         if book.with_room(&room, |_, r| *r.desk() != desk) == Some(true) {
             return Err(Refused::OtherDesk.into());
         }
+        keeper.check_code(&desk)?;
         let line = keeper.line(&desk)?;
         keeper.connect(&line, Shown::Invite(&code)).await?;
         let settings = book.settings();

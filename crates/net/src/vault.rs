@@ -35,6 +35,8 @@ const DEVICE: &str = "device";
 const PASSES_PER_HOUR: usize = 20;
 const HOUR: Duration = Duration::from_secs(3600);
 const LONGEST_PASS: u64 = 30 * 24 * 3600;
+/// For so long, a setup link shows the backup code again that the user has not kept.
+const BACKUP_AGAIN: u64 = 24 * 3600;
 
 /// None of the calls waits for anything but the disk, or the process that has it.
 pub trait Vault: Send + Sync {
@@ -51,8 +53,13 @@ pub trait Vault: Send + Sync {
     fn delete_room_key(&self, room: &Id) -> Result<()>;
 
     fn has_owner_key(&self, desk: &Id) -> Result<bool>;
-    /// The public half, and the backup code, which is shown once. Never replaces a key.
-    fn create_owner_key(&self, desk: &Desk) -> Result<(Id, String)>;
+    /// The public half, and the backup code. Never replaces a key. `setup`: the public half of the setup link's key.
+    fn create_owner_key(&self, desk: &Desk, setup: &Id) -> Result<(Id, String)>;
+    /// The backup code of a new owner key again, for whoever has the setup link that it was made with. `None` once the
+    /// user has kept it, or a day later: from then on nobody gets it out of here.
+    fn backup_again(&self, desk: &Desk, setup: &Secret) -> Result<Option<String>>;
+    /// The user has kept the backup code.
+    fn backup_kept(&self, desk: &Id) -> Result<()>;
     /// The owner key from its backup code. False if it is here already. Never replaces another one.
     fn restore_owner_key(&self, desk: &Id, key: &Secret) -> Result<bool>;
     fn delete_owner_key(&self, desk: &Id) -> Result<()>;
@@ -107,6 +114,20 @@ pub struct Terms {
 }
 
 impl RegistryChange {
+    /// Whether it would change nothing. Such a one is never signed: with enough of them, an old registry could be
+    /// brought above the newest version.
+    pub fn is_done(&self, registry: &Registry, me: &Id) -> bool {
+        match self {
+            RegistryChange::Join => registry.owners.contains(me),
+            RegistryChange::Creator { device, allowed } => {
+                registry.creators.contains(device) == *allowed
+                    && registry.no_creators.contains(device) != *allowed
+            }
+            RegistryChange::Ban { device, banned } => registry.banned.contains(device) == *banned,
+            RegistryChange::InvitesLetIn(yes) => registry.invites_let_in == Some(*yes),
+        }
+    }
+
     fn apply(&self, registry: &mut Registry, me: Id) {
         let set = |ids: &mut Vec<Id>, id: &Id, present: bool| {
             ids.retain(|i| i != id);
@@ -153,8 +174,8 @@ impl Signer for RoomKey {
 pub struct LocalVault {
     folder: PathBuf,
     keys: Arc<dyn KeyStore>,
-    /// The highest version of each front desk's registry that was signed here.
-    signed: Mutex<BTreeMap<Id, u64>>,
+    /// Held while a registry is signed, see `signed_file`.
+    signing: Mutex<()>,
     /// When the last passes were signed.
     passes: Mutex<VecDeque<Instant>>,
     /// Locked for as long as this lives.
@@ -171,7 +192,7 @@ impl LocalVault {
         Ok(LocalVault {
             folder: folder.into(),
             keys,
-            signed: Mutex::default(),
+            signing: Mutex::default(),
             passes: Mutex::default(),
             _lock: lock,
         })
@@ -183,6 +204,16 @@ impl LocalVault {
 
     fn settings_file(&self) -> PathBuf {
         self.folder.join("settings.json")
+    }
+
+    /// The highest version of each front desk's registry that was signed here. It outlives the service and even the key,
+    /// so that nobody can have an old registry signed again as the newest.
+    fn signed_file(&self) -> PathBuf {
+        self.folder.join("signed.json")
+    }
+
+    fn new_owner_file(&self, desk: &Id) -> PathBuf {
+        self.folder.join(format!("new-owner-{desk}.json"))
     }
 
     fn me(&self) -> Result<Id> {
@@ -198,6 +229,14 @@ impl LocalVault {
             .read(&name_of_owner_key(desk))?
             .ok_or(Refused::NotAllowed)?)
     }
+}
+
+/// Beside an owner key whose backup code the user has not kept yet.
+#[derive(Serialize, Deserialize)]
+struct NewOwner {
+    /// The public half of the setup link's key.
+    setup: Id,
+    made: u64,
 }
 
 /// The name under which the key of a room is kept.
@@ -281,14 +320,36 @@ impl Vault for LocalVault {
         Ok(self.keys.read(&name_of_owner_key(desk))?.is_some())
     }
 
-    fn create_owner_key(&self, desk: &Desk) -> Result<(Id, String)> {
+    fn create_owner_key(&self, desk: &Desk, setup: &Id) -> Result<(Id, String)> {
         if self.has_owner_key(&desk.id)? {
             return Err(Refused::Conflict.into());
         }
+        let (setup, made) = (*setup, unix_now());
+        let new = serde_json::to_vec(&NewOwner { setup, made }).expect("only an id and a number");
+        write_atomically(&self.new_owner_file(&desk.id), &new)?;
         let key = new_secret();
         self.keys.write(&name_of_owner_key(&desk.id), &key)?;
         let (id, desk) = (key.id(), desk.clone());
         Ok((id, Code::OwnerBackup { key, desk }.encode()))
+    }
+
+    fn backup_again(&self, desk: &Desk, setup: &Secret) -> Result<Option<String>> {
+        let new: Option<NewOwner> = read_json(&self.new_owner_file(&desk.id))?;
+        let is_it = |n: NewOwner| n.setup == setup.id() && unix_now().abs_diff(n.made) < BACKUP_AGAIN;
+        if !new.is_some_and(is_it) {
+            return Ok(None);
+        }
+        let key = self.keys.read(&name_of_owner_key(&desk.id))?;
+        let desk = desk.clone();
+        Ok(key.map(|key| Code::OwnerBackup { key, desk }.encode()))
+    }
+
+    fn backup_kept(&self, desk: &Id) -> Result<()> {
+        let file = self.new_owner_file(desk);
+        match fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(StoreError::io(&file, e)),
+            _ => Ok(()),
+        }
     }
 
     fn restore_owner_key(&self, desk: &Id, key: &Secret) -> Result<bool> {
@@ -301,6 +362,7 @@ impl Vault for LocalVault {
     }
 
     fn delete_owner_key(&self, desk: &Id) -> Result<()> {
+        self.backup_kept(desk)?;
         self.keys.delete(&name_of_owner_key(desk))
     }
 
@@ -341,18 +403,27 @@ impl Vault for LocalVault {
                 more: More::new(),
             },
         };
-        change.apply(&mut registry, self.me()?);
+        let me = self.me()?;
+        if change.is_done(&registry, &me) {
+            return Err(Refused::Conflict.into());
+        }
+        change.apply(&mut registry, me);
         registry.version += 1;
         // An old registry with one change would undo everything since. The same version again is all right: the last one
         // may not have reached the front desk.
-        let mut signed = lock(&self.signed);
+        let _one = lock(&self.signing);
+        let mut signed: BTreeMap<Id, u64> = read_json(&self.signed_file())?.unwrap_or_default();
         let highest = signed.entry(*desk).or_default();
         if registry.version < *highest {
             return Err(Refused::Older.into());
         }
         let version = registry.version;
         let envelope = Signed::new(registry, &owner)?.into_envelope();
-        *highest = version;
+        if *highest != version {
+            *highest = version;
+            let signed = serde_json::to_vec(&signed).expect("only ids and numbers");
+            write_atomically(&self.signed_file(), &signed)?;
+        }
         Ok(envelope)
     }
 
@@ -419,7 +490,7 @@ mod tests {
     fn owner(folder: &Path) -> (LocalVault, Id, Secret) {
         let vault = open(folder).unwrap();
         vault.load().unwrap();
-        let (_, backup) = vault.create_owner_key(&desk()).unwrap();
+        let (_, backup) = vault.create_owner_key(&desk(), &new_secret().id()).unwrap();
         (vault, desk().id, read_backup(&backup).0)
     }
 
@@ -492,7 +563,8 @@ mod tests {
         let other = new_secret().id();
         assert!(!vault.has_owner_key(&desk().id).unwrap());
         assert_eq!(refusal(vault.owner_proof(&desk().id)), Refused::NotAllowed);
-        let (id, backup) = vault.create_owner_key(&desk()).unwrap();
+        let setup = new_secret();
+        let (id, backup) = vault.create_owner_key(&desk(), &setup.id()).unwrap();
         let (key, of) = read_backup(&backup);
         assert_eq!((key.id(), of), (id, desk()));
         assert!(vault.has_owner_key(&desk().id).unwrap() && !vault.has_owner_key(&other).unwrap());
@@ -500,11 +572,23 @@ mod tests {
         assert_eq!(proof, owner_proof(&key, &desk().id, &me));
 
         // Nothing replaces it, or the front desk would have no owner any more.
-        assert_eq!(refusal(vault.create_owner_key(&desk())), Refused::Conflict);
+        assert_eq!(
+            refusal(vault.create_owner_key(&desk(), &setup.id())),
+            Refused::Conflict
+        );
         let stranger = vault.restore_owner_key(&desk().id, &new_secret());
         assert_eq!(refusal(stranger), Refused::Conflict);
         assert!(!vault.restore_owner_key(&desk().id, &key).unwrap());
         assert_eq!(vault.owner_proof(&desk().id).unwrap(), proof);
+
+        // Until the user has kept the backup code, the same setup link shows it again, also after a restart.
+        drop(vault);
+        let vault = open(dir.path()).unwrap();
+        assert_eq!(vault.backup_again(&desk(), &new_secret()).unwrap(), None);
+        assert_eq!(vault.backup_again(&desk(), &setup).unwrap(), Some(backup));
+        vault.backup_kept(&desk().id).unwrap();
+        vault.backup_kept(&desk().id).unwrap();
+        assert_eq!(vault.backup_again(&desk(), &setup).unwrap(), None);
 
         vault.delete_owner_key(&desk().id).unwrap();
         assert!(!vault.has_owner_key(&desk().id).unwrap());
@@ -631,8 +715,22 @@ mod tests {
         assert_eq!(refusal(from_nothing), Refused::Older);
         // Another front desk counts for itself.
         let other = Desk { id: device, ..desk() };
-        vault.create_owner_key(&other).unwrap();
+        vault.create_owner_key(&other, &new_secret().id()).unwrap();
         assert!(vault.sign_registry(&device, &RegistryChange::Join, None).is_ok());
+
+        // What changes nothing would only raise the version of an old one.
+        for (done, base) in [
+            (RegistryChange::Join, &first),
+            (creator(true), &second),
+            (ban(true), &fifth),
+            (RegistryChange::InvitesLetIn(false), &sixth),
+        ] {
+            assert_eq!(refusal(sign(&done, base)), Refused::Conflict);
+        }
+        drop(vault);
+        let vault = open(dir.path()).unwrap();
+        let from_nothing = vault.sign_registry(&at, &RegistryChange::Join, None);
+        assert_eq!(refusal(from_nothing), Refused::Older);
     }
 
     #[test]

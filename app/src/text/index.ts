@@ -31,7 +31,7 @@ const CODES = [
   ...['identity_damaged', 'name_lookup_bypassed', 'service_missing', 'service_failed', 'service_untrusted'],
   ...['service_gone', 'version_mismatch', 'timeout', 'bad_request', 'bad_signature', 'clock', 'replay', 'not_allowed'],
   ...['not_found', 'conflict', 'used', 'expired', 'limit', 'not_alan', 'no_browser', 'needs_admin', 'admin_failed'],
-  ...['other_desk', 'bad_desk', 'older_format', 'no_secret'],
+  ...['other_desk', 'other_address', 'bad_desk', 'older_format', 'no_secret'],
   ...['pass_needed', 'not_let_in', 'has_rooms', 'only_owner', 'which_desk', 'setup_over', 'not_saved'],
 ]
 

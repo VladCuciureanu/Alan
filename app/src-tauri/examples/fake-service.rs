@@ -432,6 +432,9 @@ impl World {
                 self.spread();
                 return Ok(json!({"room": id}));
             }
+            Request::BackupKept { desk } => {
+                self.own_desk(&desk)?;
+            }
             Request::ForgetDesk { desk } => {
                 self.desk(&desk)?;
                 if self.state["rooms"]

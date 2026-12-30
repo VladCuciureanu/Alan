@@ -78,6 +78,7 @@ export const ro: Texts = {
   not_alan: 'Alan deschide doar pagini al căror nume se termină în .alan.',
   no_browser: 'Nu s-a deschis niciun browser. Alege un browser implicit în setările Windows, apoi încearcă din nou.',
   other_desk: 'Camera ține deja de altă recepție. Cere-i prietenului o invitație nouă.',
+  other_address: 'Cunoști deja recepția asta, dar linkul duce în altă parte. Nu-l folosi și cere-i prietenului altul.',
   bad_desk: 'Invitația duce la o adresă în care Alan nu are încredere. Cere-i prietenului alta.',
   older_format: 'Asta vine de la un Alan prea vechi. Roagă-ți prietenul să actualizeze Alan și să-ți trimită o invitație nouă.',
   no_secret: 'Alan nu poate citi numele din această cameră, fiindcă cheia lor lipsește sau e deteriorată. Cere-i proprietarului camerei o invitație nouă.',

@@ -353,9 +353,10 @@ that, `add_desk` answers without `backup`.
 | `do` | Fields | Meaning |
 |---|---|---|
 | `read_code` | `text`: a code, a link, or the content of a file | Says what it is without connecting anywhere: `kind` (`invite`, `pass`, `setup`, `room_backup`, `owner_backup`), `address`, `words`, `name?`, `known: bool` (this front desk is here already). Else the error `bad_code`, or `newer_format`, `older_format` or `bad_desk` |
-| `add_desk` | `code`: pass, setup or owner's backup | Answer: `desk`, and for a setup `backup`, the owner's backup code, shown once. Errors: `not_let_in` for a pass, `setup_over`, `not_allowed` for an owner's backup, `bad_request` for codes of rooms |
+| `add_desk` | `code`: pass, setup or owner's backup | Answer: `desk`, and for a setup `backup`, the owner's backup code. Until `backup_kept`, and for a day at most, the same setup link brings it again. Errors: `not_let_in` for a pass, `setup_over`, `not_allowed` for an owner's backup, `bad_request` for codes of rooms |
 | `restore_room` | `code` | Answer: `room`. Writes this device into the list, also if it was removed, and makes it the room's creator if it may create rooms there |
 | `forget_desk` | `desk` | Only without rooms there, else `has_rooms`; and not where this device is the only owner, else `only_owner`. Deletes the owner key and the notes here. For an owner, the front desk has to answer, unless another key answers at its address or it has blocked this device |
+| `backup_kept` | `desk` | The user has kept the owner's backup code: from now on nothing shows it again |
 | `make_pass` | `desk`, `name`, `uses`, `days`, `create`, `note` | Owner. Answer: `pass`, `link`, shown once. `note` stays on this PC |
 | `close_pass` | `desk`, `pass` | Owner |
 | `passes` | `desk` | Owner. Answer: `passes: [{pass, note, uses, used, expires, create}]` |
@@ -365,11 +366,16 @@ that, `add_desk` answers without `backup`.
 desk allows it, else `which_desk`. An owner cannot ban the own device (`protected`). Making a pass needs no elevation: it lets somebody into the front desk, not into a room. The guard still signs
 a pass only in the shape above, and at most 20 an hour, counted since the service started.
 
+A code with the key of a front desk that is known here, but with another address, is refused everywhere (`other_address`): whoever sits at that address could stand between
+the two, and the three words would be the right ones.
+
+The guard keeps the highest version of each registry that it has signed, and signs no change that changes nothing, so that an old registry cannot be brought back.
+
 A front desk that came with an invite goes when this device has left its last room there. One that came with a pass, or that this device owns, stays until `forget_desk`.
 
 `on` works without any front desk. `name` is what the last pass called it. While `up` is false, `create` and `owner` are false and `invites_let_in` is true, as they are not known.
 In `state`, a desk is `{"id","address","words","name":text|null,"up","create","owner","invites_let_in"}`. New error codes: `bad_code`, `pass_needed`, `not_let_in` (any refused pass), `has_rooms`, `only_owner`, `which_desk`,
-`setup_over`.
+`setup_over`, `other_address`.
 
 ## Service pipe
 
