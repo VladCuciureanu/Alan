@@ -21,7 +21,7 @@ use alan_core::{
     rooms::LanRoom,
 };
 use serde::{Deserialize, Serialize};
-use tracing::error;
+use tracing::{error, info};
 
 use crate::{
     store::{
@@ -239,6 +239,26 @@ struct NewOwner {
     made: u64,
 }
 
+/// The first Alan knew one front desk only, whose keys stood in the file with the rooms. Its rooms had open names and
+/// cannot be used any more, so everybody makes new ones.
+fn is_of_first_alan(rooms: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct First {
+        #[serde(rename = "keys")]
+        _keys: Keys,
+        #[serde(rename = "rooms")]
+        _rooms: Vec<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct Keys {
+        #[serde(rename = "alan")]
+        _alan: Id,
+        #[serde(rename = "address")]
+        _address: Id,
+    }
+    serde_json::from_slice::<First>(rooms).is_ok()
+}
+
 /// The name under which the key of a room is kept.
 pub fn name_of_room_key(room: &Id) -> String {
     format!("room-{room}")
@@ -251,8 +271,18 @@ pub fn name_of_owner_key(desk: &Id) -> String {
 
 impl Vault for LocalVault {
     fn load(&self) -> Result<Loaded> {
-        let settings: Option<Settings> = read_json(&self.settings_file())?;
-        let rooms = read(&self.rooms_file())?;
+        let mut settings: Option<Settings> = read_json(&self.settings_file())?;
+        let mut rooms = read(&self.rooms_file())?;
+        if rooms.as_deref().is_some_and(is_of_first_alan) {
+            info!("the rooms are of the first Alan, which had other ones: they are put aside");
+            if let Some(settings) = &mut settings {
+                settings.registered = false;
+                self.save_settings(settings)?;
+            }
+            let (from, to) = (self.rooms_file(), self.folder.join("rooms-of-first-alan.json"));
+            fs::rename(&from, to).map_err(|e| StoreError::io(&from, e))?;
+            rooms = None;
+        }
         let device = self.keys.read(DEVICE)?;
         let used = rooms.is_some() || settings.as_ref().is_some_and(|s| s.registered);
         if used && device.is_none() {
@@ -553,6 +583,34 @@ mod tests {
         assert!(!vault.has_room_key(&room).unwrap());
         vault.restore_room_key(&key).unwrap();
         assert!(vault.has_room_key(&room).unwrap());
+    }
+
+    #[test]
+    fn rooms_of_the_first_alan_are_put_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = load(dir.path()).unwrap().device.id();
+        let write = |name: &str, content: &serde_json::Value| {
+            fs::write(dir.path().join(name), content.to_string()).unwrap();
+        };
+        let keys = json!({"alan": "01".repeat(32), "address": "02".repeat(32)});
+        let rooms = json!({"keys": keys, "me": device, "registry": null, "rooms": [{"id": "x"}], "left": []});
+        write("rooms.json", &rooms);
+        write(
+            "settings.json",
+            &json!({"name": "Ana", "find_lan_games": true, "registered": true}),
+        );
+        for _ in 0..2 {
+            let loaded = load(dir.path()).unwrap();
+            assert!(loaded.rooms.is_none() && !loaded.settings.registered);
+            assert_eq!((loaded.device.id(), &*loaded.settings.name), (device, "Ana"));
+            assert!(loaded.settings.find_lan_games);
+        }
+        let aside = fs::read_to_string(dir.path().join("rooms-of-first-alan.json")).unwrap();
+        assert_eq!(aside, rooms.to_string());
+        // What is only damaged is not taken for one.
+        for damaged in ["", "{", "{\"rooms\": []}", "{\"keys\": {}, \"rooms\": []}"] {
+            assert!(!is_of_first_alan(damaged.as_bytes()));
+        }
     }
 
     #[test]
