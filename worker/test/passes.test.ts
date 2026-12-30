@@ -175,7 +175,9 @@ describe("the right to create rooms", () => {
 		expect((await (await TestRoom.draft(device)).post()).ok).toBe(true);
 		expect((await use(owner, making)).ok).toBe(true);
 		expect(await used(making)).toBe(1);
-		const { devices } = await owner.ask("overview");
+		const { devices, registry, passes } = await owner.ask("overview");
+		expect({ passes }).toMatchObject({ passes: (await owner.ask("passes")).passes });
+		expect(registry).toEqual((await owner.ask("registry")).doc);
 		expect(devices.find((d: any) => d.id === device.id)).toMatchObject({ create: true });
 	});
 

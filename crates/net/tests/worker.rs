@@ -256,6 +256,8 @@ async fn the_life_of_a_room() {
         .iter()
         .find(|r| r["id"] == home.to_string());
     assert_eq!(shown.unwrap()["members"], 2);
+    let listed = json!({"do": "passes", "desk": desk_of(&one)});
+    assert_eq!(overview["passes"], one.ask(listed).await.unwrap()["passes"]);
     assert_eq!(
         code(
             three
