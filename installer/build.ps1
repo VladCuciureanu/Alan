@@ -134,4 +134,12 @@ $made = @(Get-ChildItem "$target\release\bundle\nsis\*.exe")
 if ($made.Count -ne 1) { throw 'expected one installer' }
 Copy-Item $made[0].FullName $Out -Force
 $file = Get-Item (Join-Path $Out $made[0].Name)
+# For release.ps1, which cannot look into the installer. Not for uploading.
+$record = [ordered]@{
+    sha256 = (Get-FileHash $file.FullName).Hash
+    updateList = $UpdateList
+    updateKey = $updateKeyLine
+    public = -not ($RootCertificate -or $Control)
+}
+[IO.File]::WriteAllText("$($file.FullName).build.json", ($record | ConvertTo-Json))
 "$($file.FullName)  $([math]::Round($file.Length / 1MB, 1)) MB  SHA-256 $((Get-FileHash $file.FullName).Hash)"
