@@ -1,7 +1,7 @@
 import { iconColors } from './look.ts'
 import { backend } from './backend.ts'
 import { app, connect, go, openDialog, people, wish, wished, closeDialog } from './app.ts'
-import { deskName, ownDesks } from './desks.ts'
+import { deskName, mayCreate, ownDesks } from './desks.ts'
 import { createDialog, hostDialog, hostRooms } from './dialogs.ts'
 import { type Child, clean, h, icon } from './dom.ts'
 import { joinDialog } from './join.ts'
@@ -43,7 +43,7 @@ function menuBar() {
     app.state &&
       menuButton(t('roomMenu'), t('roomMenu'), () => [
         { label: `${t('joinRoom')}…`, run: () => joinDialog('joinRoom') },
-        { label: `${t('createRoom')}…`, run: () => createDialog() },
+        mayCreate() && { label: `${t('createRoom')}…`, run: () => createDialog() },
         'line',
         power === 'on' && hostRooms().length > 0 && { label: `${t('hostGame')}…`, run: () => hostDialog() },
       ]),

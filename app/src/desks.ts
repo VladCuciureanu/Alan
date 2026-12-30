@@ -6,6 +6,8 @@ import { t } from './text/index.ts'
 
 export const deskOf = (id: string) => app.state?.desks.find((desk) => desk.id === id)
 export const ownDesks = () => app.state?.desks.filter((desk) => desk.owner) ?? []
+/** While a front desk cannot be reached, nobody knows what it allows. */
+export const mayCreate = () => app.state?.desks.some((desk) => desk.create || !desk.up) ?? false
 export const deskName = (desk: Pick<Desk, 'name' | 'address'>) => clean(desk.name ?? desk.address)
 
 /** For a list to choose from. Two of the same name are told apart by their words. */
