@@ -62,7 +62,6 @@ All have `format`. **Sealed** fields are texts that only the members of the room
 - `machine: true` (optional, in a member and in `join`) marks a server or the like, so that the window tells it from people. It
   gives and takes no rights. Gateways join with it; later, whoever may sign the member list can change it.
 - `members.expires` is at most 31 days ahead. The app renews at half time, if this device may sign.
-- `short: true` at a site also gives it the name `<name>.alan`, on each device where no other room does the same.
 - `device_sig` is the joining device's signature over `"alan/v1/joining\0"`, the 32 bytes of the room id, of the invite key and of
   the device id. Nobody can enter another device.
 - A `members` whose `rules` is newer than the known rules waits until those rules arrive; one whose `rules` is lower than those
@@ -401,7 +400,7 @@ Events `{"event": NAME, ...}`. The connection that sent `on` owns the network: w
 | `remove_member` | `room`, `device` | `id` is always the request number, `device` a device id |
 | `set_only` | `room`, `device`, `only` or null | |
 | `set_machine` | `room`, `device`, `machine: bool` | |
-| `set_site` | `room`, `site?`, `name`, `device`, `short` | a new site, or with its UUID a changed one; answer: `site` |
+| `set_site` | `room`, `site?`, `name`, `device` | a new site, or with its UUID a changed one; answer: `site` |
 | `remove_site` | `room`, `site` | |
 | `find_lan_games` | `on` | |
 | `cancel_invite` | `room`, `invite` | deletes it at the front desk and, as admin, puts it into `closed_invites` |
@@ -418,7 +417,7 @@ The `state` event carries everything the window shows, whenever something change
      "rooms":[{"id","name","on":bool,"dead":bool,"expires","role":"owner|admin|member",
        "may":{"invite":bool,"remove":bool,"names":bool,"rules":bool},
        "members":[{"id","name","ip","online":bool,"path":"direct|relayed|none","rtt_ms":null|n,"admin":bool}],
-       "sites":[{"id","name","full","device","short":bool,"https":bool}],
+       "sites":[{"id","name","full","device","https":bool}],
        "desk":key,"hosted":[{"id","label","by","ports"}]}],
      "hosting":[{"id","label","room","ports"}],
      "desks":[{"id","address","words","name":text|null,"up":bool,"create":bool,"owner":bool,"invites_let_in":bool}]}
@@ -471,8 +470,7 @@ client counts as one only if it opened the pipe with SECURITY_IDENTIFICATION and
 
 A name server answers inside the adapter at `10.213.0.53`, UDP and TCP port 53, for `.alan` only:
 - `<site>.<room>.alan` from the `sites` of a room that is on. Of rooms with the same name, the second that this device got is `<room>-2`.
-- `<site>.alan` for a site with `short`, if the device is permitted through that room. If two rooms here use the same short name, neither has it,
-  and the window shows the longer form of both. A room that is off still counts, so that a name never changes its meaning by a switch.
+  A room that is off still counts, so that a name never changes its meaning by a switch. There are no names without a room.
 - `A` records only, TTL 30. Everything else under `.alan`: NXDOMAIN, or no data for other types. Other domains: REFUSED.
 
 ## Certificates
@@ -480,7 +478,7 @@ A name server answers inside the adapter at `10.213.0.53`, UDP and TCP port 53, 
 `alan-pki` creates a root (ECDSA P-256, 10 years) and an intermediate (2 years, path length 0). Both carry critical name
 constraints: DNS `alan` only, no IP addresses, email and URI names only at the reserved domain `invalid` (a name type that is
 not mentioned would be unrestricted). Both are for servers only. It issues server certificates of 90 days for
-`<site>.alan` and `<site>.<room>.alan` and nothing else. `server.pem` holds key, certificate and intermediate, so a
+`<site>.<room>.alan` and nothing else. `server.pem` holds key, certificate and intermediate, so a
 renewal is one replaced file; mount its folder, not the file. The root key is written once to a file that the user moves to
 a password manager.
 

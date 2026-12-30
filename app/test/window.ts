@@ -418,8 +418,8 @@ await test('names from others stay text', async () => {
 await test('Open asks for the right address', async () => {
   const page = await window.page({ on: true })
   const opened = page.waitForEvent('console', (message) => message.text().startsWith('open '))
-  await button(page, 'Open my-game.alan in the browser').click()
-  assert.equal((await opened).text(), 'open https://my-game.alan/')
+  await button(page, 'Open my-game.treehouse.alan in the browser').click()
+  assert.equal((await opened).text(), 'open https://my-game.treehouse.alan/')
 })
 
 await test('hosting a game and stopping it', async () => {
@@ -488,7 +488,7 @@ await test('the toggle of a room and the rules take effect', async () => {
   await page.keyboard.press('Escape')
   await button(page, 'Menu of treehouse').waitFor()
   await button(page, 'Switch this room on').click()
-  await page.getByText('books.alan').waitFor()
+  await page.getByText('books.my-things.alan').waitFor()
 })
 
 await test('removing somebody, limiting whom they talk to, and names', async () => {
@@ -519,9 +519,8 @@ await test('removing somebody, limiting whom they talk to, and names', async () 
   await see(page, 'Andrei’s PC')
   await button(page, 'Add a name').click()
   await page.fill('#newName', 'Map')
-  await page.getByRole('checkbox', { name: 'Also short: map.alan' }).check()
   await button(page, 'Add').click()
-  await page.locator('.rows strong', { hasText: /^map\.alan$/ }).waitFor()
+  await page.locator('.rows strong', { hasText: /^map\.treehouse\.alan$/ }).waitFor()
 })
 
 await test('open invites are listed, and can be withdrawn', async () => {
@@ -681,10 +680,10 @@ await test('a right click never opens the browser’s own menu, except where tex
   for (const place of ['.wordmark', '#power', '.address', '.status', '.room header', '.body > p', '.row', '.thing .link', '#page']) assert.equal(await allowed(place), false, place)
   await page.keyboard.press('Escape')
   await page.locator('.thing .link').first().click({ button: 'right' })
-  assert.deepEqual((await page.locator('#menu button').allInnerTexts()).map((text) => text.trim()), ['Open my-game.alan', 'Copy the link'])
+  assert.deepEqual((await page.locator('#menu button').allInnerTexts()).map((text) => text.trim()), ['Open my-game.treehouse.alan', 'Copy the link'])
   await page.locator('#menu').getByText('Copy the link').click()
   await see(page, 'Copied.')
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://my-game.alan/')
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://my-game.treehouse.alan/')
   await choose(page, 'System', 'Settings…')
   assert.equal(await allowed('#myName'), true)
 })
@@ -842,7 +841,7 @@ await test('a double click opens the page of a machine', async () => {
   const page = await window.page({ on: true })
   const opened = page.waitForEvent('console', (message) => message.text().startsWith('open '))
   await row(page, 'home-server').locator('.row .name').dblclick()
-  assert.equal((await opened).text(), 'open https://my-game.alan/')
+  assert.equal((await opened).text(), 'open https://my-game.treehouse.alan/')
 })
 
 await test('a folded room stays folded', async () => {
@@ -850,7 +849,7 @@ await test('a folded room stays folded', async () => {
   await button(page, 'treehouse').click()
   await page.getByText('minecraft.treehouse.alan').waitFor({ state: 'detached' })
   await page.reload()
-  await see(page, 'books.alan')
+  await see(page, 'books.my-things.alan')
   assert.equal(await page.getByText('minecraft.treehouse.alan').count(), 0)
   assert.equal(await button(page, 'treehouse').getAttribute('aria-expanded'), 'false')
 })

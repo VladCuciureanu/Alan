@@ -297,7 +297,6 @@ export const ro: Texts = {
   noNames: 'Încă niciunul. Un nume precum minecraft.{room}.alan duce la un anumit PC.',
   nameRemoved: '{name} a fost scos.',
   leadsTo: 'Duce la',
-  alsoShort: 'Și pe scurt: {name}',
   leadsToPc: 'PC: {name}',
   leadsToMachine: 'server: {name}',
   add: 'Adaugă',

@@ -182,7 +182,6 @@ pub fn site(name: &str, device: u8) -> Site {
         id: Uuid::from_slice(&bytes).unwrap(),
         name: name.into(),
         device: id(device),
-        short: false,
         more: More::new(),
     }
 }

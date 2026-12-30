@@ -37,7 +37,7 @@ export interface Room {
   rules?: { invite: Who; remove: Who; names_by: Who }
   members: Member[]
   /** Pages with a name. `full` is the shortest name that leads there from this PC. */
-  sites: { id: string; name: string; full: string; device: string; short: boolean; https: boolean }[]
+  sites: { id: string; name: string; full: string; device: string; https: boolean }[]
   hosted: { id: string; label: string; by: string; ports: Port[] }[]
   /** The open ones, where this device may invite. */
   invites?: Invite[]
@@ -145,7 +145,7 @@ export type Request =
   | { do: 'remove_member'; room: string; device: string }
   | { do: 'set_only'; room: string; device: string; only: string[] | null }
   | { do: 'set_machine'; room: string; device: string; machine: boolean }
-  | { do: 'set_site'; room: string; name: string; device: string; short: boolean }
+  | { do: 'set_site'; room: string; name: string; device: string }
   | { do: 'remove_site'; room: string; site: string }
   | { do: 'relay_host'; on: boolean; url: string }
   | AdminChange

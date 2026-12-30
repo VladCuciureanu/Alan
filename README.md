@@ -1,7 +1,7 @@
 # Alan
 
 A Windows app that puts friends on a private network of their own. LAN games find each other as if everybody were in one house, and a
-game's website can open under a name such as `https://my-game.alan`. One button switches it on and off.
+game's website can open under a name such as `https://my-game.treehouse.alan`. One button switches it on and off.
 
 **Work in progress.** It is made for 64-bit Windows 11, the only system it was tried on. Nobody independent has checked its security, see [Security](#security).
 

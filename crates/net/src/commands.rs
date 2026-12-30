@@ -145,8 +145,6 @@ pub enum Request {
         site: Option<Uuid>,
         name: String,
         device: Id,
-        #[serde(default)]
-        short: bool,
     },
     RemoveSite {
         room: Id,
@@ -387,7 +385,6 @@ impl Daemon {
                 site,
                 name,
                 device,
-                short,
             } => {
                 keeper.known(&room)?;
                 let id = site.unwrap_or_else(new_uuid);
@@ -395,7 +392,6 @@ impl Daemon {
                     id,
                     name,
                     device,
-                    short,
                     more: More::new(),
                 };
                 let set = |r: &Rooms, s: &dyn Signer, now| {

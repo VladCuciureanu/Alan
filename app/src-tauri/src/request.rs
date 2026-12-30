@@ -105,8 +105,6 @@ pub enum Request {
         room: String,
         name: String,
         device: String,
-        /// Also a name without the room in it.
-        short: bool,
     },
     RemoveSite {
         room: String,
@@ -198,7 +196,7 @@ mod tests {
         same(json!({"do": "cancel_invite", "room": "r", "invite": "i"}));
         same(json!({"do": "set_only", "room": "r", "device": "a", "only": null}));
         same(json!({"do": "set_machine", "room": "r", "device": "a", "machine": true}));
-        same(json!({"do": "set_site", "room": "r", "name": "minecraft", "device": "a", "short": false}));
+        same(json!({"do": "set_site", "room": "r", "name": "minecraft", "device": "a"}));
         same(json!({"do": "remove_site", "room": "r", "site": "s"}));
         same(json!({"do": "unhost", "game": "g"}));
         same(json!({"do": "create_room", "name": "attic"}));

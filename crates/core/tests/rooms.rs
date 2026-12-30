@@ -1071,10 +1071,7 @@ fn after_a_removal_the_old_secret_opens_nothing_new() {
     assert_ne!(current(&owner).unwrap(), secret(0));
 
     // A new name, a new site and a new relay after that.
-    let game = Site {
-        short: true,
-        ..site("game", 2)
-    };
+    let game = site("game", 2);
     let named = owner
         .set_site(&id(ROOM), &key(2), game, NOW, &mut dice(2))
         .unwrap();

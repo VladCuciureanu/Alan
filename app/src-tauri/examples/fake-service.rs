@@ -96,9 +96,9 @@ fn room(n: u64, name: &str, role: &str, mut members: Vec<Value>) -> Value {
     })
 }
 
-/// Those of the home server have a certificate, and a short name.
+/// Those of the home server have a certificate.
 fn site(n: u64, name: &str, full: &str, device: u64) -> Value {
-    json!({"id": id(n), "name": name, "full": full, "device": id(device), "short": device == 9, "https": device == 9})
+    json!({"id": id(n), "name": name, "full": full, "device": id(device), "https": device == 9})
 }
 
 fn desk(id: &str, address: &str, name: Option<&str>, create: bool, owner: bool) -> Value {
@@ -537,19 +537,11 @@ impl World {
                     .find(|member| member["id"] == device.as_str())
                     .ok_or("not_found")?["machine"] = machine.into();
             }
-            Request::SetSite {
-                room,
-                name,
-                device,
-                short,
-            } => {
+            Request::SetSite { room, name, device } => {
                 let site = id(7000 + self.ticks);
                 let room = self.room(&room)?;
-                let full = match short {
-                    true => format!("{name}.alan"),
-                    false => format!("{name}.{}.alan", room["name"].as_str().unwrap()),
-                };
-                let new = json!({"id": site, "name": name, "full": full, "device": device, "short": short, "https": false});
+                let full = format!("{name}.{}.alan", room["name"].as_str().unwrap());
+                let new = json!({"id": site, "name": name, "full": full, "device": device, "https": false});
                 room["sites"].as_array_mut().unwrap().push(new);
                 return Ok(json!({"site": site}));
             }
@@ -732,7 +724,7 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
     let mut treehouse = room(0, "treehouse", "owner", members);
     treehouse["sites"] = json!([
         site(4001, "minecraft", "minecraft.treehouse.alan", 1),
-        site(4002, "my-game", "my-game.alan", 9)
+        site(4002, "my-game", "my-game.treehouse.alan", 9)
     ]);
     let label = if scenario == "hostile" {
         "\u{202e}<b>gnp.exe</b>"
@@ -756,7 +748,7 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
         "owner",
         vec![me.clone(), machine(9, "home-server"), machine(10, "old-laptop")],
     );
-    home["sites"] = json!([site(4003, "books", "books.alan", 9)]);
+    home["sites"] = json!([site(4003, "books", "books.my-things.alan", 9)]);
     let mut cousins = room(
         2,
         "cousins",

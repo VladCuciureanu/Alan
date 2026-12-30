@@ -219,7 +219,7 @@ try {
     await page.locator('#menu').getByText('Room settings…').waitFor()
     assert.equal(await page.locator('#menu').getByText('Invite a friend…').count(), 0)
     await page.keyboard.press('Escape')
-    assert.equal(ask('one', { do: 'set_site', room, name: 'map', device: ask('one', { do: 'hello', protocol: 2 }).state.me.id, short: false }).ok, true)
+    assert.equal(ask('one', { do: 'set_site', room, name: 'map', device: ask('one', { do: 'hello', protocol: 2 }).state.me.id }).ok, true)
     await choose(page, 'Room', 'Join a room…')
     await page.fill('#code', link)
     await button(page, 'Next').click()

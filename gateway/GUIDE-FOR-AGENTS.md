@@ -156,12 +156,12 @@ The web server joins the network `alan` in the same file, under the name in `BAC
 ```
 import /etc/caddy/common.caddy
 
-http://my-game.alan:8080 {
+http://my-game.treehouse.alan:8080 {
 	bind 127.0.0.1
-	redir https://my-game.alan{uri} 308
+	redir https://my-game.treehouse.alan{uri} 308
 }
 
-https://my-game.alan:8443 {
+https://my-game.treehouse.alan:8443 {
 	import site
 	reverse_proxy my-game-website:3000 {
 		import backend
@@ -174,7 +174,7 @@ https://my-game.alan:8443 {
 - To pass on one path only, use `handle /news/* { reverse_proxy ... }` and `respond 404` for the rest.
 - A game client that cannot do https gets a `reverse_proxy` in the `http://` block instead of the `redir`.
 - **The proxy starts only once there is a certificate,** even if every page is http.
-- The website must accept the name `my-game.alan`, and should use secure cookies.
+- The website must accept the name `my-game.treehouse.alan`, and should use secure cookies.
 
 Without a website leave all of this out. The log then says "waiting for server.pem" every 10 seconds, which does no harm.
 
@@ -201,8 +201,8 @@ tell the user before going on.
 Ask for these together, in this order:
 
 1. Create a room in the Alan app, copy an invite link, and put it into `.env` as `ALAN_JOIN`.
-2. For a website: a certificate for `my-game.alan` in the folder `ALAN_TLS_FOLDER` ([README.md](README.md#certificates)).
-3. After the first start: the short name `my-game.alan`, in the settings of the room in the app. It leads to the gateway's device. Without it the
+2. For a website: a certificate for `my-game.treehouse.alan` in the folder `ALAN_TLS_FOLDER` ([README.md](README.md#certificates)).
+3. After the first start: the name `my-game.treehouse.alan`, in the settings of the room in the app. It leads to the gateway's device. Without it the
    gateway can be reached by its address.
 
 ## 6. Start

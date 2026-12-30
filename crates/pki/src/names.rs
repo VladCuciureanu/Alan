@@ -1,13 +1,16 @@
 use anyhow::{Result, ensure};
 
-/// Accepts exactly what Alan's name server answers for: `<short>.alan` and `<entry>.<room>.alan`.
+/// Accepts exactly what Alan's name server answers for: `<entry>.<room>.alan`.
 /// No wildcards: the few names of a server are listed one by one.
 pub fn check(name: &str) -> Result<()> {
     let Some(labels) = name.strip_suffix(".alan") else {
         anyhow::bail!("{name:?} does not end in .alan");
     };
     let labels: Vec<&str> = labels.split('.').collect();
-    ensure!(labels.len() <= 2, "{name:?} has more than two parts before .alan");
+    ensure!(
+        labels.len() == 2,
+        "{name:?} needs two parts before .alan: a name and its room"
+    );
     for label in labels {
         ensure!(
             (1..=32).contains(&label.len())
@@ -43,13 +46,7 @@ mod tests {
     #[test]
     fn accepts_names_of_the_name_server() {
         let long = format!("{0}.{0}.alan", "a".repeat(32));
-        for name in [
-            "my-game.alan",
-            "minecraft.treehouse.alan",
-            "a-b.c--d.alan",
-            "7.alan",
-            &long,
-        ] {
+        for name in ["minecraft.treehouse.alan", "a-b.c--d.alan", "7.8.alan", &long] {
             check(name).unwrap();
         }
     }
@@ -62,6 +59,7 @@ mod tests {
             "alan",
             ".alan",
             "alan.",
+            "my-game.alan",
             "my-game.alan.",
             "example.com",
             "notalan",

@@ -30,13 +30,6 @@ fn ask(names: &Names, name: &str, kind: u16) -> (u8, Option<[u8; 4]>) {
     (a[3] & 15, ip)
 }
 
-fn short(name: &str, device: u8) -> Site {
-    Site {
-        short: true,
-        ..site(name, device)
-    }
-}
-
 fn state() -> Rooms {
     let mut list = members(1, &[1, 2, 3, 4]);
     list.sites = sites(
@@ -44,8 +37,8 @@ fn state() -> Rooms {
         &[
             site("game", 2),
             site("mine", 1),
-            short("gate", 4),
-            short("my-game", 3),
+            site("gate", 4),
+            site("my-game", 3),
         ],
     );
     list.members[3].only = Some(vec![id(2)]);
@@ -77,15 +70,20 @@ fn names_of_members() {
     assert_eq!(ask(&names, "game.treehouse.alan", 1), (0, Some(ip(2))));
     assert_eq!(ask(&names, "GaMe.TreeHouse.ALAN.", 1), (0, Some(ip(2))));
     assert_eq!(ask(&names, "mine.treehouse.alan", 1), (0, Some(ip(1))));
-    assert_eq!(ask(&names, "my-game.alan", 1), (0, Some(ip(3))));
     for kind in [28, 65, 255, 16, 5] {
-        assert_eq!(ask(&names, "my-game.alan", kind), (0, None));
+        assert_eq!(ask(&names, "my-game.treehouse.alan", kind), (0, None));
         assert_eq!(ask(&names, "nothing.alan", kind), NXDOMAIN);
     }
     assert_eq!(ask(&names, "my-game.treehouse.alan", 1), (0, Some(ip(3))));
     // `gate` talks to device 2 only.
-    let hidden = ["gate.alan", "gate.treehouse.alan"];
-    let missing = ["alan", "treehouse.alan", "game.alan", "x.game.treehouse.alan"];
+    let hidden = ["gate.treehouse.alan"];
+    let missing = [
+        "alan",
+        "treehouse.alan",
+        "game.alan",
+        "my-game.alan",
+        "x.game.treehouse.alan",
+    ];
     for name in hidden.iter().chain(&missing) {
         assert_eq!(ask(&names, name, 1), NXDOMAIN, "{name}");
     }
@@ -112,22 +110,6 @@ fn a_later_room_of_the_same_name_takes_nothing_away() {
     // Nor when the first is switched off.
     r.switch(&id(ROOM), false).unwrap();
     assert_eq!(ask(&r.visible_names(NOW), "game.treehouse.alan", 1), NXDOMAIN);
-}
-
-#[test]
-fn a_short_name_that_two_rooms_want_belongs_to_neither() {
-    let mut r = state();
-    with_other_room(&mut r, &[short("my-game", 5), short("wiki", 5)]);
-    let names = r.visible_names(NOW);
-    assert_eq!(ask(&names, "my-game.alan", 1), NXDOMAIN);
-    assert_eq!(ask(&names, "my-game.treehouse.alan", 1), (0, Some(ip(3))));
-    assert_eq!(ask(&names, "my-game.treehouse-2.alan", 1), (0, Some(ip(5))));
-    assert_eq!(ask(&names, "wiki.alan", 1), (0, Some(ip(5))));
-    // Still so when one of them is off, until this device leaves it.
-    r.switch(&id(OTHER), false).unwrap();
-    assert_eq!(ask(&r.visible_names(NOW), "my-game.alan", 1), NXDOMAIN);
-    r.leave(&id(OTHER)).unwrap();
-    assert_eq!(ask(&r.visible_names(NOW), "my-game.alan", 1), (0, Some(ip(3))));
 }
 
 #[test]

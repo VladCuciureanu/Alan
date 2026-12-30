@@ -358,7 +358,6 @@ impl Owner {
             id: uuid::Builder::from_random_bytes(random()).into_uuid(),
             name: name.into(),
             device: device.id,
-            short: false,
             more: More::new(),
         };
         let named = self

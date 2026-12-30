@@ -122,13 +122,10 @@ fn room(
         list.iter()
             .any(|h| h.room == id && h.ports.contains(&Port::Tcp(443)))
     };
-    // Whether a site also has a name without the room is a wish: another room here may want the same one.
-    let wish = room.wishes_short();
     let sites = sites.iter().map(|s| {
-        let name = s.short.as_ref().unwrap_or(&s.full);
         json!({
-            "id": s.id, "name": s.name, "full": format!("{name}.alan"), "device": s.device,
-            "short": wish.contains(&s.id), "https": secure(&s.device),
+            "id": s.id, "name": s.name, "full": format!("{}.alan", s.full), "device": s.device,
+            "https": secure(&s.device),
         })
     });
 

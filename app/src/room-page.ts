@@ -85,14 +85,14 @@ function invitesPart(room: Room, invites: Invite[]) {
 }
 
 /** At once, because it can be taken back. */
-async function removeSite(room: Room, { id, name, full, device, short }: Room['sites'][number]) {
-  const undo = () => act({ do: 'set_site', room: room.id, name, device, short })
+async function removeSite(room: Room, { id, name, full, device }: Room['sites'][number]) {
+  const undo = () => act({ do: 'set_site', room: room.id, name, device })
   if (await act({ do: 'remove_site', room: room.id, site: id })) toast(t('nameRemoved', { name: clean(full) }), false, { undo })
 }
 
 function sitesPart(room: Room) {
-  const add = async (name: string, device: string, short: boolean) => {
-    await ask({ do: 'set_site', room: room.id, name, device, short })
+  const add = async (name: string, device: string) => {
+    await ask({ do: 'set_site', room: room.id, name, device })
   }
   const line = (site: Room['sites'][number]) => {
     const full = clean(site.full)

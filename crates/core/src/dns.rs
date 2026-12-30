@@ -33,7 +33,6 @@ impl Rooms {
         for (room, sites) in self.sites() {
             for site in sites {
                 if let Some(ip) = address(&site.device, &room) {
-                    site.short.map(|short| names.insert(short, ip));
                     names.insert(site.full, ip);
                 }
             }
@@ -43,7 +42,7 @@ impl Rooms {
 }
 
 impl Names {
-    /// Such as `my-game` or `minecraft.treehouse`.
+    /// Such as `minecraft.treehouse`.
     pub fn iter(&self) -> impl Iterator<Item = (&str, Ipv4Addr)> {
         self.0.iter().map(|(name, ip)| (name.as_str(), *ip))
     }

@@ -274,15 +274,14 @@ export function confirmDialog(title: string, text: string, yes: string, work: ()
 }
 
 /** Gives a PC a name; `ending` is what follows the name in its address. `save` says whether it worked. */
-export function nameDialog(ending: string, targets: { value: string; label: string }[], first: string, save: (name: string, target: string, short: boolean) => Promise<void>) {
+export function nameDialog(ending: string, targets: { value: string; label: string }[], first: string, save: (name: string, target: string) => Promise<void>) {
   const task = new Task()
   let slug = ''
   let target = first
-  let short = false
   const add = () => {
     if (!slug) return task.fail(t('roomNameBad'))
     void task.run(async () => {
-      await save(slug, target, short)
+      await save(slug, target)
       closeDialog()
     })
   }
@@ -305,7 +304,6 @@ export function nameDialog(ending: string, targets: { value: string; label: stri
           task.error,
         ),
         field(t('leadsTo'), select('newNameTo', targets, target, (value) => (target = value))),
-        h('label', { class: 'choice' }, h('input', { type: 'checkbox', id: 'newNameShort', checked: short, onchange: (event: Event) => (short = (event.target as HTMLInputElement).checked) }), t('alsoShort', { name: `${slug || '…'}.alan` })),
         actions(submit(task, t('add')), cancel()),
       ),
   })

@@ -100,7 +100,6 @@ fn every_request_of_the_window_is_understood() {
             room: id(),
             name: "game".into(),
             device: id(),
-            short: true,
         },
         Asked::RemoveSite {
             room: id(),
