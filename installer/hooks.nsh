@@ -21,7 +21,30 @@
 !macroundef MUI_PAGE_DIRECTORY
 !macro MUI_PAGE_DIRECTORY
   !undef MUI_PAGE_CUSTOMFUNCTION_PRE
+
+  ; A newer installer that somebody starts by hand is an update. Tauri would ask whether to uninstall first, and does not
+  ; in a passive update, so that is switched on for that page only. It stands here because Tauri's variables exist by now.
+  Function AlanAfterWelcome
+    ReadRegStr $0 HKLM "${UNINSTKEY}" "DisplayVersion"
+    ${If} $0 != ""
+      nsis_tauri_utils::SemverCompare "${VERSION}" $0
+      Pop $1
+      ${If} $1 = 1
+        StrCpy $AlanByHand 1
+        StrCpy $PassiveMode 1
+        StrCpy $UpdateMode 1
+      ${EndIf}
+    ${EndIf}
+  FunctionEnd
 !macroend
+
+; The next page that Tauri makes is the first one.
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE AlanAfterWelcome
+
+; 1 while AlanAfterWelcome has switched the passive update on.
+Var AlanByHand
+; 1 while Alan has ended for an update from his own window and has to come back, also if nothing was installed.
+Var AlanComesBack
 
 ; 1 while an older version is stopped and its service disabled, before the new files are checked.
 Var AlanStopped
@@ -42,11 +65,17 @@ Function .onInstFailed
     ${Else}
       StrCpy $0 1
     ${EndIf}
+    ${If} $0 != 0
+      StrCpy $AlanComesBack 0
+    ${EndIf}
     ${If} $0 == 0
       MessageBox MB_ICONINFORMATION "Nothing was changed: the Alan that was installed before can be used again." /SD IDOK
     ${Else}
       MessageBox MB_ICONSTOP "Alan is switched off and cannot be used now. Restart Windows and run this installer again.$\r$\n$\r$\n$1" /SD IDOK
     ${EndIf}
+  ${EndIf}
+  ${If} $AlanComesBack = 1
+    nsis_tauri_utils::RunAsUser "$INSTDIR\Alan.exe" ""
   ${EndIf}
   SetErrorLevel 2
 FunctionEnd
@@ -75,6 +104,14 @@ FunctionEnd
 
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+  ${If} $AlanByHand = 1
+    StrCpy $AlanByHand 0
+    StrCpy $PassiveMode 0
+    StrCpy $UpdateMode 0
+  ${ElseIf} $PassiveMode = 1
+  ${AndIf} $UpdateMode = 1
+    StrCpy $AlanComesBack 1
+  ${EndIf}
   ; Tauri would download Microsoft's installer into the user's folder and run it with admin rights.
   ${If} $Webview2Version == ""
     DetailPrint "Microsoft Edge WebView2 is missing: https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -118,6 +155,7 @@ FunctionEnd
 !macro NSIS_HOOK_POSTINSTALL
   ; From here on the older version is not whole any more, and its service stays disabled until the new one is checked.
   StrCpy $AlanStopped 0
+  StrCpy $AlanComesBack 0
   !system 'powershell -NoProfile -ExecutionPolicy Bypass -File "${ALAN_SUMS_SCRIPT}" -App "${MAINBINARYSRCPATH}" -Out "${ALAN_SUMS}"' = 0
   !define /file ALAN_SUMS_TEXT "${ALAN_SUMS}"
   DetailPrint "Checking the files"
@@ -183,5 +221,7 @@ FunctionEnd
   Delete "$INSTDIR\wintun.dll"
   Delete "$INSTDIR\root.crt"
   Delete "$INSTDIR\old-roots.txt"
+  ; The installer of the last update, in a folder that only administrators can write to.
+  RMDir /r "$INSTDIR\update"
   RMDir "$INSTDIR"
 !macroend

@@ -4,7 +4,8 @@ Builds Alan's installer for Windows.
     C:\src\alan\installer\build.ps1 -Control https://... -AlanKey <64 hex digits> `
         -AddressKey <64 hex digits> -Wintun "C:\Program Files\Tailscale\wintun.dll" -RootCertificate C:\alan-ca\root.crt
 
-Without -RootCertificate the installer brings no certificate. Needs Rust, Node, and `npm ci` done in app\.
+Without -RootCertificate the installer brings no certificate. With -UpdateList and -UpdateKey this Alan updates himself;
+UPDATES.md explains both. Needs Rust, Node, and `npm ci` done in app\.
 Tauri would download NSIS where it is missing; this stops before that, unless -AllowDownload is given.
 #>
 param(
@@ -13,6 +14,8 @@ param(
     [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{64}$')] [string] $AddressKey,
     [Parameter(Mandatory)] [string] $Wintun,
     [string] $RootCertificate,
+    [ValidatePattern('^https://')] [string] $UpdateList,
+    [string] $UpdateKey,
     [string] $Out,
     [switch] $AllowDownload
 )
@@ -27,6 +30,13 @@ function Invoke-Program([string] $what, [scriptblock] $run) {
     $ErrorActionPreference = 'Continue'
     & $run
     if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" }
+}
+
+if ([bool]$UpdateList -ne [bool]$UpdateKey) { throw '-UpdateList and -UpdateKey belong together' }
+$updateKeyLine = ''
+if ($UpdateKey) {
+    . "$PSScriptRoot\update-key.ps1"
+    $updateKeyLine = Read-UpdateKey $UpdateKey
 }
 
 # The driver's DLL: signed by its maker, unchanged, and for 64 bits.
@@ -56,11 +66,13 @@ $panel = [Drawing.Image]::FromFile("$PSScriptRoot\panel.png")
 $panel.Save("$target\panel.bmp", [Drawing.Imaging.ImageFormat]::Bmp)
 $panel.Dispose()
 
-$before = $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:CARGO_TARGET_DIR
+$before = $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:ALAN_UPDATE_LIST, $env:ALAN_UPDATE_KEY, $env:CARGO_TARGET_DIR
 try {
     $env:ALAN_CONTROL = $Control
     $env:ALAN_PUBLIC_KEY = $AlanKey
     $env:ALAN_ADDRESS_KEY = $AddressKey
+    $env:ALAN_UPDATE_LIST = $UpdateList
+    $env:ALAN_UPDATE_KEY = $updateKeyLine
     $env:CARGO_TARGET_DIR = $target
     Push-Location $repo
     Invoke-Program 'cargo' { cargo build --release -p alan-service }
@@ -98,7 +110,7 @@ try {
     Invoke-Program 'tauri' { npx --no-install tauri build --ci --bundles nsis --config "$target\tauri.json" }
 } finally {
     Pop-Location
-    $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:CARGO_TARGET_DIR = $before
+    $env:ALAN_CONTROL, $env:ALAN_PUBLIC_KEY, $env:ALAN_ADDRESS_KEY, $env:ALAN_UPDATE_LIST, $env:ALAN_UPDATE_KEY, $env:CARGO_TARGET_DIR = $before
 }
 $made = @(Get-ChildItem "$target\release\bundle\nsis\*.exe")
 if ($made.Count -ne 1) { throw 'expected one installer' }
