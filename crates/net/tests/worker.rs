@@ -919,6 +919,21 @@ async fn one_of_two_gets_the_last_use() {
     }
 }
 
+/// Alan is off, and whoever saves the backup code takes longer than an unused connection lasts.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn an_owner_stays_one_without_a_connection() {
+    let owner = creator(&world(), 26).await;
+    let shown = async || owner.now().await["desks"][0].clone();
+    assert_eq!(shown().await["owner"], json!(true));
+    let start = std::time::Instant::now();
+    while shown().await["up"] == json!(true) {
+        assert!(start.elapsed().as_secs() < 40, "the connection stays");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(shown().await["owner"], json!(true));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn owners_change_the_registry_at_once() {
