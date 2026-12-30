@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parsePorts, toSlug } from './games.ts'
-import { parseInvite } from './invite.ts'
+import { parseInvite } from './code.ts'
 import { en } from './text/en.ts'
 import { ro } from './text/ro.ts'
 

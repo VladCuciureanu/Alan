@@ -1,7 +1,7 @@
 import { app, ask, closeDialog, go, keepDialog, openDialog, render, roomOf, Task, toast } from './app.ts'
 import { type Child, clean, h, icon } from './dom.ts'
 import { type Game, games, parsePorts, toSlug } from './games.ts'
-import { parseInvite } from './invite.ts'
+import { parseInvite } from './code.ts'
 import type { Port, Room } from './model.ts'
 import { actions, button, copy, field, form, helpText, icons, problems, radios, select, stacked, submit, textInput } from './parts.ts'
 import { dateTime, t } from './text/index.ts'

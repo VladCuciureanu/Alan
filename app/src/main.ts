@@ -1,5 +1,5 @@
 import { app, go, render, start } from './app.ts'
-import { adminPage } from './admin-page.ts'
+import { adminPage } from './desk-page.ts'
 import { joinDialog } from './dialogs.ts'
 import { type Child, h } from './dom.ts'
 import { casing, closing, head, powerNow, pressPower, tellTray } from './head.ts'
