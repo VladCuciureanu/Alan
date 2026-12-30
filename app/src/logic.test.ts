@@ -14,16 +14,17 @@ function encode(bytes: number[]) {
 }
 
 test('an invite is read from a link, an app link and a bare code', () => {
-  const bytes = [1, ...Array.from({ length: 32 }, (_, i) => i), ...Array(34).fill(0)]
+  const bytes = [3, ...Array.from({ length: 32 }, (_, i) => i), ...Array(64).fill(0), ...new TextEncoder().encode('desk.example.org'), 0, 0]
   const full = encode(bytes)
-  assert.equal(full.length, 108)
   const grouped = full.match(/.{1,5}/g)!.join('-')
   for (const text of [full, grouped.toLowerCase(), `https://x.workers.dev/i#${grouped}`, ` alan://join#${full}\n`, full.replace(/0/g, 'o').replace(/1/g, 'l')]) {
     assert.deepEqual(parseInvite(text), { code: grouped, room }, text)
   }
-  for (const text of ['', 'hello', full.slice(1), full + '0', 'U' + full.slice(1), 'https://example.com/', encode([2, ...bytes.slice(1)])]) {
+  for (const text of ['', 'hello', full.slice(0, 100), full.repeat(6), 'U' + full.slice(1), 'https://example.com/', encode([0x43, ...bytes.slice(1)])]) {
     assert.equal(parseInvite(text), null, text)
   }
+  // Whether this Alan or the invite is too old, the service says
+  for (const kind of [1, 4]) assert.equal(parseInvite(encode([kind, ...bytes.slice(1)]))?.room, '')
 })
 
 test('ports', () => {

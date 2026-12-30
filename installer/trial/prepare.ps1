@@ -39,9 +39,7 @@ if (-not (Test-Path "$ca\root.key")) {
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 if (-not $SkipInstaller) {
-    & "$repo\installer\build.ps1" -Control http://127.0.0.1:8793 -Wintun $Wintun -RootCertificate "$ca\root.crt" -Out $Out `
-        -AlanKey 8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394 `
-        -AddressKey 48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
+    & "$repo\installer\build.ps1" -Control http://127.0.0.1:8793 -Wintun $Wintun -RootCertificate "$ca\root.crt" -Out $Out
 }
 
 # One server's certificate from the test CA, and one from a CA that nobody trusts. It lives only as long as this script.

@@ -75,7 +75,7 @@ function Join-Node([string] $name, [string] $link) {
     Switch-NodeOn $name
 }
 
-function Get-NodeState([string] $name) { (Ask-Node $name hello @{ protocol = 1 }).state }
+function Get-NodeState([string] $name) { (Ask-Node $name hello @{ protocol = 2 }).state }
 
 # What a program in the container sees.
 function Use-Node([string] $name) { Invoke-Docker exec "alan-trial-$name-tools" node /trial.mjs @args }
@@ -197,7 +197,7 @@ $steps = {
         $script:ip[$name] = (Get-Member $name).ip
     }
     $script:ip.pc = (Get-PcState).me.ip
-    foreach ($name in 'web', 'wrong') { [void](Ask-Pc set_name_entry @{ room = $home_; name = $name; device = (Get-Member $name).id }) }
+    foreach ($name in 'web', 'wrong') { [void](Ask-Pc set_site @{ room = $home_; name = $name; device = (Get-Member $name).id; short = $false }) }
     $script:hostedByTwo = @{ room = $home_; label = 'OpenTTD'; ports = @(@{ proto = 'udp'; port = 3979 }, @{ proto = 'tcp'; port = 3979 }, @{ proto = 'tcp'; port = 3980 }) }
     [void](Ask-Node two host $hostedByTwo)
     Check 'this PC sees what the other one hosts' { @((Get-PcState).rooms | ForEach-Object { $_.hosted }).label -contains 'OpenTTD' } 10
@@ -231,12 +231,12 @@ $steps = {
         Check 'another open port stays closed' { & $closed two 8124 }
         Check 'the game is closed to the other room' { & $closed three 3979 }
         Check 'which does not find it either' { (Use-Node three find $ip.three) -notlike "*$($ip.pc)*" }
-        [void](Ask-Pc unhost @{ label = 'Game' })
+        [void](Ask-Pc unhost @{ game = ((Get-PcState).hosting | Where-Object label -eq 'Game').id })
         # Connections that exist may end in peace for a moment.
         Start-Sleep -Seconds 1
         Check 'no longer hosted: closed again' { & $closed two 3979 } 15
         Check 'and not found any more' { (Use-Node two find $ip.two) -notlike "*$($ip.pc)*" }
-        [void](Ask-Pc unhost @{ label = 'control' })
+        [void](Ask-Pc unhost @{ game = ((Get-PcState).hosting | Where-Object label -eq 'control').id })
         Set-GamePermission $false
         Stop-Unprivileged
 

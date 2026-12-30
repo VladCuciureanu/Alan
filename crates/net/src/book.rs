@@ -8,21 +8,22 @@ use std::{
 };
 
 use alan_core::{
-    Id, Refused, RootKeys, Secret, Signer,
-    addresses::Address,
+    Id, Refused, Secret, Signer,
+    desk::Desk,
     dns::Names,
     documents::MAX_MEMBERS,
     envelope::Envelope,
     filter::{Filter, Hosted, Port},
     rooms::{Access, Change, Right, Room, Rooms},
+    sealed::Kind,
 };
-use iroh::RelayUrl;
+use iroh::{RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
 use crate::{
-    daemon::Failure,
     store::{Settings, StoreError},
     util::{lock, now, unix_now},
     vault::{Loaded, RoomKey, Vault},
@@ -30,8 +31,9 @@ use crate::{
 
 /// Something that the user hosts for one room.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Hosting {
+    /// Stays the same when the label changes.
+    pub id: Uuid,
     pub room: Id,
     pub label: String,
     pub ports: Vec<Port>,
@@ -40,10 +42,14 @@ pub struct Hosting {
 /// Between two fetches of a room that documents of others caused.
 const BETWEEN_FETCHES: Duration = Duration::from_secs(60);
 
+/// More relays than these are not tried for one friend.
+const MOST_RELAYS: usize = 4;
+
 /// Whose documents they are, or who passes them on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum From {
-    ControlService,
+    /// The one with this key. It speaks only for the rooms that it keeps.
+    Desk(Id),
     Member,
     /// Not permitted, or not yet.
     Visitor,
@@ -51,16 +57,15 @@ pub enum From {
 
 pub struct Book {
     pub vault: Arc<dyn Vault>,
-    keys: RootKeys,
     pub me: Id,
     device: Secret,
     inner: Mutex<Inner>,
     /// Taken after `inner`, never before it.
     filter: Mutex<Filter>,
     changed: watch::Sender<u64>,
-    /// Rooms to fetch from the control service, because a document did not fit what is known.
+    /// Rooms to ask their front desk for, because a document did not fit what is known.
     wanted: Mutex<Wanted>,
-    wants: Notify,
+    wants: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -71,41 +76,48 @@ struct Wanted {
 }
 
 struct Inner {
-    /// `None` until the control service has given this device its address.
-    rooms: Option<Rooms>,
+    rooms: Rooms,
     settings: Settings,
     hosting: Vec<Hosting>,
     access: Option<Access>,
     names: Names,
-    /// What the control service says about others. Only for display and for how often to dial.
-    online: BTreeMap<Id, BTreeSet<Id>>,
-    /// Rooms that the control service has closed for this device.
+    /// Who is connected to the front desk of each room, and at which relay: sealed. Only for how often to dial, and where.
+    online: BTreeMap<Id, BTreeMap<Id, Option<String>>>,
+    /// Rooms that their front desk has closed for this device.
     closed: BTreeSet<Id>,
+    /// What each front desk offers to rooms without a relay of their own.
+    desk_relays: BTreeMap<Id, RelayUrl>,
+    /// Somebody has a newer Alan that this one does not understand.
+    met_newer: bool,
 }
 
 impl Book {
-    pub fn new(vault: Arc<dyn Vault>, loaded: Loaded, keys: RootKeys) -> Result<Self, StoreError> {
+    pub fn new(vault: Arc<dyn Vault>, loaded: Loaded) -> Result<Self, StoreError> {
         let me = loaded.device.id();
         let damaged = |_| StoreError::Damaged("rooms.json".into());
-        let rooms = loaded.rooms.map(|saved| Rooms::restore(&saved, keys, me));
+        let rooms = match loaded.rooms {
+            Some(saved) => Rooms::restore(&saved, &loaded.device).map_err(damaged)?,
+            None => Rooms::new(&loaded.device),
+        };
         let book = Book {
-            keys,
             me,
             device: loaded.device,
             inner: Mutex::new(Inner {
-                rooms: rooms.transpose().map_err(damaged)?,
+                rooms,
                 settings: loaded.settings,
                 hosting: Vec::new(),
                 access: None,
                 names: Names::default(),
                 online: BTreeMap::new(),
                 closed: BTreeSet::new(),
+                desk_relays: BTreeMap::new(),
+                met_newer: false,
             }),
             vault,
             filter: Mutex::new(Filter::new()),
             changed: watch::Sender::new(0),
             wanted: Mutex::default(),
-            wants: Notify::new(),
+            wants: watch::Sender::new(0),
         };
         book.refresh();
         Ok(book)
@@ -120,56 +132,83 @@ impl Book {
         self.changed.subscribe()
     }
 
-    pub fn ip(&self) -> Option<Ipv4Addr> {
-        lock(&self.inner).rooms.as_ref().map(Rooms::ip)
+    /// This device's address, which follows from its key and never changes.
+    pub fn ip(&self) -> Ipv4Addr {
+        lock(&self.inner).rooms.ip()
     }
 
-    pub fn address(&self) -> Option<Address> {
-        lock(&self.inner).rooms.as_ref().map(|r| r.address().clone())
-    }
-
-    /// Takes the address that the control service gave this device, if it is one. It never changes again.
-    pub fn registered(&self, address: Address) -> Result<(), Failure> {
+    /// This front desk knows this device now.
+    pub fn registered(&self, desk: &Desk) -> Result<(), StoreError> {
         let mut inner = lock(&self.inner);
-        if let Some(rooms) = &inner.rooms {
-            if rooms.ip() != address.ip {
-                warn!(
-                    "the control service names {} as the address of this device: ignored",
-                    address.ip
-                );
-            }
+        if inner.settings.registered && inner.settings.desks.contains(desk) {
             return Ok(());
         }
-        let rooms = Rooms::new(self.keys, self.me, address)?;
-        self.vault.save_rooms(&rooms.save())?;
-        inner.settings.registered = true;
-        self.vault.save_settings(&inner.settings)?;
-        inner.rooms = Some(rooms);
-        self.apply(&mut inner);
+        self.vault.save_rooms(&inner.rooms.save())?;
+        let mut settings = inner.settings.clone();
+        settings.registered = true;
+        if !settings.desks.contains(desk) {
+            settings.desks.push(desk.clone());
+        }
+        self.vault.save_settings(&settings)?;
+        inner.settings = settings;
+        self.changed.send_modify(|n| *n += 1);
         Ok(())
     }
 
-    pub fn snapshot(&self) -> Option<Rooms> {
+    /// The front desks of the rooms, and others that know this device.
+    pub fn desks(&self) -> Vec<Desk> {
+        let inner = lock(&self.inner);
+        let mut desks: Vec<Desk> = Vec::new();
+        let of_rooms = inner.rooms.rooms().map(Room::desk);
+        for desk in of_rooms.chain(&inner.settings.desks) {
+            if !desks.contains(desk) {
+                desks.push(desk.clone());
+            }
+        }
+        desks
+    }
+
+    /// Forgets a front desk that keeps no room of this device. False if it keeps one.
+    pub fn forget_desk(&self, desk: &Desk) -> bool {
+        if !self.rooms_at(&desk.id).is_empty() {
+            return false;
+        }
+        if let Err(e) = self.change_settings(|s| s.desks.retain(|d| d != desk)) {
+            warn!("cannot store the settings: {e}");
+        }
+        true
+    }
+
+    pub fn rooms_at(&self, desk: &Id) -> Vec<Id> {
+        let inner = lock(&self.inner);
+        let there = inner.rooms.rooms().filter(|r| r.desk().id == *desk);
+        there.map(Room::id).collect()
+    }
+
+    fn is_at(&self, room: &Id, desk: &Id) -> bool {
+        self.with_room(room, |_, r| r.desk().id == *desk) == Some(true)
+    }
+
+    pub fn snapshot(&self) -> Rooms {
         lock(&self.inner).rooms.clone()
     }
 
     pub fn with_room<T>(&self, id: &Id, read: impl FnOnce(&Rooms, &Room) -> T) -> Option<T> {
         let inner = lock(&self.inner);
-        let rooms = inner.rooms.as_ref()?;
-        Some(read(rooms, rooms.room(id)?))
+        Some(read(&inner.rooms, inner.rooms.room(id)?))
     }
 
     pub fn room_ids(&self) -> Vec<Id> {
         let inner = lock(&self.inner);
-        inner.rooms.iter().flat_map(Rooms::rooms).map(Room::id).collect()
+        inner.rooms.rooms().map(Room::id).collect()
     }
 
     /// Changes the rooms as a whole or not at all, and stores them.
     pub fn update<T>(&self, change: impl FnOnce(&mut Rooms) -> Result<T, Refused>) -> Result<T, Refused> {
         let mut inner = lock(&self.inner);
-        let mut copy = inner.rooms.clone().ok_or(Refused::UnknownRoom)?;
+        let mut copy = inner.rooms.clone();
         let result = change(&mut copy)?;
-        inner.rooms = Some(copy);
+        inner.rooms = copy;
         self.save(&inner);
         self.apply(&mut inner);
         Ok(result)
@@ -178,11 +217,20 @@ impl Book {
     /// Checks a document and, if it is new, stores and applies it.
     pub fn accept(&self, envelope: &Envelope, from: From) -> Result<Change, Refused> {
         let mut inner = lock(&self.inner);
-        let rooms = inner.rooms.as_mut().ok_or(Refused::UnknownRoom)?;
+        let rooms = &mut inner.rooms;
         let result = match from {
-            From::ControlService => rooms.accept_confirmed(envelope, unix_now()),
+            From::Desk(desk) => {
+                let room = room_of(envelope).and_then(|id| rooms.room(&id));
+                if room.is_some_and(|r| r.desk().id != desk) {
+                    return Err(Refused::OtherDesk);
+                }
+                rooms.accept_confirmed(envelope, unix_now())
+            }
             From::Member | From::Visitor => rooms.accept(envelope, unix_now()),
         };
+        if result == Err(Refused::NewerFormat) && from != From::Visitor {
+            inner.met_newer = true;
+        }
         match &result {
             Ok(change) if change.changed => {
                 for warning in &change.warnings {
@@ -197,7 +245,7 @@ impl Book {
     }
 
     /// Accepts what others sent. Older or repeated documents are normal; what does not fit yet makes this device
-    /// ask the control service about `room`, but not for a visitor.
+    /// ask the front desk about `room`, but not for a visitor.
     pub fn take(&self, envelope: &Envelope, room: Option<&Id>, from: From) {
         let result = self.accept(envelope, from);
         match result {
@@ -218,26 +266,29 @@ impl Book {
     fn want(&self, room: Id) {
         if self.knows(&room) {
             lock(&self.wanted).rooms.insert(room);
-            self.wants.notify_one();
+            self.wants.send_modify(|n| *n += 1);
         }
     }
 
     fn knows(&self, room: &Id) -> bool {
-        let inner = lock(&self.inner);
-        inner.rooms.as_ref().is_some_and(|r| r.room(room).is_some())
+        lock(&self.inner).rooms.room(room).is_some()
     }
 
-    /// Waits until rooms are to be fetched, each at most once in `BETWEEN_FETCHES`, and only while `may` allows it.
-    pub async fn wanted(&self, may: impl Fn() -> bool) -> BTreeSet<Id> {
+    /// Waits until rooms of this front desk are to be fetched, each at most once in `BETWEEN_FETCHES`, and only while
+    /// `may` allows it.
+    pub async fn wanted(&self, desk: &Id, may: impl Fn() -> bool) -> BTreeSet<Id> {
         const LOOK_AGAIN: Duration = Duration::from_secs(1);
+        let mut wants = self.wants.subscribe();
         loop {
+            wants.borrow_and_update();
+            let there = self.rooms_at(desk);
             let waiting = {
                 let mut wanted = lock(&self.wanted);
                 let Wanted { rooms, fetched } = &mut *wanted;
                 fetched.retain(|_, at| at.elapsed() < BETWEEN_FETCHES);
                 let due: BTreeSet<Id> = rooms
                     .iter()
-                    .filter(|r| !fetched.contains_key(r))
+                    .filter(|r| there.contains(r) && !fetched.contains_key(r))
                     .copied()
                     .collect();
                 if !due.is_empty() && may() {
@@ -245,20 +296,18 @@ impl Book {
                     fetched.extend(due.iter().map(|r| (*r, Instant::now())));
                     return due;
                 }
-                !rooms.is_empty()
+                rooms.iter().any(|r| there.contains(r))
             };
             if waiting {
                 tokio::time::sleep(LOOK_AGAIN).await;
             } else {
-                self.wants.notified().await;
+                let _ = wants.changed().await;
             }
         }
     }
 
     fn save(&self, inner: &Inner) {
-        if let Some(rooms) = &inner.rooms
-            && let Err(e) = self.vault.save_rooms(&rooms.save())
-        {
+        if let Err(e) = self.vault.save_rooms(&inner.rooms.save()) {
             error!("cannot store the rooms: {e}");
         }
     }
@@ -266,30 +315,28 @@ impl Book {
     /// Follows the clock: rooms expire.
     pub fn refresh(&self) {
         let mut inner = lock(&self.inner);
-        let Some(rooms) = &inner.rooms else { return };
-        if inner.access.as_ref() != Some(&rooms.access(unix_now())) {
+        if inner.access.as_ref() != Some(&inner.rooms.access(unix_now())) {
             self.apply(&mut inner);
         }
     }
 
     fn apply(&self, inner: &mut Inner) {
         let now = now();
-        if let Some(rooms) = &inner.rooms {
-            let access = rooms.access(now.unix);
-            let mut filter = lock(&self.filter);
-            filter.set_access(&access, now);
-            filter.set_lan_room(rooms.lan_room(inner.settings.lan_room));
-            filter.set_find_lan_games(inner.settings.find_lan_games);
-            inner.hosting.retain(|h| rooms.room(&h.room).is_some());
-            inner.online.retain(|room, _| rooms.room(room).is_some());
-            inner.closed.retain(|room| rooms.room(room).is_some());
-            if let Err(e) = filter.set_hosted(&hosted(&inner.hosting), now) {
-                error!("cannot open the ports: {e}");
-            }
-            drop(filter);
-            inner.names = rooms.visible_names(now.unix);
-            inner.access = Some(access);
+        let rooms = &inner.rooms;
+        let access = rooms.access(now.unix);
+        let mut filter = lock(&self.filter);
+        filter.set_access(&access, now);
+        filter.set_lan_room(rooms.lan_room(inner.settings.lan_room));
+        filter.set_find_lan_games(inner.settings.find_lan_games);
+        inner.hosting.retain(|h| rooms.room(&h.room).is_some());
+        inner.online.retain(|room, _| rooms.room(room).is_some());
+        inner.closed.retain(|room| rooms.room(room).is_some());
+        if let Err(e) = filter.set_hosted(&hosted(&inner.hosting), now) {
+            error!("cannot open the ports: {e}");
         }
+        drop(filter);
+        inner.names = rooms.visible_names(now.unix);
+        inner.access = Some(access);
         self.changed.send_modify(|n| *n += 1);
     }
 
@@ -319,14 +366,59 @@ impl Book {
             .unwrap_or_default()
     }
 
+    /// The relays that this device looks for: those of the rooms that are on, then those of their front desks. With
+    /// whether an owner runs it.
+    pub fn relays(&self) -> Vec<(RelayUrl, bool)> {
+        let own = self.own_relays(None);
+        let inner = lock(&self.inner);
+        let on = inner.rooms.rooms().filter(|r| r.is_on());
+        let of_desks = on.filter_map(|r| inner.desk_relays.get(&r.desk().id));
+        let mut all: Vec<_> = own.into_iter().map(|url| (url, true)).collect();
+        for url in of_desks {
+            if !all.iter().any(|(known, _)| known == url) {
+                all.push((url.clone(), false));
+            }
+        }
+        all
+    }
+
+    pub fn set_desk_relay(&self, desk: Id, relay: Option<RelayUrl>) {
+        let relays = &mut lock(&self.inner).desk_relays;
+        match relay {
+            Some(relay) => relays.insert(desk, relay),
+            None => relays.remove(&desk),
+        };
+    }
+
+    /// Where a friend probably is: at the relay that he names through a front desk, else at one that both could use.
+    /// Only relays that this device would use anyway, so that nobody can make it connect to an address of their choice.
+    pub fn relays_to(&self, id: &Id) -> Vec<RelayUrl> {
+        let shared = self.shared_rooms(id);
+        let mut own = self.own_relays(Some(id));
+        let inner = lock(&self.inner);
+        let rooms = || shared.iter().filter_map(|room| inner.rooms.room(room));
+        let of_desks = rooms().filter_map(|r| inner.desk_relays.get(&r.desk().id));
+        own.extend(of_desks.cloned());
+        let public = RelayMode::Default.relay_map();
+        let named = rooms().filter_map(|room| {
+            let text = inner.online.get(&room.id())?.get(id)?.as_ref()?;
+            let url: String = room.open(Kind::Relay, Some(id), text)?;
+            let url: RelayUrl = url.parse().ok()?;
+            (own.contains(&url) || public.contains(&url)).then_some(url)
+        });
+        let named: Vec<RelayUrl> = named.collect();
+        let best = if named.is_empty() { own } else { named };
+        best.into_iter().take(MOST_RELAYS).collect()
+    }
+
     /// The relays that owners run: of the rooms shared with this device, or of all rooms that are on.
     pub fn own_relays(&self, with: Option<&Id>) -> Vec<RelayUrl> {
         let shared = with.map(|id| self.shared_rooms(id));
         let wanted = |r: &&Room| shared.as_ref().is_none_or(|rooms| rooms.contains(&r.id()));
         let inner = lock(&self.inner);
-        let on = inner.rooms.iter().flat_map(Rooms::rooms).filter(|r| r.is_on());
+        let on = inner.rooms.rooms().filter(|r| r.is_on());
         let mut relays: Vec<RelayUrl> = Vec::new();
-        for url in on.filter(wanted).filter_map(Room::rules).flat_map(|r| &r.relays) {
+        for url in on.filter(wanted).flat_map(Room::relays) {
             if let Ok(url) = url.parse()
                 && !relays.contains(&url)
             {
@@ -338,7 +430,7 @@ impl Book {
 
     pub fn documents(&self, rooms: &[Id]) -> Vec<Envelope> {
         let inner = lock(&self.inner);
-        let known = inner.rooms.iter().flat_map(Rooms::rooms);
+        let known = inner.rooms.rooms();
         known
             .filter(|r| rooms.contains(&r.id()))
             .flat_map(Room::documents)
@@ -366,7 +458,7 @@ impl Book {
     /// The room that gets this device's broadcasts now.
     pub fn lan_room(&self) -> Option<Id> {
         let inner = lock(&self.inner);
-        inner.rooms.as_ref()?.lan_room(inner.settings.lan_room)
+        inner.rooms.lan_room(inner.settings.lan_room)
     }
 
     pub fn hosted_ports(&self) -> BTreeSet<Port> {
@@ -392,25 +484,36 @@ impl Book {
         Ok(())
     }
 
-    pub fn set_online(&self, room: Id, ids: impl IntoIterator<Item = Id>) {
-        if self.knows(&room) {
-            let ids = ids.into_iter().take(MAX_MEMBERS).collect();
-            lock(&self.inner).online.insert(room, ids);
+    /// What a front desk says about a room that it keeps.
+    pub fn set_online(&self, desk: &Id, room: Id, at: impl IntoIterator<Item = (Id, Option<String>)>) {
+        if self.is_at(&room, desk) {
+            let at = at.into_iter().take(MAX_MEMBERS).collect();
+            lock(&self.inner).online.insert(room, at);
         }
     }
 
-    pub fn forget_online(&self) {
-        lock(&self.inner).online.clear();
+    pub fn forget_online(&self, desk: &Id) {
+        let there = self.rooms_at(desk);
+        lock(&self.inner).online.retain(|room, _| !there.contains(room));
     }
 
-    /// `None` if the control service has not said anything about the rooms.
+    /// `None` if no front desk has said anything about a room shared with this device.
     pub fn is_online(&self, id: &Id) -> Option<bool> {
+        let shared = self.shared_rooms(id);
         let inner = lock(&self.inner);
-        (!inner.online.is_empty()).then(|| inner.online.values().any(|ids| ids.contains(id)))
+        let mut said = shared.iter().filter_map(|room| inner.online.get(room)).peekable();
+        said.peek()?;
+        Some(said.any(|at| at.contains_key(id)))
     }
 
-    pub fn set_closed(&self, room: Id, closed: bool) {
-        if !self.knows(&room) {
+    /// Whether somebody sent something that only a newer Alan understands.
+    pub fn met_newer(&self) -> bool {
+        lock(&self.inner).met_newer
+    }
+
+    /// What a front desk says about a room that it keeps.
+    pub fn set_closed(&self, desk: &Id, room: Id, closed: bool) {
+        if !self.is_at(&room, desk) {
             return;
         }
         let mut inner = lock(&self.inner);
@@ -464,10 +567,20 @@ fn hosted(hosting: &[Hosting]) -> Vec<Hosted> {
         .collect()
 }
 
+/// The room that a document claims to be of. Not checked.
+pub fn room_of(document: &Envelope) -> Option<Id> {
+    #[derive(Deserialize)]
+    struct OfRoom {
+        room: Id,
+    }
+    let payload = data_encoding::BASE64.decode(document.payload.as_bytes()).ok()?;
+    serde_json::from_slice::<OfRoom>(&payload).ok().map(|p| p.room)
+}
+
 /// The type is a stranger's text until it is checked.
 fn kind(envelope: &Envelope) -> &str {
     match envelope.kind.as_str() {
-        known @ ("registry" | "room" | "rules" | "members" | "invite" | "join") => known,
+        known @ ("room" | "rules" | "members" | "invite" | "join") => known,
         _ => "unknown",
     }
 }

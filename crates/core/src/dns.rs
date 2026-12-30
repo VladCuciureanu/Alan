@@ -1,9 +1,6 @@
 //! The name server for `.alan`.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::Ipv4Addr,
-};
+use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use crate::{Id, rooms::Rooms};
 
@@ -33,20 +30,12 @@ impl Rooms {
             peer.rooms.contains_key(room).then_some(peer.ip)
         };
         let mut names = BTreeMap::new();
-        if let Some(registry) = self.registry() {
-            for (name, short) in &registry.content().names {
-                address(&short.id, &short.room).map(|ip| names.insert(name.clone(), ip));
-            }
-        }
-        let mut taken = BTreeSet::new();
-        for room in self.rooms() {
-            let Some(room_name) = room.name() else { continue };
-            // A room keeps its name from later ones even while it is switched off.
-            if !taken.insert(room_name) {
-                continue;
-            }
-            for (name, entry) in room.names().into_iter().flatten() {
-                address(&entry.id, &room.id()).map(|ip| names.insert(format!("{name}.{room_name}"), ip));
+        for (room, sites) in self.sites() {
+            for site in sites {
+                if let Some(ip) = address(&site.device, &room) {
+                    site.short.map(|short| names.insert(short, ip));
+                    names.insert(site.full, ip);
+                }
             }
         }
         Names(names)

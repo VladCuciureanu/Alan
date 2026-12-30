@@ -14,7 +14,7 @@ use tokio::task::AbortHandle;
 use crate::pipe::Stream;
 use crate::request::Request;
 
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 const LONGEST_REQUEST: usize = 64 * 1024;
 /// More than the contract's 64 KiB: the state of a few large rooms does not fit in that.
 const LONGEST_MESSAGE: u64 = 1024 * 1024;
@@ -244,7 +244,7 @@ mod tests {
         let (service, mut server, _messages) = connected();
         let (answer, ()) = tokio::join!(service.hello(), async {
             let hello = read(&mut server).await;
-            assert_eq!(hello["protocol"], 1);
+            assert_eq!(hello["protocol"], PROTOCOL);
             write(
                 &mut server,
                 json!({"id": hello["id"], "ok": true, "version": "0.0.1"}),

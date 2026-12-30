@@ -1,10 +1,6 @@
 mod common;
 
-use alan_core::{
-    dns::Names,
-    documents::{NameEntry, Registry, ShortName},
-    rooms::Rooms,
-};
+use alan_core::{dns::Names, documents::Site, rooms::Rooms, sealed::Kind};
 use common::*;
 
 const OTHER: u8 = 0x11;
@@ -34,34 +30,42 @@ fn ask(names: &Names, name: &str, kind: u16) -> (u8, Option<[u8; 4]>) {
     (a[3] & 15, ip)
 }
 
+fn short(name: &str, device: u8) -> Site {
+    Site {
+        short: true,
+        ..site(name, device)
+    }
+}
+
 fn state() -> Rooms {
     let mut list = members(1, &[1, 2, 3, 4]);
-    let entry = |n| NameEntry { id: id(n) };
-    list.names = [
-        ("game".into(), entry(2)),
-        ("mine".into(), entry(1)),
-        ("gate".into(), entry(4)),
-    ]
-    .into();
+    list.sites = sites(
+        1,
+        &[
+            site("game", 2),
+            site("mine", 1),
+            short("gate", 4),
+            short("mygame", 3),
+        ],
+    );
     list.members[3].only = Some(vec![id(2)]);
-    let mut r = rooms(1, list);
-    let short = |n, room| ShortName {
-        id: id(n),
-        room: id(room),
-    };
-    let registry = Registry {
-        version: 1,
-        creators: vec![],
-        banned: vec![],
-        names: [
-            ("mygame".into(), short(3, ROOM)),
-            ("gate".into(), short(4, ROOM)),
-            ("elsewhere".into(), short(3, OTHER)),
-        ]
-        .into(),
-    };
-    r.accept(&sign(registry, ALAN), NOW).unwrap();
-    r
+    rooms(1, list)
+}
+
+/// Another room with the same name, and these sites.
+fn with_other_room(r: &mut Rooms, all: &[Site]) {
+    let secret = alan_core::RoomSecret::new(id(OTHER), [0x60; 32]);
+    let (mut room, mut rules, mut list) = (room_doc(1), rules(1), members(1, &[1, 5]));
+    (room.room, rules.room, list.room) = (id(OTHER), id(OTHER), id(OTHER));
+    rules.about = secret
+        .seal(Kind::About, None, 1, &about("treehouse", &[]), &mut dice(1))
+        .unwrap();
+    list.sites = Some(secret.seal(Kind::Sites, None, 1, &all, &mut dice(1)).unwrap());
+    r.add_room(id(OTHER), desk()).unwrap();
+    for doc in [sign(room, OTHER), sign(rules, OTHER), sign(list, OTHER)] {
+        r.accept(&doc, NOW).unwrap();
+    }
+    r.know_secret(secret).unwrap();
 }
 
 const NXDOMAIN: (u8, Option<[u8; 4]>) = (3, None);
@@ -78,8 +82,9 @@ fn names_of_members() {
         assert_eq!(ask(&names, "mygame.alan", kind), (0, None));
         assert_eq!(ask(&names, "nothing.alan", kind), NXDOMAIN);
     }
-    // `gate` talks to device 2 only, and `elsewhere` stands for a room that is not known here.
-    let hidden = ["gate.alan", "gate.treehouse.alan", "elsewhere.alan"];
+    assert_eq!(ask(&names, "mygame.treehouse.alan", 1), (0, Some(ip(3))));
+    // `gate` talks to device 2 only.
+    let hidden = ["gate.alan", "gate.treehouse.alan"];
     let missing = ["alan", "treehouse.alan", "game.alan", "x.game.treehouse.alan"];
     for name in hidden.iter().chain(&missing) {
         assert_eq!(ask(&names, name, 1), NXDOMAIN, "{name}");
@@ -95,25 +100,34 @@ fn names_of_members() {
 }
 
 #[test]
-fn a_later_room_of_the_same_name_gets_nothing() {
+fn a_later_room_of_the_same_name_takes_nothing_away() {
     let mut r = state();
-    let (mut room, mut rules, mut list) = (room_doc(1), rules(1), members(1, &[1, 5]));
-    (room.room, rules.room, list.room) = (id(OTHER), id(OTHER), id(OTHER));
-    list.names = [
-        ("game".into(), NameEntry { id: id(5) }),
-        ("new".into(), NameEntry { id: id(5) }),
-    ]
-    .into();
-    r.add_room(id(OTHER)).unwrap();
-    for doc in [sign(room, OTHER), sign(rules, OTHER), sign(list, OTHER)] {
-        r.accept(&doc, NOW).unwrap();
-    }
+    with_other_room(&mut r, &[site("game", 5), site("new", 5), site("new", 1)]);
     let names = r.visible_names(NOW);
     assert_eq!(ask(&names, "game.treehouse.alan", 1), (0, Some(ip(2))));
     assert_eq!(ask(&names, "new.treehouse.alan", 1), NXDOMAIN);
+    assert_eq!(ask(&names, "game.treehouse-2.alan", 1), (0, Some(ip(5))));
+    let shown: Vec<_> = r.rooms().map(|room| r.name_of(room)).collect();
+    assert_eq!(shown, ["treehouse", "treehouse (2)"]);
     // Nor when the first is switched off.
     r.switch(&id(ROOM), false).unwrap();
     assert_eq!(ask(&r.visible_names(NOW), "game.treehouse.alan", 1), NXDOMAIN);
+}
+
+#[test]
+fn a_short_name_that_two_rooms_want_belongs_to_neither() {
+    let mut r = state();
+    with_other_room(&mut r, &[short("mygame", 5), short("wiki", 5)]);
+    let names = r.visible_names(NOW);
+    assert_eq!(ask(&names, "mygame.alan", 1), NXDOMAIN);
+    assert_eq!(ask(&names, "mygame.treehouse.alan", 1), (0, Some(ip(3))));
+    assert_eq!(ask(&names, "mygame.treehouse-2.alan", 1), (0, Some(ip(5))));
+    assert_eq!(ask(&names, "wiki.alan", 1), (0, Some(ip(5))));
+    // Still so when one of them is off, until this device leaves it.
+    r.switch(&id(OTHER), false).unwrap();
+    assert_eq!(ask(&r.visible_names(NOW), "mygame.alan", 1), NXDOMAIN);
+    r.leave(&id(OTHER)).unwrap();
+    assert_eq!(ask(&r.visible_names(NOW), "mygame.alan", 1), (0, Some(ip(3))));
 }
 
 #[test]
