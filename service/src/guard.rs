@@ -46,7 +46,16 @@ pub enum Ask {
     RestoreRoomKey([u8; 32]),
     DeleteRoomKey(Id),
     HasOwnerKey(Id),
-    CreateOwnerKey(Desk),
+    CreateOwnerKey {
+        desk: Desk,
+        setup: Id,
+    },
+    /// The backup code that the user has not kept yet, for whoever has the setup link.
+    BackupAgain {
+        desk: Desk,
+        setup: [u8; 32],
+    },
+    BackupKept(Id),
     /// As above, for a front desk that has none here.
     RestoreOwnerKey {
         desk: Id,
@@ -140,7 +149,14 @@ impl Guard {
             Ask::CreateRoomKey(desk) => json(serde_json::to_value(self.vault.create_room_key(&desk)?))?,
             Ask::RestoreRoomKey(key) => self.vault.restore_room_key(&Secret::from_bytes(&key))?.into(),
             Ask::HasOwnerKey(desk) => self.vault.has_owner_key(&desk)?.into(),
-            Ask::CreateOwnerKey(desk) => json(serde_json::to_value(self.vault.create_owner_key(&desk)?))?,
+            Ask::CreateOwnerKey { desk, setup } => {
+                json(serde_json::to_value(self.vault.create_owner_key(&desk, &setup)?))?
+            }
+            Ask::BackupAgain { desk, setup } => {
+                let setup = Secret::from_bytes(&setup);
+                self.vault.backup_again(&desk, &setup)?.into()
+            }
+            Ask::BackupKept(desk) => self.vault.backup_kept(&desk)?.into(),
             Ask::RestoreOwnerKey { desk, key } => {
                 let key = Secret::from_bytes(&key);
                 self.vault.restore_owner_key(&desk, &key)?.into()
@@ -360,8 +376,10 @@ mod tests {
         assert_eq!(fields, ["device", "rooms", "settings"]);
 
         // An owner key signs nothing but what an administrator asked for, and this device as an owner.
-        let (owner, _): (Id, String) =
-            serde_json::from_value(ask(json!({"create_owner_key": desk.clone()})).unwrap()).unwrap();
+        let (owner, _): (Id, String) = serde_json::from_value(
+            ask(json!({"create_owner_key": {"desk": desk.clone(), "setup": at(8)}})).unwrap(),
+        )
+        .unwrap();
         let not_allowed = json!({"store": {"refused": "not_allowed"}});
         let registry =
             |change: Value| json!({"sign_registry": {"desk": at(9), "change": change, "on_top_of": null}});
@@ -380,7 +398,9 @@ mod tests {
             assert!(ask(sign).is_err());
         }
         // Nor can another key take its place.
-        assert!(ask(json!({"create_owner_key": desk})).is_err());
+        assert!(ask(json!({"create_owner_key": {"desk": desk.clone(), "setup": at(8)}})).is_err());
+        let again = json!({"backup_again": {"desk": desk, "setup": vec![8; 32]}});
+        assert_eq!(ask(again).unwrap(), Value::Null);
         let other = vec![1; 32];
         assert!(ask(json!({"restore_owner_key": {"desk": at(9), "key": other}})).is_err());
         let pass = |days: u64, uses: u64| {

@@ -211,8 +211,18 @@ impl Vault for FarVault {
         self.ask(&Ask::HasOwnerKey(*desk))
     }
 
-    fn create_owner_key(&self, desk: &Desk) -> Stored<(Id, String)> {
-        self.ask(&Ask::CreateOwnerKey(desk.clone()))
+    fn create_owner_key(&self, desk: &Desk, setup: &Id) -> Stored<(Id, String)> {
+        let (desk, setup) = (desk.clone(), *setup);
+        self.ask(&Ask::CreateOwnerKey { desk, setup })
+    }
+
+    fn backup_again(&self, desk: &Desk, setup: &Secret) -> Stored<Option<String>> {
+        let (desk, setup) = (desk.clone(), setup.to_bytes());
+        self.ask(&Ask::BackupAgain { desk, setup })
+    }
+
+    fn backup_kept(&self, desk: &Id) -> Stored<()> {
+        self.ask(&Ask::BackupKept(*desk))
     }
 
     fn restore_owner_key(&self, desk: &Id, key: &Secret) -> Stored<bool> {

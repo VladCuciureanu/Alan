@@ -46,8 +46,6 @@ pub struct Keeper {
     hear: Arc<Hear>,
     /// The relay in use.
     relay: watch::Receiver<Option<Home>>,
-    /// Backup codes of owner keys that nobody has seen yet, because setting up did not get to its end.
-    pub(crate) unshown: Mutex<HashMap<Id, String>>,
 }
 
 type Result<T> = std::result::Result<T, DeskError>;
@@ -75,7 +73,6 @@ impl Keeper {
             lines: Mutex::default(),
             hear: Arc::new(move |desk, news| hear(&hearing, desk, news)),
             relay,
-            unshown: Mutex::default(),
         })
     }
 

@@ -29,7 +29,7 @@ use crate::{
     node::is_label,
     store::{Note, Settings},
     sync::{Keeper, TRIES},
-    util::{fill, lock, new_secret, random_ms, unix_now},
+    util::{fill, new_secret, random_ms, unix_now},
     vault::{RegistryChange, Terms},
 };
 
@@ -53,7 +53,7 @@ impl Daemon {
         let keeper = self.keeper()?;
         let code = Code::parse(text)?;
         let desk = code.desk();
-        keeper.check(desk)?;
+        keeper.check_code(desk)?;
         let (kind, name) = match &code {
             Code::Invite(_) => ("invite", None),
             Code::Pass(pass) => ("pass", Some(&pass.name)),
@@ -74,6 +74,7 @@ impl Daemon {
     pub(crate) async fn add_desk(&self, code: &str) -> Answer {
         let keeper = self.keeper()?;
         let code = Code::parse(code)?;
+        keeper.check_code(code.desk())?;
         let line = keeper.line(code.desk())?;
         let _one = line.changing.lock().await;
         let backup = match &code {
@@ -120,10 +121,13 @@ impl Daemon {
         if !book.forget_desk(&line.desk)? {
             return Err(has_rooms());
         }
-        lock(&keeper.unshown).remove(desk);
         book.vault.delete_owner_key(desk)?;
         line.close().await;
         Ok(())
+    }
+
+    pub(crate) fn backup_kept(&self, desk: &Id) -> Answer<()> {
+        Ok(self.keeper()?.book.vault.backup_kept(desk)?)
     }
 
     pub(crate) async fn make_pass(
@@ -274,6 +278,7 @@ impl Daemon {
         if book.with_room(&room, |_, r| *r.desk() != desk) == Some(true) {
             return Err(Refused::OtherDesk.into());
         }
+        keeper.check_code(&desk)?;
         let line = keeper.line(&desk)?;
         let _one = line.changing.lock().await;
         // Whoever has the key of a room comes as if invited by it.
@@ -406,6 +411,18 @@ async fn newest_registry(line: &Line) -> Result<Option<Envelope>, DeskError> {
 }
 
 impl Keeper {
+    /// Whether to do anything with a code for this front desk. With the key of one that is known here, but another
+    /// address, somebody would stand between the two: its words would even be the right ones.
+    pub(crate) fn check_code(&self, desk: &Desk) -> Answer<()> {
+        self.check(desk)?;
+        let moved = |known: &Desk| known.id == desk.id && known.address != desk.address;
+        if self.book.desks().iter().any(moved) {
+            let text = "this front desk is known here under another address";
+            return Err(Failure::new("other_address", text));
+        }
+        Ok(())
+    }
+
     fn known_desk(&self, id: &Id) -> Answer<Arc<Line>> {
         let desk = self.book.desks().into_iter().find(|d| d.id == *id);
         let desk = desk.ok_or(Failure::new("not_found", "this front desk is not here"))?;
@@ -441,8 +458,8 @@ impl Keeper {
         Ok(self.book.registered_as(&line.desk, name)?)
     }
 
-    /// Answers with the backup code of the new owner key. Without one if setting up had come further than this device
-    /// has heard, and Alan has ended since.
+    /// Answers with the backup code of the new owner key. If an earlier answer did not reach the user, the same link
+    /// brings it again; another link says nothing of it.
     async fn set_up(&self, line: &Line, setup: &Secret) -> Answer<Option<String>> {
         let over = || {
             Failure::new(
@@ -452,15 +469,14 @@ impl Keeper {
         };
         let (vault, desk) = (&self.book.vault, &line.desk);
         if self.book.settings().owned.contains(&desk.id) {
-            return Err(over());
+            return vault.backup_again(desk, setup)?.map(Some).ok_or_else(over);
         }
         if self.finish(line).await? {
-            return Ok(lock(&self.unshown).remove(&desk.id));
+            return Ok(vault.backup_again(desk, setup)?);
         }
         let refused = |e: DeskError| if is_no(&e) { over() } else { e.into() };
         line.connect(Shown::Setup(setup)).await.map_err(refused)?;
-        let (owner, backup) = vault.create_owner_key(desk)?;
-        lock(&self.unshown).insert(desk.id, backup);
+        let (owner, backup) = vault.create_owner_key(desk, &setup.id())?;
         let registry = vault.sign_registry(&desk.id, &RegistryChange::Join, None)?;
         let proof = new_owner_proof(setup, &desk.id, &owner);
         let asked = json!({"owner": owner, "proof": proof, "registry": registry});
@@ -468,11 +484,10 @@ impl Keeper {
             Ok(rights) => {
                 line.has_rights(&rights);
                 self.now_owns(line)?;
-                Ok(lock(&self.unshown).remove(&desk.id))
+                Ok(Some(backup))
             }
             Err(e) => {
                 if matches!(e, DeskError::Refused { .. }) {
-                    lock(&self.unshown).remove(&desk.id);
                     vault.delete_owner_key(&desk.id)?;
                     line.close().await;
                 }
@@ -493,7 +508,6 @@ impl Keeper {
         match line.connect(Shown::Owner(&proof)).await {
             Ok(_) => {}
             Err(e) if is_no(&e) => {
-                lock(&self.unshown).remove(desk);
                 vault.delete_owner_key(desk)?;
                 return Ok(false);
             }
@@ -538,6 +552,10 @@ impl Keeper {
         let mut result = Err(DeskError::Conflict(None));
         for _ in 0..TRIES {
             let stored = newest_registry(line).await?;
+            let known = stored.as_ref().and_then(|doc| doc.open_as::<Registry>().ok());
+            if known.is_some_and(|r| change.is_done(r.content(), &self.book.me)) {
+                return Ok(());
+            }
             let signed = self
                 .book
                 .vault

@@ -74,6 +74,7 @@ export const en = {
   not_alan: 'Alan only opens pages whose name ends in .alan.',
   no_browser: 'No browser opened. Set a default browser in Windows’ settings, then try again.',
   other_desk: 'This room already belongs to another front desk. Ask your friend for a new invite.',
+  other_address: 'You already know this front desk, but this link leads somewhere else. Don’t use it, and ask your friend for a new one.',
   bad_desk: 'This invite leads to an address that Alan doesn’t trust. Ask your friend for a new one.',
   older_format: 'That comes from an Alan that is too old. Ask your friend to update Alan and send you a new invite.',
   no_secret: 'Alan can’t read this room’s names, because the key to them is missing or damaged. Ask the room’s owner for a new invite.',

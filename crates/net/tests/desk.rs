@@ -567,7 +567,31 @@ async fn setting_up_survives_a_lost_answer() {
     let registry = registry.open_as::<Registry>().unwrap();
     assert_eq!(*registry.by(), key.id());
     assert_eq!(registry.content().owners, [one.id]);
+    // Until the user has kept it, the same link shows it again, but no other key does.
+    let again = one.ask(asked.clone()).await.unwrap();
+    assert_eq!(again["backup"], added["backup"]);
+    let other = Code::Setup {
+        key: new_secret(),
+        desk: liar.desk.clone(),
+    };
+    let guessed = json!({"do": "add_desk", "code": other.link()});
+    assert_eq!(one.ask(guessed).await.unwrap_err().code, "setup_over");
+    let kept = json!({"do": "backup_kept", "desk": liar.desk.id});
+    one.ask(kept).await.unwrap();
     assert_eq!(one.ask(asked).await.unwrap_err().code, "setup_over");
+    // The words of a front desk that is known here do not make another address right.
+    let elsewhere = Desk {
+        address: "https://desk.example".into(),
+        ..liar.desk.clone()
+    };
+    let (key, name) = (new_secret(), "A desk".into());
+    let moved = Code::Pass(PassCode {
+        key,
+        name,
+        desk: elsewhere,
+    });
+    let moved = json!({"do": "add_desk", "code": moved.link()});
+    assert_eq!(one.ask(moved).await.unwrap_err().code, "other_address");
     // The backup code makes another device an owner as well.
     let two = liar.world().device(new_secret());
     two.ask(json!({"do": "add_desk", "code": added["backup"]}))
@@ -741,7 +765,9 @@ async fn setting_up_survives_a_restart() {
     }
     let again = world.device_in(copy, one.book().device().clone());
     let added = again.ask(asked).await.unwrap();
-    assert_eq!(added, json!({"desk": liar.desk.id}));
+    assert_eq!(added["desk"], json!(liar.desk.id));
+    let backup = Code::parse(added["backup"].as_str().unwrap()).unwrap();
+    assert!(matches!(backup, Code::OwnerBackup { desk, .. } if desk == liar.desk));
     assert_eq!(liar.asked("setup"), 1);
     assert_eq!(again.now().await["desks"][0]["id"], json!(liar.desk.id));
 }
