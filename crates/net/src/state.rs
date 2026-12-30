@@ -85,6 +85,7 @@ pub fn state(book: Option<&Book>, running: &Running) -> Value {
     state
 }
 
+#[allow(clippy::too_many_arguments)]
 fn room(
     book: &Book,
     rooms: &Rooms,

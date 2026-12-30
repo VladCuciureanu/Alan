@@ -19,7 +19,9 @@ const wrangler = fileURLToPath(new URL('../worker/node_modules/wrangler/bin/wran
 const child = spawn(
   process.execPath,
   [
-    wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', port, '--persist-to', data, '--show-interactive-dev-session=false',
+    wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', port,
+    // Of its own, else two that start together want the same one.
+    '--inspector-port', String(Number(port) + 1000), '--persist-to', data, '--show-interactive-dev-session=false',
     '--var', `SETUP:${setting}`,
   ],
   { cwd: folder, stdio: 'inherit', env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } },

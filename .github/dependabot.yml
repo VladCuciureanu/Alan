@@ -1,0 +1,30 @@
+version: 2
+
+# Once a week, small updates together. A new version waits a week first, because bad ones are mostly found within days. Security
+# updates do not wait.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      crates: { update-types: [minor, patch] }
+
+  - package-ecosystem: npm
+    directories: [/app, /worker]
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      packages: { update-types: [minor, patch] }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      actions: { patterns: ['*'] }
+
+  - package-ecosystem: docker
+    directory: /gateway
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }

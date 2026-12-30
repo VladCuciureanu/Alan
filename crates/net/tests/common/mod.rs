@@ -215,7 +215,9 @@ impl Device {
     pub async fn on(&self) {
         self.ask(json!({"do": "on"})).await.unwrap();
         until(10, "switched on", || {
-            assert_eq!(self.state()["problem"], Value::Null);
+            // Many tests have a front desk that is not there. Linux says so at once, Windows after two seconds.
+            let problem = &self.state()["problem"]["code"];
+            assert!(*problem == Value::Null || problem == "desk_down", "{problem}");
             self.state()["power"] == "on"
         })
         .await;
