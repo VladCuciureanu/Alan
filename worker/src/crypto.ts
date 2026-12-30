@@ -60,35 +60,31 @@ export function prefixed(prefix: string, body: Uint8Array): Uint8Array<ArrayBuff
 	return out;
 }
 
-/** What the address key signs: this address belongs to this device. */
-export const addressMessage = (id: string, ip: string) =>
-	prefixed("alan/v1/address\0", new Uint8Array([...fromHex(id), ...ip.split(".").map(Number)]));
-
-export interface Signer {
-	id: string;
-	sign(message: Uint8Array<ArrayBuffer>): Promise<string>;
-}
-
-/** Null if this is not a seed of 64 hex digits. */
-export async function signerOf(seed: string | undefined): Promise<Signer | null> {
-	const text = seed?.trim();
-	if (!isHex(text, 32)) return null;
-	const pkcs8 = fromHex("302e020100300506032b657004220420" + text);
-	const key = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
-	const { x } = (await crypto.subtle.exportKey("jwk", key)) as JsonWebKey;
-	const raw = atob(x!.replaceAll("-", "+").replaceAll("_", "/"));
-	return {
-		id: toHex(Uint8Array.from(raw, (c) => c.charCodeAt(0))),
-		sign: async (message) => toHex(await crypto.subtle.sign({ name: "Ed25519" }, key, message)),
-	};
+/** The `n`th address of a device, as in crates/core/src/addresses.rs. */
+export async function address(id: string, n: number): Promise<string> {
+	const text = prefixed("alan/v1/address\0", new Uint8Array([...fromHex(id), n]));
+	const number = new DataView(await crypto.subtle.digest("SHA-256", text)).getUint32(0) % (254 * 254);
+	return `10.213.${1 + Math.floor(number / 254)}.${1 + (number % 254)}`;
 }
 
 /** What an invite's key signs so that a device may register. */
 export const deviceMessage = (id: string) => prefixed("alan/v1/device\0", fromHex(id));
 
 /** What a device signs to enter a room itself, so that nobody can enter another one. */
-export const joiningMessage = (room: string, invite: string, id: string, ip: string) =>
-	prefixed("alan/v1/joining\0", new Uint8Array([...fromHex(room + invite + id), ...ip.split(".").map(Number)]));
+export const joiningMessage = (room: string, invite: string, id: string) =>
+	prefixed("alan/v1/joining\0", fromHex(room + invite + id));
+
+/** What this front desk signs to prove its key to a device. `nonce` is that of the request. */
+export const helloMessage = (id: string, nonce: string) => prefixed("alan/v3/desk\0", fromHex(id + nonce));
+
+/** What a room's key signs so that a device may have the room's documents. */
+export const restoreMessage = (id: string) => prefixed("alan/v3/restore\0", fromHex(id));
+
+/** Names a set of open invites, each with the device that joined with it. */
+export async function openHash(invites: [invite: string, joined: string | null][]): Promise<string> {
+	const all = [...invites].sort(([a], [b]) => (a < b ? -1 : 1)).map(([invite, joined]) => invite + (joined ?? "00".repeat(32)));
+	return sha256Hex(prefixed("alan/v3/open\0", fromHex(all.join(""))));
+}
 
 export const requestMessage = (method: string, path: string, time: string, nonce: string, bodyHash: string) =>
 	encoder.encode(`alan/v1/request\0${method}\n${path}\n${time}\n${nonce}\n${bodyHash}`);

@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use alan_core::{Id, Secret, envelope::Envelope, filter::Port};
+use alan_core::{Id, Secret, desk::Desk, envelope::Envelope, filter::Port};
 use alan_net::{
     adapter::Adapter,
     daemon::{Daemon, Options},
@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The handles are numbers of inherited ones: for calls, for the windows, and for the log.
-pub fn run([calls, windows, log]: [&str; 3], control: &str, alan: &str, address_key: &str) -> Result<()> {
+pub fn run([calls, windows, log]: [&str; 3], desk: &str) -> Result<()> {
     let number = |text: &str| text.parse::<usize>().context("not a handle");
     let (calls, windows) = (number(calls)?, number(windows)?);
     // SAFETY: inherited for this, and used by nobody else.
@@ -51,9 +51,7 @@ pub fn run([calls, windows, log]: [&str; 3], control: &str, alan: &str, address_
             other: caller.clone(),
             rooms: Mutex::default(),
         }),
-        control: control.into(),
-        alan: Some(alan.parse()?),
-        address_key: Some(address_key.parse()?),
+        desk: desk.into(),
         port: 0,
         external: vec![],
         endpoint: Box::new(|| Endpoint::builder(presets::N0)),
@@ -185,8 +183,8 @@ impl Vault for FarVault {
         Ok(has)
     }
 
-    fn create_room_key(&self) -> Stored<(Id, String)> {
-        let new: (Id, String) = self.ask(&Ask::CreateRoomKey)?;
+    fn create_room_key(&self, desk: &Desk) -> Stored<(Id, String)> {
+        let new: (Id, String) = self.ask(&Ask::CreateRoomKey(desk.clone()))?;
         lock(&self.rooms).insert(new.0, true);
         Ok(new)
     }

@@ -470,7 +470,8 @@ fieldset {
 }
 
 .radios label,
-.checks label {
+.checks label,
+.choice {
   display: flex;
   align-items: center;
   gap: 0.6rem;

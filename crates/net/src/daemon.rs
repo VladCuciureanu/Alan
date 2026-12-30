@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alan_core::{Id, RootKeys};
+use alan_core::Id;
 use anyhow::{Context, Result};
 use futures_util::future::join_all;
 use iroh::{Endpoint, RelayMode, Watcher, endpoint::Builder};
@@ -22,7 +22,7 @@ use tracing::{error, info, warn};
 use crate::{
     adapter::{self, Adapter},
     book::Book,
-    control::{Control, ControlError},
+    control::DeskError,
     firewall::Firewall,
     names::SystemNames,
     node::Node,
@@ -30,7 +30,7 @@ use crate::{
     serve::{self, For},
     state::{Running, state},
     store::StoreError,
-    sync::{Keeper, Trouble},
+    sync::Keeper,
     util::lock,
     vault::Vault,
 };
@@ -61,11 +61,8 @@ type OpenAdapter = dyn Fn(&Id, Ipv4Addr) -> Result<Adapter> + Send + Sync;
 pub struct Options {
     /// Has the keys and what is on disk.
     pub vault: Arc<dyn Vault>,
-    pub control: String,
-    /// The public Alan key.
-    pub alan: Option<Id>,
-    /// The public key that signs addresses.
-    pub address_key: Option<Id>,
+    /// The address of the front desk for rooms that are made here.
+    pub desk: String,
     /// UDP port, 0 for any.
     pub port: u16,
     pub external: Vec<External>,
@@ -130,14 +127,16 @@ impl From<StoreError> for Failure {
     }
 }
 
-impl From<ControlError> for Failure {
-    fn from(e: ControlError) -> Self {
+impl From<DeskError> for Failure {
+    fn from(e: DeskError) -> Self {
         let text = e.to_string();
         match e {
-            ControlError::Down(_) => Failure::new("control_down", text),
-            ControlError::Clock => Failure::new("clock_wrong", text),
-            ControlError::Conflict(_) => Failure::new("conflict", text),
-            ControlError::Refused { code, message } => Failure { code, message },
+            DeskError::Down(_) => Failure::new("desk_down", text),
+            DeskError::Clock => Failure::new("clock_wrong", text),
+            DeskError::Changed => Failure::new("desk_changed", text),
+            DeskError::Newer => Failure::new("newer_format", text),
+            DeskError::Conflict(_) => Failure::new("conflict", text),
+            DeskError::Refused { code, message } => Failure { code, message },
         }
     }
 }
@@ -154,8 +153,9 @@ impl Daemon {
     /// Reads what is on disk. Damage is no error here: it is shown to the user. An error means that the options are
     /// wrong, or that the disk cannot be used.
     pub fn new(options: Options) -> Result<Self> {
-        let keeper = match open(&options) {
-            Ok(keeper) => Ok(Arc::new(keeper)),
+        let relay = watch::Sender::new(None);
+        let keeper = match open(&options, relay.subscribe()) {
+            Ok(keeper) => Ok(keeper),
             Err(e) => match e.downcast::<StoreError>() {
                 Ok(StoreError::Damaged(path)) => {
                     let text = StoreError::Damaged(path).to_string();
@@ -168,13 +168,13 @@ impl Daemon {
         };
         let daemon = Daemon(Arc::new(Shared {
             options,
-            keeper,
+            keeper: keeper.map(Arc::new),
             wanted: watch::Sender::new(false),
             power: watch::Sender::new("off"),
             problem: Mutex::default(),
             names_failed: AtomicBool::new(false),
             node: Mutex::default(),
-            relay: watch::Sender::new(None),
+            relay,
             state: watch::Sender::new("".into()),
             owner: Mutex::default(),
         }));
@@ -204,9 +204,9 @@ impl Daemon {
         let _ = timeout(CLOSE + TICK * 2, power.wait_for(|p| *p == "off")).await;
     }
 
-    /// Needs an address, so it can fail at once; later problems are in the state.
+    /// A front desk must know this device, so it can fail at once; later problems are in the state.
     pub async fn on(&self, owner: Option<u64>) -> std::result::Result<(), Failure> {
-        self.ensure_address().await?;
+        self.ensure_registered().await?;
         *lock(&self.0.owner) = owner;
         self.0.wanted.send_replace(true);
         Ok(())
@@ -228,11 +228,11 @@ impl Daemon {
         }
     }
 
-    pub async fn ensure_address(&self) -> std::result::Result<(), Failure> {
+    pub async fn ensure_registered(&self) -> std::result::Result<(), Failure> {
         let keeper = self.keeper()?;
-        if keeper.book.ip().is_none() {
-            let address = keeper.note(keeper.control.register(None).await)?;
-            keeper.book.registered(address)?;
+        if !keeper.book.settings().registered {
+            let home = keeper.home()?;
+            keeper.connect(&home, None).await?;
         }
         Ok(())
     }
@@ -296,9 +296,7 @@ impl Daemon {
             let _ = wanted.wait_for(|on| !*on).await;
         });
 
-        let ip = book
-            .ip()
-            .ok_or(Failed("control_down", anyhow::anyhow!("no address yet")))?;
+        let ip = book.ip();
         if let Some(name) = adapter::range_in_use() {
             let text = anyhow::anyhow!("the network {name:?} uses addresses of 10.213.0.0/16");
             return Err(Failed("range_in_use", text));
@@ -319,8 +317,8 @@ impl Daemon {
         }
         let mut relays = None;
         if options.relays {
-            let own = book.own_relays(None);
-            let measuring = Relays::measure(&own, self.0.relay.clone());
+            let preferred = book.relays();
+            let measuring = Relays::measure(&preferred, self.0.relay.clone());
             relays = tokio::select! {
                 relays = timeout(MEASURE, measuring) => relays.ok(),
                 () = &mut off => return Ok(()),
@@ -357,11 +355,7 @@ impl Daemon {
             match relays {
                 Some(relays) => {
                     relays
-                        .follow(
-                            endpoint.clone(),
-                            move || of_book.own_relays(None),
-                            hosted.subscribe(),
-                        )
+                        .follow(endpoint.clone(), move || of_book.relays(), hosted.subscribe())
                         .await
                 }
                 None => std::future::pending().await,
@@ -431,6 +425,7 @@ impl Daemon {
             problem: None,
             relay: self.0.relay.borrow().clone(),
             peers: node.as_ref().map(Node::status).unwrap_or_default(),
+            desks: self.keeper().map(|k| k.desks()).unwrap_or_default(),
         };
         running.problem = self.problem(&running, node.as_ref());
         let mut new = state(self.book().map(|b| &**b), &running);
@@ -458,16 +453,23 @@ impl Daemon {
             return None;
         }
         let trouble = keeper.trouble();
-        if trouble == Some(Trouble::Clock) {
-            return Some(("clock_wrong", ControlError::Clock.to_string()));
+        match &trouble {
+            Some(e @ DeskError::Clock) => return Some(("clock_wrong", e.to_string())),
+            Some(e @ DeskError::Newer) => return Some(("update_needed", e.to_string())),
+            Some(e @ DeskError::Changed) => return Some(("desk_changed", e.to_string())),
+            _ => {}
         }
-        if node.is_some_and(Node::met_newer_protocol) {
+        if keeper.book.met_newer() || node.is_some_and(Node::met_newer_protocol) {
             return Some(("update_needed", "another member has a newer Alan".into()));
         }
-        if let Some(Trouble::Down(why)) = trouble {
+        if let Some(e) = trouble {
             let alone = self.0.options.relays && running.relay.is_none() && running.peers.is_empty();
-            let code = if alone { "no_internet" } else { "control_down" };
-            return Some((code, why));
+            let code = match &e {
+                DeskError::Refused { code, .. } if code == "older_desk" => "older_desk",
+                _ if alone => "no_internet",
+                _ => "desk_down",
+            };
+            return Some((code, e.to_string()));
         }
         let bypassed = self.0.names_failed.load(Relaxed);
         bypassed.then(|| {
@@ -490,25 +492,12 @@ impl Drop for SystemRules<'_> {
     }
 }
 
-fn open(options: &Options) -> Result<Keeper> {
+fn open(options: &Options, relay: watch::Receiver<Option<Home>>) -> Result<Keeper> {
     let loaded = options.vault.load()?;
     // A damaged one is to be known now, not when it is needed.
     options.vault.has_alan_key()?;
-    let Some(alan) = options.alan else {
-        anyhow::bail!("the public Alan key is not known");
-    };
-    let Some(address) = options.address_key else {
-        anyhow::bail!("the public address key is not known");
-    };
-    let control = Control::new(&options.control, loaded.device.clone())?;
-    Ok(Keeper::new(
-        Arc::new(Book::new(
-            options.vault.clone(),
-            loaded,
-            RootKeys { alan, address },
-        )?),
-        control,
-    ))
+    let book = Arc::new(Book::new(options.vault.clone(), loaded)?);
+    Keeper::new(book, &options.desk, relay)
 }
 
 /// Another program may have the port, or for a moment an earlier run of ours.

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import { addressMessage, deviceMessage, fromHex, prefixed, requestMessage, sha256Hex, signerOf, toHex, verify } from "../src/crypto";
-import { address, label, MAX_ENVELOPE, open, openBytes, relay, type Type, visible } from "../src/docs";
+import { address, deviceMessage, fromHex, helloMessage, openHash, prefixed, requestMessage, restoreMessage, sha256Hex, toHex, verify } from "../src/crypto";
+import { isRelay, MAX_ENVELOPE, open, sealed, strictJson, type Type } from "../src/docs";
 import { Refused } from "../src/errors";
 import { signText } from "./helpers";
-import { ADDRESS, testKey } from "./keys";
+import { testKey } from "./keys";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const passes = (check: () => unknown) => {
@@ -22,7 +22,10 @@ const reason = (promise: Promise<unknown>) =>
 		(error) => (error instanceof Refused ? error.reason : String(error)),
 	);
 
-/** The type that the text claims, as the Worker takes it from the route. */
+/** As a document arrives alone. The Worker gets it inside of a request, and stores only its four parts. */
+const read = async (text: string) => open(claimed(text), strictJson(bytes(text), "bad_envelope"));
+
+/** The type that the text claims. */
 function claimed(text: string): Type {
 	try {
 		const { type } = JSON.parse(text) as { type: Type };
@@ -35,7 +38,7 @@ function claimed(text: string): Type {
 describe("the vectors of crates/core", () => {
 	it("knows every part of the file", () => {
 		expect(Object.keys(vectors).sort()).toEqual(
-			["about", "address_proofs", "addresses", "codes", "display_name_refused_ranges", "display_names", "keys", "max_envelope_bytes", "names", "now", "refused", "registration_proofs", "relays", "request", "rights", "sequences", "valid"],
+			["about", "addresses", "codes", "display_name_refused_ranges", "display_names", "front_desk", "keys", "max_envelope_bytes", "names", "now", "refused", "registration_proofs", "relays", "request", "rights", "sealing", "sequences", "valid"],
 		);
 		expect(vectors.max_envelope_bytes).toBe(MAX_ENVELOPE);
 	});
@@ -46,28 +49,31 @@ describe("the vectors of crates/core", () => {
 	});
 
 	it.each(vectors.refused)("refuses $name", async ({ envelope_text, reason: expected }) => {
-		expect(await reason(openBytes(claimed(envelope_text), bytes(envelope_text)))).toBe(expected);
+		expect(await reason(read(envelope_text))).toBe(expected);
 	});
 
-	const lists: [string, { text: string; ok: boolean }[], (v: string) => void][] = [
-		["names", vectors.names, label],
-		["display names", vectors.display_names, (v) => visible(v, 32)],
-		["addresses", vectors.addresses, address],
-		["relays", vectors.relays, relay],
-	];
-	it.each(lists)("agrees on %s", (_, list, check) => {
-		for (const { text, ok } of list) expect([text, passes(() => check(text))]).toEqual([text, ok]);
+	it("agrees on relays", () => {
+		for (const { text, ok } of vectors.relays) expect([text, isRelay(text)]).toEqual([text, ok]);
 	});
 
-	it("refuses exactly the listed characters in display names", () => {
-		const refused = (c: number) => vectors.display_name_refused_ranges.some(([a, b]) => a <= c && c <= b);
-		const wrong = [];
-		for (let c = 0; c <= 0x10ffff; c++) {
-			if (c >= 0xd800 && c <= 0xdfff) continue;
-			const ok = c !== 0x20 && !refused(c);
-			if (passes(() => visible(String.fromCodePoint(c), 32)) !== ok) wrong.push(c.toString(16));
+	it("agrees on what a front desk and a device show each other", async () => {
+		const { hello, restore, open } = vectors.front_desk;
+		expect(await verify(hello.desk, hello.sig, helloMessage(hello.device, hello.nonce))).toBe(true);
+		expect(await verify(hello.desk, hello.sig, helloMessage(restore.room, hello.nonce))).toBe(false);
+		expect(await verify(restore.room, restore.proof, restoreMessage(restore.device))).toBe(true);
+		expect(await openHash((open.invites as [string, string | null][]).reverse())).toBe(open.hash);
+		expect(await openHash([])).toBe(open.of_none);
+	});
+
+	it("knows the form of what it cannot read", () => {
+		const kinds = { "rules/about": "about", "members/name": "name", "join/name": "name", "invite/label": "label", relay: "relay" } as const;
+		for (const { kind, version, sealed: text } of vectors.sealing.texts) {
+			const known = kinds[kind as keyof typeof kinds];
+			expect(passes(() => sealed(known, text, version))).toBe(true);
+			expect(passes(() => sealed(known, text, version + 1))).toBe(version > 0);
+			if (version > 0) expect(passes(() => sealed(known, text, version - 1))).toBe(false);
+			expect(passes(() => sealed(known, text.slice(4), version))).toBe(false);
 		}
-		expect(wrong).toEqual([]);
 	});
 
 	it("derives the same keys", async () => {
@@ -78,15 +84,9 @@ describe("the vectors of crates/core", () => {
 		expect(await verify(invite, proof, deviceMessage(device))).toBe(ok);
 	});
 
-	it.each(vectors.address_proofs)("agrees on an address: $name", async ({ device, ip, ip_sig, ok }) => {
-		expect(await verify(await ADDRESS.id(), ip_sig, addressMessage(device, ip))).toBe(ok);
-	});
-
-	it("signs an address exactly as crates/core does", async () => {
-		const { device, ip, ip_sig } = vectors.address_proofs.find((p) => p.ok)!;
-		const signer = (await signerOf(ADDRESS.seed))!;
-		expect(signer.id).toBe(vectors.keys.find((k) => k.name === "address")!.id);
-		expect(await signer.sign(addressMessage(device, ip))).toBe(ip_sig);
+	it("derives the same addresses", async () => {
+		expect(vectors.addresses.length).toBeGreaterThan(5);
+		for (const { id, n, ip } of vectors.addresses) expect(await address(id, n)).toBe(ip);
 	});
 
 	it("agrees on signed requests", async () => {
@@ -138,22 +138,28 @@ describe("own cases", () => {
 
 	const room = async (json: string) => reason(open("room", await signText("room", json, testKey(0x10))));
 	it.each([
-		["a repeated key", (r: string, c: string) => `{"room":"${r}","version":1,"version":1,"created_by":"${c}"}`],
-		["a repeated key written with an escape", (r: string, c: string) => `{"room":"${r}","version":1,"v\\u0065rsion":1,"created_by":"${c}"}`],
-		["1.0", (r: string, c: string) => `{"room":"${r}","version":1.0,"created_by":"${c}"}`],
-		["1e0", (r: string, c: string) => `{"room":"${r}","version":1e0,"created_by":"${c}"}`],
-		["-0", (r: string, c: string) => `{"room":"${r}","version":-0,"created_by":"${c}"}`],
-		["a byte order mark", (r: string, c: string) => `\ufeff{"room":"${r}","version":1,"created_by":"${c}"}`],
-		["__proto__", (r: string, c: string) => `{"room":"${r}","version":1,"created_by":"${c}","__proto__":{}}`],
+		["a repeated key", (r: string, c: string) => `{"format":3,"room":"${r}","version":1,"version":1,"created_by":"${c}"}`],
+		["a repeated key written with an escape", (r: string, c: string) => `{"format":3,"room":"${r}","version":1,"v\\u0065rsion":1,"created_by":"${c}"}`],
+		["1.0", (r: string, c: string) => `{"format":3,"room":"${r}","version":1.0,"created_by":"${c}"}`],
+		["1e0", (r: string, c: string) => `{"format":3,"room":"${r}","version":1e0,"created_by":"${c}"}`],
+		["-0", (r: string, c: string) => `{"format":3,"room":"${r}","version":-0,"created_by":"${c}"}`],
+		["a byte order mark", (r: string, c: string) => `\ufeff{"format":3,"room":"${r}","version":1,"created_by":"${c}"}`],
+		["2^53", (r: string, c: string) => `{"format":3,"room":"${r}","version":1,"created_by":"${c}","x":9007199254740992}`],
 	])("reads JSON as strictly as serde: %s", async (_, make) => {
 		const [r, c] = [await testKey(0x10).id(), await testKey(1).id()];
-		expect(await room(`{"room":"${r}","version":1,"created_by":"${c}"}`)).toBe("accepted");
+		expect(await room(`{"format":3,"room":"${r}","version":1,"created_by":"${c}"}`)).toBe("accepted");
 		expect(await room(make(r, c))).toBe("bad_payload");
+	});
+
+	it("reads as deeply nested additions as crates/core", async () => {
+		const [r, c] = [await testKey(0x10).id(), await testKey(1).id()];
+		const nested = (n: number) => `{"format":3,"room":"${r}","version":1,"created_by":"${c}","x":${"[".repeat(n)}${"]".repeat(n)}}`;
+		expect([await room(nested(126)), await room(nested(127))]).toEqual(["accepted", "bad_payload"]);
 	});
 
 	it("refuses half a surrogate pair", async () => {
 		const [r, c] = [await testKey(0x10).id(), await testKey(1).id()];
-		const join = `{"room":"${r}","invite":"${r}","id":"${c}","name":"a\\ud83c","ip":"10.213.1.1","ip_sig":"${"0".repeat(128)}","device_sig":"${"0".repeat(128)}"}`;
+		const join = `{"format":3,"room":"${r}","invite":"${r}","id":"${c}","name":"a\\ud83c","x":0,"device_sig":"${"0".repeat(128)}"}`;
 		expect(await reason(open("join", await signText("join", join, testKey(0x10))))).toBe("bad_payload");
 	});
 

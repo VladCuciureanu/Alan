@@ -43,7 +43,7 @@ fn command(state: &std::path::Path, pipe: &str) -> Command {
     command
         .arg("console")
         .arg(state)
-        .args([pipe, "http://127.0.0.1:9", &"11".repeat(32)]);
+        .args([pipe, "http://127.0.0.1:9"]);
     command.stderr(Stdio::null());
     command
 }
@@ -68,7 +68,7 @@ fn open(pipe: &str, rights: Option<u32>) -> std::io::Result<File> {
 }
 
 fn hello(mut pipe: File) -> Value {
-    pipe.write_all(b"{\"id\":1,\"do\":\"hello\",\"protocol\":1}\n")
+    pipe.write_all(b"{\"id\":1,\"do\":\"hello\",\"protocol\":2}\n")
         .unwrap();
     let mut line = String::new();
     BufReader::new(pipe).read_line(&mut line).unwrap();

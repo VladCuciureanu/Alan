@@ -12,7 +12,7 @@ under names such as `https://mygame.alan`. For personal, non-commercial use. Wor
 | `crates/net` | The network itself |
 | `crates/pki` | Certificates for `.alan` |
 | `app` | The window |
-| `worker` | Submodule `alan`: the control service on Cloudflare |
+| `worker` | Submodule `alan`: the front desk, a mailbox for the rooms' lists, on Cloudflare |
 | `prototype` | Submodule `alan` |
 
 Clone with `git clone --recurse-submodules`. Tests: `cargo test --workspace`, and `npm ci; npm test` in `worker`.

@@ -102,4 +102,4 @@ export async function choose(page: Page, menu: string, item: string) {
 }
 
 /** A complete invite; the stand-in refuses codes that end in 1, 2 and 3. */
-export const invite = (end = '0') => `04${'0'.repeat(105)}${end}`
+export const invite = (end = '0') => `0C${'0'.repeat(185)}${end}`
