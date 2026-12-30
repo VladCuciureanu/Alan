@@ -2,9 +2,7 @@
 
 Please do not open a public issue for it, because that tells everybody before there is a repair.
 
-<!-- TO DO before publishing: the owner chooses. Either switch on "Private vulnerability reporting" in the repository's settings on GitHub
-     (Advanced Security) and keep the first line, or replace it with an e-mail address. -->
-**CONTACT IS MISSING HERE.** *Proposed: on the repository's page on GitHub, open "Security" and choose "Report a vulnerability". Only the maintainers can read it.*
+Use the private form instead: on the repository's page on GitHub, open "Security" and choose "Report a vulnerability". Only the maintainers can read it.
 
 Say which version you have ("About Alan"), what somebody could do with the problem, and how to repeat it. Leave out invites, passes, backup codes and
 the names or addresses of other people.

@@ -9,6 +9,8 @@ A private network for friends with one power button, for Windows. The [README](R
 - Window, in `app`: `npm test` and `npm run test:window`
 - Front desk, in `worker`: `npm run typecheck` and `npm test`
 - Devices with a real front desk: see the job `front-desk` in `.github/workflows/ci.yml`
+- Containers, with Docker: `python harness/run.py` tries to break into a PC with Alan, `python gateway/test.py` tries the gateways. Each takes minutes; `clean` removes what is left
+- Installer in a virtual machine: the first lines of `installer/test-admin.ps1` say how
 - Installer and releases: [installer/UPDATES.md](installer/UPDATES.md)
 
 ## Rules
@@ -29,4 +31,3 @@ A private network for friends with one power button, for Windows. The [README](R
 ## Leave alone
 
 - `THIRD-PARTY.md` and the vectors for the front desk's tests are written by programs.
-- `installer/old-roots.txt`: certificates that the installer removes from PCs with an old Alan.
