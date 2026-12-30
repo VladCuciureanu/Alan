@@ -1,6 +1,5 @@
 node_modules/
 .wrangler/
 dist/
-address-key*.json
 .dev.vars*
 .env*

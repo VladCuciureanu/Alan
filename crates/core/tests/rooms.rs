@@ -5,6 +5,7 @@ mod common;
 use alan_core::{
     Id, Refused, RulesChange, Secret,
     addresses::{address, home},
+    code::Code,
     documents::{Invite, Join, MAX_CLOSED_INVITES, MAX_REMOVED, Member, Members, Who},
     envelope::{Envelope, Signed, seal},
     rooms::{Change, LanRoom, MAX_INVITES_OF_MEMBER, MAX_ROOMS, MAX_VALIDITY, Right, Rooms, Warning},
@@ -1168,9 +1169,14 @@ fn the_backup_code_is_enough_to_read_a_room() {
         .remove(&id(ROOM), &key(2), &id(3), NOW, &mut dice(2))
         .unwrap();
     accept_all(&mut owner, &docs, NOW);
-    let code = alan_core::code::encode_backup(&key(ROOM), &desk());
+    let code = Code::RoomBackup {
+        key: key(ROOM),
+        desk: desk(),
+    };
 
-    let (room_key, desk) = alan_core::code::parse_backup(&code).unwrap();
+    let Ok(Code::RoomBackup { key: room_key, desk }) = Code::parse(&code.encode()) else {
+        panic!()
+    };
     let mut new_pc = Rooms::new(&key(7));
     new_pc.add_room(room_key.id(), desk).unwrap();
     for doc in owner.room(&id(ROOM)).unwrap().documents() {

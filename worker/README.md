@@ -14,7 +14,7 @@ npm install
 npm run typecheck
 npm test          # all tests, in Cloudflare's own runtime; vectors.json comes from alan-core, see scripts/vectors.mjs
 npm run try       # starts a local instance and goes through the whole life of a room
-npm run dev       # a local instance to work with; settings go into .dev.vars
+npm run setup -- --local 8791   # a local instance to work with, and the link that makes you its owner
 ```
 
 ## Settings
@@ -23,45 +23,42 @@ In `wrangler.jsonc`, under `vars`. None of these is secret.
 
 | Name | Meaning |
 |---|---|
-| `ALAN_KEY` | Public half of the Alan key. While empty, nobody can create a room |
-| `ADMIN_IDS` | Ids of the owner's devices, separated by commas: they need no invite, may see the overview and may delete any room |
-| `DOWNLOAD_URL` | https address of the installer, for the invite page |
+| `DOWNLOAD_URL` | https address of the installer, for the page behind links |
 | `RELAY_URL` | https address of a relay that all rooms here may use. Empty: iroh's free ones |
+
+`SETUP` comes from the script below: the public half of the key in the setup link, a dot, and the Unix time when the link ends. A front desk
+that has an owner ignores it.
 
 There are no secrets to set. The front desk makes its own key at the first request and keeps it in its storage; its public half is in every invite. **If the
 storage is lost, that key is too, and every room has to be made anew.**
 
-## Deploy
+## Set up, and update
 
-Live since 2026-12-29 at `https://desk.example.com`, in the version before format 3. What follows is how that was done; later changes are step 1 and
-`npx wrangler deploy`. **An Alan and a front desk with different formats do not talk to each other**, so both change on the same day.
+Needs an account at Cloudflare; the free plan is enough. A domain there is optional.
 
-The version with format 3 uses a new object (`desk`), which starts empty. The old one (`control`), with names that can be read, stays in Cloudflare untouched
-until somebody removes it.
-
-By the owner. The id of the owner's device must be in `ADMIN_IDS`: every other new device needs an invite, and without a
-first room there are none.
-
-1. Fill in the settings in `wrangler.jsonc`.
-2. If there is a domain at Cloudflare, add this to `wrangler.jsonc` and set `workers_dev` to `false`. Otherwise the
-   Worker can also be reached at its `workers.dev` address, where the rule of step 4 does not apply.
-
-   ```jsonc
-   "routes": [{ "pattern": "alan.example.com", "custom_domain": true }]
-   ```
-3. Sign in and deploy.
+1. Fill in the settings in `wrangler.jsonc`, if you want any.
+2. Sign in and set up, with your own domain or without one:
 
    ```powershell
    Set-Location C:\src\alan\worker
    npx wrangler login
-   npx wrangler deploy
+   npm run setup -- desk.example.com
    ```
-4. In the Cloudflare dashboard, open the domain and create a rate limiting rule:
+
+   Without a domain it is `npm run setup`, and the address ends in `workers.dev`.
+3. The script makes a pair of keys, deploys with the public half, waits until the front desk answers, and prints the setup link. Open it on your own
+   PC: Alan makes the owner key there and shows its backup code, once. The link works once and for an hour. After that hour, run the script again.
+4. With a domain, open it in the Cloudflare dashboard and create a rate limiting rule. At a `workers.dev` address there is none.
    - expression `(starts_with(http.request.uri.path, "/v1/")) or (http.request.uri.path eq "/i")`: all of Alan's own paths,
-     and none of the other sites on the domain. On example.com the MyGame launcher downloads its files, far more than
-     40 in 10 seconds.
+     and none of the other sites on the domain
    - more than 40 requests in 10 seconds from one address
    - block, for 10 seconds
+
+An update is step 2 again, with the same domain. The owner, the rooms and the devices stay. **An Alan and a front desk with
+different formats do not talk to each other**, so both change on the same day.
+
+A front desk from before there were owners lets nobody in until somebody has opened its setup link. The rooms and devices stay; who may create
+rooms and who is banned has to be set again.
 
 ### What the rule can do
 
@@ -87,12 +84,14 @@ somebody does this on purpose, the ways out are blocking the address by hand in 
 In one SQLite-backed Durable Object:
 
 - its own key
-- who may create rooms and who is blocked, and of each room its documents, open invites, the joins made with them, and how many devices each registered
+- the public half of the owner key, the registry (who owns the front desk, who may create rooms, who is banned), and of each room its documents, open invites, the joins made with them, and how many devices each registered
+- of each pass: its public key, how many devices it lets in, until when, which devices came with it, and whether it was withdrawn. 30 days after its end it is forgotten
+- which devices got the right to create rooms from a pass
 - of each device: key, when it was first and last seen, version of the app, and the nonces of the last minutes
 - how many devices came in today by whose invites, until the next day
 - ids of deleted rooms, so that old documents cannot bring one back
 
-Names of rooms, people, games and sites, labels and relays are in there only as sealed texts that it cannot open; a test
+What a pass is for stays on the PC of its owner. Names of rooms, people, games and sites, labels and relays are in there only as sealed texts that it cannot open; a test
 searches the whole storage and all messages for them. Where somebody can be reached stays with the connection.
 
 Not stored and not logged: internet addresses (counted in memory for the rate limits), traffic, what somebody plays. The
@@ -107,7 +106,8 @@ Worker's logs are switched off. A device is never forgotten; the Worker stops at
 | `src/docs.ts`, `src/rooms.ts` | The rules of `crates/core`: one document, and who may change what |
 | `src/crypto.ts` | Strict Ed25519 on top of WebCrypto |
 | `src/limits.ts` | All limits in one place |
-| `src/page.ts` | The invite page |
+| `src/page.ts` | The page behind links |
+| `scripts/setup.mjs`, `scripts/link.mjs` | Setting up and updating, and the setup link |
 
 There is one object for everything, not one per room: one connection serves several rooms and can live in one object only, and blocks concern
 all rooms. All waiting (reading, checking signatures) comes before a change, and the change itself never waits, so two requests
@@ -120,8 +120,12 @@ as time. A PC that is always on makes about 15 requests a day. At a limit, Alan 
 
 ## Details beyond the contract
 
-- A new device that is refused hears `not_allowed` whatever the reason, and nothing is written. After 15 refusals an hour, an
+- A new device that is refused hears `not_allowed` whatever the reason, and nothing is written. After 20 refusals an hour, an
   internet address gets `limit` for new devices.
+- Who shows a good invite where invites do not let in hears `pass_needed`. Whoever has the key of a room gets in with it all the same: that device
+  was let in once, and has only been lost.
+- At most 100 passes are open, and 200 are made a day.
+- `GET /v1/desk` also says whether there is an owner.
 - Any device that is known and not blocked may connect, also without a room.
 - New devices a day: 20 by the invites of one device or key, 40 into one room, 60 into all rooms that one device has made,
   200 together. Whoever comes too late gets `limit`. Deleting an invite or a room gives nothing back.

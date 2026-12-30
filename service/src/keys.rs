@@ -40,7 +40,7 @@ impl KeyStore for ProtectedKeys {
             let plain = open(blob, name).and_then(|plain| key(&plain));
             return plain.map(Some).ok_or(StoreError::Damaged(path));
         }
-        // A plain key, as `alan alan-key create` writes it. Only an administrator can have put it here.
+        // A plain key, as `KeyFiles` writes it. Only an administrator can have put it here.
         let plain = HEXLOWER
             .decode(bytes.trim_ascii())
             .ok()
@@ -135,7 +135,7 @@ unsafe fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use alan_net::{store::KeyFiles, vault::LocalVault};
+    use alan_net::store::KeyFiles;
 
     use super::*;
 
@@ -164,8 +164,8 @@ mod tests {
         let damaged = |name| matches!(keys.read(name), Err(StoreError::Damaged(_)));
         keys.write("device", &Secret::from_bytes(&[7; 32])).unwrap();
         let file = dir.path().join("device.key");
-        fs::copy(&file, dir.path().join("alan.key")).unwrap();
-        assert!(damaged("alan"));
+        fs::copy(&file, dir.path().join("owner.key")).unwrap();
+        assert!(damaged("owner"));
         let mut bytes = fs::read(&file).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         for content in [&bytes[..], b"", MARK, b"nonsense"] {
@@ -179,11 +179,11 @@ mod tests {
     fn a_plain_key_is_encrypted_when_it_is_first_read() {
         let dir = tempfile::tempdir().unwrap();
         let secret = Secret::from_bytes(&[9; 32]);
-        KeyFiles(dir.path().into()).write("alan", &secret).unwrap();
-        let keys = std::sync::Arc::new(ProtectedKeys(dir.path().into()));
-        let vault = LocalVault::open(dir.path(), keys).unwrap();
-        assert_eq!(vault.alan_id().unwrap(), Some(secret.id()));
-        assert!(fs::read(dir.path().join("alan.key")).unwrap().starts_with(MARK));
-        assert_eq!(vault.alan_id().unwrap(), Some(secret.id()));
+        KeyFiles(dir.path().into()).write("owner", &secret).unwrap();
+        let keys = ProtectedKeys(dir.path().into());
+        let read = || keys.read("owner").unwrap().map(|key| key.id());
+        assert_eq!(read(), Some(secret.id()));
+        assert!(fs::read(dir.path().join("owner.key")).unwrap().starts_with(MARK));
+        assert_eq!(read(), Some(secret.id()));
     }
 }

@@ -1,14 +1,11 @@
-import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { LIMITS } from "../src/limits";
-import { type Answer, control, Device, introduce, inviteOf, now, open, publishRegistry, sign, TestRoom } from "./helpers";
-import { ADMIN, type Key, randomKey } from "./keys";
+import { type Answer, Device, introduce, inviteOf, now, open, publishRegistry, sign, sql, TestRoom } from "./helpers";
+import { type Key, randomKey } from "./keys";
 
 const newDevice = (key?: Key) => Device.create(key, false);
 const register = async (device: Device, room: string, invite: { key: Key; id: string }): Promise<Answer> =>
 	device.connect(await introduce(device, room, invite));
-const sql = (query: string, ...values: unknown[]) =>
-	runInDurableObject(control(), (_, state) => state.storage.sql.exec(query, ...values).toArray());
 const everything = async () =>
 	Promise.all(["meta", "devices", "rooms", "access", "invites", "closed", "shares"].map((t) => sql(`SELECT * FROM ${t}`)));
 
@@ -30,10 +27,6 @@ describe("registering a new device", () => {
 		expect((await device.connect()).ok).toBe(true);
 		expect((await register(device, room.id, invite)).ok).toBe(true);
 		expect((await room.join(device, invite)).ok).toBe(true);
-	});
-
-	it("needs no invite for the owner's device", async () => {
-		expect((await (await newDevice(ADMIN)).connect()).hello).toMatchObject({ owner: true });
 	});
 
 	it("lets somebody in who has the key of a room", async () => {
@@ -152,7 +145,7 @@ describe("strangers without an invite", () => {
 
 		for (let i = 0; i <= LIMITS.failedDevicesPerAddressHour; i++) {
 			const device = await newDevice();
-			const invite = await room.invite({}, host.key, i % 2 ? host : creator);
+			const invite = await (i % 2 ? room.invite({}, host.key, host) : room.invite());
 			expect((await from("203.0.113.9", device, await introduce(device, room.id, invite))).ok).toBe(true);
 		}
 	});

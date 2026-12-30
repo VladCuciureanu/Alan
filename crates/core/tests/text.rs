@@ -4,7 +4,7 @@ mod common;
 
 use alan_core::{
     Refused,
-    code::{InviteCode, encode_backup, parse_backup},
+    code::{Code, InviteCode, PassCode},
     desk::Desk,
     text::{check_display_name, clean_display_name, look, numbered, with_dash},
 };
@@ -42,13 +42,108 @@ fn invite_codes() {
         assert_eq!(InviteCode::parse(&wrong).err(), Some(Refused::BadCode), "{at}");
     }
     let long = "0".repeat(2000);
-    let backup = encode_backup(&key(ROOM), &desk());
+    let backup = Code::RoomBackup {
+        key: key(ROOM),
+        desk: desk(),
+    };
+    let backup = backup.encode();
     for wrong in ["", "#", "é", "U", &text[..text.len() - 1], &long, &backup] {
         assert_eq!(InviteCode::parse(wrong).err(), Some(Refused::BadCode), "{wrong}");
     }
-    assert_eq!(parse_backup(&backup), Ok((key(ROOM), desk())));
-    assert!(parse_backup(&text).is_err());
     assert!(!format!("{code:?}").contains(&"20".repeat(8)));
+}
+
+fn pass(name: &str, address: &str) -> Code {
+    let address = address.into();
+    Code::Pass(PassCode {
+        key: key(0x31),
+        name: name.into(),
+        desk: Desk { address, ..desk() },
+    })
+}
+
+fn all_codes() -> [Code; 5] {
+    let (key, desk) = (key(0x31), desk());
+    [
+        Code::Invite(InviteCode {
+            room: id(ROOM),
+            key: key.clone(),
+            desk: desk.clone(),
+        }),
+        pass("Ana’s front desk", &desk.address),
+        Code::Setup {
+            key: key.clone(),
+            desk: desk.clone(),
+        },
+        Code::RoomBackup {
+            key: key.clone(),
+            desk: desk.clone(),
+        },
+        Code::OwnerBackup { key, desk },
+    ]
+}
+
+#[test]
+fn every_kind_of_code_is_read_as_what_it_is() {
+    for code in all_codes() {
+        let text = code.encode();
+        let link = code.link();
+        for good in [
+            text.clone(),
+            text.to_lowercase(),
+            text.replace('-', "\n"),
+            link.clone(),
+            format!("{link}\n"),
+            format!("{link}\r\n"),
+            format!("  {link} "),
+            format!("#{text}"),
+            format!("alan://join/#{text}"),
+        ] {
+            assert_eq!(Code::parse(&good).as_ref(), Ok(&code), "{good}");
+        }
+        for bad in [
+            format!("{link}\n\n"),
+            format!("{link}\n{link}"),
+            format!("{link} {link}"),
+            format!("{link}#"),
+            format!("\u{feff}{link}"),
+            format!("see {link}"),
+            format!("{link} thanks"),
+            format!("https://evil.example/i#{text}"),
+            format!("https://evil.example/{link}"),
+            link.replace("https://", "http://"),
+            link.replace("https://", "https://user@"),
+            link.replace("/i#", "/#"),
+            link.replace("/i#", "/i?x#"),
+            format!("{link}{}", " ".repeat(5000)),
+            "0".repeat(1001),
+        ] {
+            assert_eq!(Code::parse(&bad).err(), Some(Refused::BadCode), "{bad}");
+        }
+        assert!(!format!("{code:?}").contains(&"31".repeat(8)));
+        if !matches!(code, Code::Invite(_)) {
+            assert_eq!(InviteCode::parse(&text).err(), Some(Refused::BadCode));
+        }
+    }
+}
+
+#[test]
+fn a_pass_with_a_name_that_misleads_is_refused() {
+    let read = |name: &str| Code::parse(&pass(name, "https://desk.example.com").encode()).err();
+    let long = "🎮".repeat(32);
+    for good in ["a", "Ștefan 🎮", &long] {
+        assert_eq!(read(good), None, "{good}");
+    }
+    let longer = "a".repeat(33);
+    for bad in ["", " a", "a\u{202e}b", "a\nb", "a\u{200b}", &longer] {
+        assert_eq!(read(bad), Some(Refused::BadDisplayName), "{bad:?}");
+    }
+    // The longest that there can be is still a code.
+    let address = format!("https://{}.example", ["a".repeat(60).as_str(); 4].join("."));
+    assert_eq!(
+        Code::parse(&pass(&long, &address).link()),
+        Ok(pass(&long, &address))
+    );
 }
 
 #[test]
