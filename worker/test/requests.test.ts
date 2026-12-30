@@ -44,6 +44,14 @@ describe("connecting", () => {
 		expect((await attempt({ ...headers, [name]: other[name] })).error).toBe("bad_signature");
 	});
 
+	it("takes no signature that was made for another front desk", async () => {
+		const device = await Device.create();
+		for (const host of ["other.test", "alan.test:8443", ""]) {
+			expect((await attempt(await device.headers({ host }))).error).toBe("bad_signature");
+		}
+		expect((await attempt(await device.headers())).ok).toBe(true);
+	});
+
 	it("binds the signature to the path", async () => {
 		const headers = await (await Device.create()).headers({ path: "/v1/live?x=1" });
 		expect((await attempt(headers)).error).toBe("bad_signature");

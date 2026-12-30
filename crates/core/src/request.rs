@@ -5,10 +5,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{Id, Refused, Result, Secret, keys::hex};
 
-/// The headers of a signed request. The caller supplies a random nonce and uses it once.
+/// The headers of a signed request. `host` is where it goes, with the port if the address has one: without it, whoever
+/// runs one front desk could pass the request on to another, and be this device there. The caller supplies a random nonce and uses it once.
 pub fn sign(
     device: &Secret,
     method: &str,
+    host: &str,
     path_with_query: &str,
     time: u64,
     nonce: &[u8; 16],
@@ -16,7 +18,7 @@ pub fn sign(
 ) -> [(&'static str, String); 4] {
     let nonce = HEXLOWER.encode(nonce);
     let body = HEXLOWER.encode(&Sha256::digest(body));
-    let text = format!("alan/v1/request\0{method}\n{path_with_query}\n{time}\n{nonce}\n{body}");
+    let text = format!("alan/v3/request\0{method}\n{host}\n{path_with_query}\n{time}\n{nonce}\n{body}");
     let signature = HEXLOWER.encode(&device.sign(text.as_bytes()));
     [
         ("Alan-Id", device.id().to_string()),

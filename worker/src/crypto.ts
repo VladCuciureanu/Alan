@@ -96,5 +96,6 @@ export async function openHash(invites: [invite: string, joined: string | null][
 	return sha256Hex(prefixed("alan/v3/open\0", fromHex(all.join(""))));
 }
 
-export const requestMessage = (method: string, path: string, time: string, nonce: string, bodyHash: string) =>
-	encoder.encode(`alan/v1/request\0${method}\n${path}\n${time}\n${nonce}\n${bodyHash}`);
+/** `host`: where it goes, so that no other front desk can pass it on and be this device here. */
+export const requestMessage = (method: string, host: string, path: string, time: string, nonce: string, bodyHash: string) =>
+	encoder.encode(`alan/v3/request\0${method}\n${host}\n${path}\n${time}\n${nonce}\n${bodyHash}`);

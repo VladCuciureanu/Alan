@@ -579,6 +579,14 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         edit(list_.clone(), "/members/2/machine", json!(1)),
         ROOM,
     );
+    // Written, it is only ever true: a front desk that lets `false` through has a list that no Alan reads.
+    bad(
+        "`machine` is no",
+        p,
+        m,
+        edit(list_.clone(), "/members/2/machine", json!(false)),
+        ROOM,
+    );
     let many: Vec<_> = (0..251u32)
         .map(|n| edit(list_["members"][1].clone(), "/id", json!(format!("{n:064x}"))))
         .collect();
@@ -609,6 +617,8 @@ fn refused() -> Vec<(&'static str, Refused, String)> {
         change("/room", hex(0x11)),
         INVITE,
     );
+    let machine = change("/machine", json!(false));
+    bad("a join where `machine` is no", p, "join", machine, INVITE);
     let short = change("/device_sig", json!("ab"));
     bad(
         "a join with a short signature of the device",
@@ -1151,7 +1161,15 @@ fn generate() -> Value {
 
     let nonce = [0xab; 16];
     let body = br#"{"hello":"alan"}"#;
-    let headers = request::sign(&key(1), "POST", "/v1/rooms?x=1", NOW, &nonce, body);
+    let headers = request::sign(
+        &key(1),
+        "POST",
+        "alan.example:8443",
+        "/v1/rooms?x=1",
+        NOW,
+        &nonce,
+        body,
+    );
     let code = InviteCode {
         room: id(ROOM),
         key: key(INVITE),
@@ -1255,7 +1273,7 @@ fn generate() -> Value {
         "addresses": addresses(),
         "relays": relays.map(|r| json!({"text": r, "ok": check_relay(r).is_ok()})),
         "request": {
-            "method": "POST", "path": "/v1/rooms?x=1", "body": String::from_utf8_lossy(body),
+            "method": "POST", "host": "alan.example:8443", "path": "/v1/rooms?x=1", "body": String::from_utf8_lossy(body),
             "headers": headers.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         },
         "registration_proofs": registration_proofs(),

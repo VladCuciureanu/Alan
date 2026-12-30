@@ -92,10 +92,10 @@ export class Device {
 		return device;
 	}
 
-	async headers(over: { time?: number; nonce?: string; path?: string } = {}): Promise<Record<string, string>> {
+	async headers(over: { time?: number; nonce?: string; path?: string; host?: string } = {}): Promise<Record<string, string>> {
 		const time = String(over.time ?? now());
 		const nonce = over.nonce ?? crypto.randomUUID().replaceAll("-", "");
-		const message = requestMessage("GET", over.path ?? "/v1/live", time, nonce, await sha256Hex(new Uint8Array()));
+		const message = requestMessage("GET", over.host ?? "alan.test", over.path ?? "/v1/live", time, nonce, await sha256Hex(new Uint8Array()));
 		return {
 			Upgrade: "websocket",
 			"Alan-Format": String(FORMAT),

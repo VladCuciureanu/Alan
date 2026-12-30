@@ -229,7 +229,7 @@ tests: when `--control` names one there.
 
 `GET /v1/live` is signed by the device key, in headers: `Alan-Id`, `Alan-Time` (Unix seconds, at most
 120 s off), `Alan-Nonce` (32 hex digits, single use), `Alan-Sig` over
-`"alan/v1/request\0" + METHOD + "\n" + PATH_WITH_QUERY + "\n" + time + "\n" + nonce + "\n" + hex(sha256(body))`. `Alan-Format` is 3; another one gets status 426 and
+`"alan/v3/request\0" + METHOD + "\n" + HOST + "\n" + PATH_WITH_QUERY + "\n" + time + "\n" + nonce + "\n" + hex(sha256(body))`. `HOST` is that of the address, in small letters and with its port if it names one: so no front desk can pass a login on to another. `Alan-Format` is 3; another one gets status 426 and
 `newer_format` or `older_format`. A device that the front desk does not know yet adds `Alan-Invite: <room>.<invite>.<proof>` for a stored, valid and
 unused invite, or one of the headers in "Joining a front desk", and is registered with that. More than one is refused. `proof` is the invite key's signature over `"alan/v1/device\0"` and the
 32 bytes of the device id. An invite is used up by joining, not by registering; it registers at most 3 devices. For a restore with the backup code,

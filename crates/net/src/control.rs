@@ -394,9 +394,12 @@ impl Line {
         let url: Url = format!("{}{PATH}", self.desk.address)
             .parse()
             .map_err(|_| Refused::BadDesk)?;
+        // The front desk compares it with the address that it was asked at.
+        let host = url.host_str().ok_or(Refused::BadDesk)?;
+        let host = url.port().map_or(host.into(), |port| format!("{host}:{port}"));
         let nonce = random();
         let mut request = self.client.get(url).header("Alan-Format", FORMAT);
-        for (name, value) in request::sign(&self.device, "GET", PATH, unix_now(), &nonce, b"") {
+        for (name, value) in request::sign(&self.device, "GET", &host, PATH, unix_now(), &nonce, b"") {
             request = request.header(name, value);
         }
         let (desk, me) = (&self.desk.id, self.device.id());

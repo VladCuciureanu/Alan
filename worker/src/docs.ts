@@ -138,6 +138,8 @@ const signature: Check = (v) => form(isHex(v, 64));
 const text: Check = (v) => form(typeof v === "string");
 const whole: Check = (v) => form(Number.isInteger(v) && (v as number) >= 0);
 const yesNo: Check = (v) => form(typeof v === "boolean");
+/** Rust leaves out a no and takes only what it would write itself, so a written no would be a document that no Alan reads. */
+const onlyYes: Check = (v) => form(v === true);
 const byte: Check = (v) => form(Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 255);
 const who: Check = (v) => form(v === "owner" || v === "admins" || v === "members");
 
@@ -175,13 +177,13 @@ const SHAPES: Record<Type, Check> = {
 		secret: id,
 		room_lock: text,
 		"older?": text,
-		members: listOf(shape({ id, name: text, ip_n: byte, lock: text, "only?": ids, "machine?": yesNo })),
+		members: listOf(shape({ id, name: text, ip_n: byte, lock: text, "only?": ids, "machine?": onlyYes })),
 		removed: ids,
 		closed_invites: ids,
 		"sites?": text,
 	}),
 	invite: shape({ room: id, invite: id, expires: whole, secret: id, lock: text, "label?": text }),
-	join: shape({ room: id, invite: id, id, name: text, device_sig: signature, "machine?": yesNo }),
+	join: shape({ room: id, invite: id, id, name: text, device_sig: signature, "machine?": onlyYes }),
 };
 
 // ---- The content: the same checks, limits and order as in crates/core/src/documents.rs
