@@ -4,7 +4,7 @@ use data_encoding::{BASE64, HEXLOWER};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned, de::Error};
 
 use crate::{
-    Id, Refused, Result, Secret,
+    Id, Refused, Result, Secret, Signer,
     documents::{Invite, Join, Members, Registry, RoomDoc, Rules},
     keys::hex,
 };
@@ -101,11 +101,11 @@ impl Envelope {
 
 impl<T: Payload> Signed<T> {
     /// Signs after the same checks that every reader makes.
-    pub fn new(content: T, key: &Secret) -> Result<Self> {
+    pub fn new(content: T, key: &dyn Signer) -> Result<Self> {
         let by = key.id();
         content.check(&by)?;
         let payload = serde_json::to_vec(&content).map_err(|_| Refused::BadPayload)?;
-        let envelope = seal(T::TYPE, &payload, key);
+        let envelope = envelope(T::TYPE, &payload, &by, &key.sign_document(T::TYPE, &payload)?);
         if envelope.to_json().len() > MAX_ENVELOPE {
             return Err(Refused::TooLarge);
         }
@@ -150,12 +150,37 @@ impl<'de, T: Payload> Deserialize<'de> for Signed<T> {
 
 /// Signs any bytes as a payload, unchecked.
 pub fn seal(kind: &str, payload: &[u8], key: &Secret) -> Envelope {
+    envelope(kind, payload, &key.id(), &key.sign(&signed_bytes(kind, payload)))
+}
+
+fn envelope(kind: &str, payload: &[u8], by: &Id, signature: &[u8; 64]) -> Envelope {
     Envelope {
         kind: kind.into(),
         payload: BASE64.encode(payload),
-        by: key.id().to_string(),
-        sig: HEXLOWER.encode(&key.sign(&signed_bytes(kind, payload))),
+        by: by.to_string(),
+        sig: HEXLOWER.encode(signature),
     }
+}
+
+/// Whether the key of `room` may sign this: a correct document of that room and of a type that room keys sign.
+pub fn check_for_room(room: &Id, kind: &str, payload: &[u8]) -> Result<()> {
+    if payload.len() > MAX_ENVELOPE {
+        return Err(Refused::TooLarge);
+    }
+    fn room_in<T: Payload>(payload: &[u8], by: &Id, room: impl Fn(&T) -> Id) -> Result<Id> {
+        let content: T = from_exact_json(payload).ok_or(Refused::BadPayload)?;
+        content.check(by)?;
+        Ok(room(&content))
+    }
+    let of = match kind {
+        RoomDoc::TYPE => room_in(payload, room, |d: &RoomDoc| d.room)?,
+        Rules::TYPE => room_in(payload, room, |d: &Rules| d.room)?,
+        Members::TYPE => room_in(payload, room, |d: &Members| d.room)?,
+        Invite::TYPE => room_in(payload, room, |d: &Invite| d.room)?,
+        Registry::TYPE | Join::TYPE => return Err(Refused::WrongSigner),
+        _ => return Err(Refused::UnknownType),
+    };
+    (of == *room).then_some(()).ok_or(Refused::WrongSigner)
 }
 
 /// serde also reads `[1, 2]` or `null` where an object or nothing is meant. One meaning has one form here.
@@ -165,6 +190,6 @@ fn from_exact_json<T: Serialize + DeserializeOwned>(json: &[u8]) -> Option<T> {
     (serde_json::to_value(&content).ok()? == form).then_some(content)
 }
 
-fn signed_bytes(kind: &str, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn signed_bytes(kind: &str, payload: &[u8]) -> Vec<u8> {
     [b"alan/v1/", kind.as_bytes(), b"\0", payload].concat()
 }

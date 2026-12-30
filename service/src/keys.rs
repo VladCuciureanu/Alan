@@ -33,7 +33,7 @@ impl KeyStore for ProtectedKeys {
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(StoreError::Io(path, e)),
+            Err(e) => return Err(StoreError::io(&path, e)),
         };
         let key = |bytes: &[u8]| Some(Secret::from_bytes(bytes.try_into().ok()?));
         if let Some(blob) = bytes.strip_prefix(MARK) {
@@ -52,14 +52,14 @@ impl KeyStore for ProtectedKeys {
 
     fn write(&self, name: &str, key: &Secret) -> Result<(), StoreError> {
         let path = self.path(name);
-        let blob = close(&key.to_bytes(), name).map_err(|e| StoreError::Io(path.clone(), e.into()))?;
+        let blob = close(&key.to_bytes(), name).map_err(|e| StoreError::io(&path, e.into()))?;
         write_atomically(&path, &[MARK, &blob].concat())
     }
 
     fn delete(&self, name: &str) -> Result<(), StoreError> {
         let path = self.path(name);
         match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::Io(path, e)),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::io(&path, e)),
             _ => Ok(()),
         }
     }
@@ -135,7 +135,7 @@ unsafe fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use alan_net::store::{KeyFiles, Store};
+    use alan_net::{store::KeyFiles, vault::LocalVault};
 
     use super::*;
 
@@ -181,9 +181,9 @@ mod tests {
         let secret = Secret::from_bytes(&[9; 32]);
         KeyFiles(dir.path().into()).write("alan", &secret).unwrap();
         let keys = std::sync::Arc::new(ProtectedKeys(dir.path().into()));
-        let store = Store::open(dir.path(), keys).unwrap().store;
-        assert_eq!(store.alan_key().unwrap().unwrap().id(), secret.id());
+        let vault = LocalVault::open(dir.path(), keys).unwrap();
+        assert_eq!(vault.alan_id().unwrap(), Some(secret.id()));
         assert!(fs::read(dir.path().join("alan.key")).unwrap().starts_with(MARK));
-        assert_eq!(store.alan_key().unwrap().unwrap().id(), secret.id());
+        assert_eq!(vault.alan_id().unwrap(), Some(secret.id()));
     }
 }

@@ -29,9 +29,10 @@ use crate::{
     relay::{Home, Relays},
     serve::{self, For},
     state::{Running, state},
-    store::{KeyStore, Store, StoreError},
+    store::StoreError,
     sync::{Keeper, Trouble},
     util::lock,
+    vault::Vault,
 };
 
 const TICK: Duration = Duration::from_millis(500);
@@ -58,10 +59,10 @@ pub enum External {
 type OpenAdapter = dyn Fn(&Id, Ipv4Addr) -> Result<Adapter> + Send + Sync;
 
 pub struct Options {
-    pub folder: PathBuf,
-    pub keys: Arc<dyn KeyStore>,
+    /// Has the keys and what is on disk.
+    pub vault: Arc<dyn Vault>,
     pub control: String,
-    /// The public Alan key; `None` where the secret one is in `keys`.
+    /// The public Alan key.
     pub alan: Option<Id>,
     /// The public key that signs addresses.
     pub address_key: Option<Id>,
@@ -122,6 +123,7 @@ impl From<StoreError> for Failure {
     fn from(e: StoreError) -> Self {
         let code = match e {
             StoreError::Damaged(_) => "identity_damaged",
+            StoreError::Refused(e) => return e.into(),
             _ => "storage",
         };
         Failure::new(code, e.to_string())
@@ -150,7 +152,7 @@ impl std::error::Error for Failure {}
 
 impl Daemon {
     /// Reads what is on disk. Damage is no error here: it is shown to the user. An error means that the options are
-    /// wrong, or that another daemon uses the folder.
+    /// wrong, or that the disk cannot be used.
     pub fn new(options: Options) -> Result<Self> {
         let keeper = match open(&options) {
             Ok(keeper) => Ok(Arc::new(keeper)),
@@ -489,9 +491,10 @@ impl Drop for SystemRules<'_> {
 }
 
 fn open(options: &Options) -> Result<Keeper> {
-    let loaded = Store::open(&options.folder, options.keys.clone())?;
-    let secret = loaded.store.alan_key()?;
-    let Some(alan) = options.alan.or(secret.map(|s| s.id())) else {
+    let loaded = options.vault.load()?;
+    // A damaged one is to be known now, not when it is needed.
+    options.vault.has_alan_key()?;
+    let Some(alan) = options.alan else {
         anyhow::bail!("the public Alan key is not known");
     };
     let Some(address) = options.address_key else {
@@ -499,7 +502,11 @@ fn open(options: &Options) -> Result<Keeper> {
     };
     let control = Control::new(&options.control, loaded.device.clone())?;
     Ok(Keeper::new(
-        Arc::new(Book::new(loaded, RootKeys { alan, address })?),
+        Arc::new(Book::new(
+            options.vault.clone(),
+            loaded,
+            RootKeys { alan, address },
+        )?),
         control,
     ))
 }

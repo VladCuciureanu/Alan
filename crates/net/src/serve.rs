@@ -83,7 +83,7 @@ fn members(book: &Book, whose: For) -> HashSet<Id> {
     let Some(rooms) = book.snapshot() else {
         return HashSet::new();
     };
-    let own = |room: &&Room| whose == For::AllRooms || book.signer(&room.id()).id() == room.id();
+    let own = |room: &&Room| whose == For::AllRooms || book.owns(&room.id());
     let members = |room: &Room| Rooms::members(&rooms, room).into_iter().map(|m| m.id);
     let alive = rooms.rooms().filter(|r| r.is_alive(unix_now()));
     alive.filter(own).flat_map(members).collect()

@@ -1,10 +1,10 @@
 use std::{fmt, str::FromStr};
 
 use data_encoding::HEXLOWER;
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-use crate::{Refused, Result};
+use crate::{Refused, Result, envelope::signed_bytes};
 
 /// A public key: of a device, a room, an invite, or Alan. For iroh: `EndpointId::from_bytes(id.as_bytes())`.
 ///
@@ -78,6 +78,25 @@ pub struct RootKeys {
 /// Exactly `N` bytes as lower-case hex digits.
 pub(crate) fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     HEXLOWER.decode(text.as_bytes()).ok()?.try_into().ok()
+}
+
+/// Signs documents with a key that may be out of reach, for example in another process.
+pub trait Signer: Send + Sync {
+    /// The public key.
+    fn id(&self) -> Id;
+
+    /// The signature of a document of this type. May refuse what the key is not for.
+    fn sign_document(&self, kind: &str, payload: &[u8]) -> Result<[u8; 64]>;
+}
+
+impl Signer for Secret {
+    fn id(&self) -> Id {
+        self.id()
+    }
+
+    fn sign_document(&self, kind: &str, payload: &[u8]) -> Result<[u8; 64]> {
+        Ok(self.sign(&signed_bytes(kind, payload)))
+    }
 }
 
 /// A secret key: of a device, a room, an invite, or Alan. The caller supplies the random bytes.

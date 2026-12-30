@@ -3,12 +3,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use alan_core::{
-    Id, Refused, RootKeys, Secret,
+    Id, Refused, RootKeys, Secret, Signer,
     addresses::Address,
     dns::Names,
     documents::MAX_MEMBERS,
@@ -23,8 +23,9 @@ use tracing::{error, info, warn};
 
 use crate::{
     daemon::Failure,
-    store::{Loaded, Settings, Store, StoreError},
+    store::{Settings, StoreError},
     util::{lock, now, unix_now},
+    vault::{Loaded, RoomKey, Vault},
 };
 
 /// Something that the user hosts for one room.
@@ -49,7 +50,7 @@ pub enum From {
 }
 
 pub struct Book {
-    pub store: Store,
+    pub vault: Arc<dyn Vault>,
     keys: RootKeys,
     pub me: Id,
     device: Secret,
@@ -83,9 +84,9 @@ struct Inner {
 }
 
 impl Book {
-    pub fn new(loaded: Loaded, keys: RootKeys) -> Result<Self, StoreError> {
+    pub fn new(vault: Arc<dyn Vault>, loaded: Loaded, keys: RootKeys) -> Result<Self, StoreError> {
         let me = loaded.device.id();
-        let damaged = |_| StoreError::Damaged(loaded.store.rooms_file());
+        let damaged = |_| StoreError::Damaged("rooms.json".into());
         let rooms = loaded.rooms.map(|saved| Rooms::restore(&saved, keys, me));
         let book = Book {
             keys,
@@ -100,7 +101,7 @@ impl Book {
                 online: BTreeMap::new(),
                 closed: BTreeSet::new(),
             }),
-            store: loaded.store,
+            vault,
             filter: Mutex::new(Filter::new()),
             changed: watch::Sender::new(0),
             wanted: Mutex::default(),
@@ -140,9 +141,9 @@ impl Book {
             return Ok(());
         }
         let rooms = Rooms::new(self.keys, self.me, address)?;
-        self.store.save_rooms(&rooms.save())?;
+        self.vault.save_rooms(&rooms.save())?;
         inner.settings.registered = true;
-        self.store.save_settings(&inner.settings)?;
+        self.vault.save_settings(&inner.settings)?;
         inner.rooms = Some(rooms);
         self.apply(&mut inner);
         Ok(())
@@ -256,7 +257,7 @@ impl Book {
 
     fn save(&self, inner: &Inner) {
         if let Some(rooms) = &inner.rooms
-            && let Err(e) = self.store.save_rooms(&rooms.save())
+            && let Err(e) = self.vault.save_rooms(&rooms.save())
         {
             error!("cannot store the rooms: {e}");
         }
@@ -356,7 +357,7 @@ impl Book {
         let mut inner = lock(&self.inner);
         let mut settings = inner.settings.clone();
         change(&mut settings);
-        self.store.save_settings(&settings)?;
+        self.vault.save_settings(&settings)?;
         inner.settings = settings;
         self.apply(&mut inner);
         Ok(())
@@ -423,15 +424,22 @@ impl Book {
         lock(&self.inner).closed.contains(room)
     }
 
-    /// The key with which this device signs for a room: the room key if it is here, else its own.
-    pub fn signer(&self, room: &Id) -> Secret {
-        match self.store.room_key(room) {
-            Ok(Some(key)) => key,
-            Ok(None) => self.device.clone(),
-            Err(e) => {
-                error!("cannot use the key of the room: {e}");
-                self.device.clone()
-            }
+    /// Whether the key of the room is on this device.
+    pub fn owns(&self, room: &Id) -> bool {
+        self.vault.has_room_key(room).unwrap_or_else(|e| {
+            error!("cannot use the key of the room: {e}");
+            false
+        })
+    }
+
+    /// With what this device signs for a room: the room key if it is here, else its own.
+    pub fn signer(&self, room: &Id) -> Box<dyn Signer> {
+        match self.owns(room) {
+            true => Box::new(RoomKey {
+                vault: self.vault.clone(),
+                room: *room,
+            }),
+            false => Box::new(self.device.clone()),
         }
     }
 

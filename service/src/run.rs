@@ -1,6 +1,10 @@
 //! The daemon of alan-net with Windows' parts, for as long as somebody uses it.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use alan_net::{
     adapter,
@@ -8,6 +12,7 @@ use alan_net::{
     firewall::Firewall,
     names::SystemNames,
     pipe,
+    vault::LocalVault,
 };
 use anyhow::{Context, Result};
 use iroh::{Endpoint, endpoint::presets};
@@ -46,15 +51,13 @@ pub fn service(stop: watch::Receiver<bool>) -> Result<()> {
     log_to(folder.join("service.log"))?;
     let user = active_user().context("nobody is signed in")?;
     let options = Options {
-        // Each Windows account has its own identity and rooms.
-        keys: Arc::new(ProtectedKeys(folder.join(&user))),
-        folder: folder.join(&user),
         control: CONTROL.context("built without ALAN_CONTROL")?.into(),
         alan: Some(ALAN.context("built without ALAN_PUBLIC_KEY")?.parse()?),
         address_key: Some(ADDRESS_KEY.context("built without ALAN_ADDRESS_KEY")?.parse()?),
         names: Box::new(Nrpt),
         firewall: Box::new(WindowsFirewall),
-        ..common()
+        // Each Windows account has its own identity and rooms.
+        ..common(&folder.join(&user))?
     };
     let rights = pipe_rights("BA", &user);
     let other_user = async {
@@ -92,14 +95,12 @@ pub fn console(state: &str, pipe: &str, control: &str, alan: &str) -> Result<()>
         .with_writer(std::io::stderr)
         .init();
     let options = Options {
-        keys: Arc::new(ProtectedKeys(state.into())),
-        folder: state.into(),
         control: control.into(),
         alan: Some(alan.parse()?),
         address_key: Some(address_key.parse()?),
         names: Box::new(NoSystemNames),
         firewall: Box::new(NoFirewall),
-        ..common()
+        ..common(Path::new(state))?
     };
     let me = crate::win::this_user()?;
     // Here the user is also the one who runs the service, and adds the ends.
@@ -116,10 +117,9 @@ pub fn console(state: &str, pipe: &str, control: &str, alan: &str) -> Result<()>
     ))
 }
 
-fn common() -> Options {
-    Options {
-        folder: PathBuf::new(),
-        keys: Arc::new(ProtectedKeys(PathBuf::new())),
+fn common(folder: &Path) -> Result<Options> {
+    Ok(Options {
+        vault: Arc::new(LocalVault::open(folder, Arc::new(ProtectedKeys(folder.into())))?),
         control: String::new(),
         alan: None,
         address_key: None,
@@ -131,7 +131,7 @@ fn common() -> Options {
         names: Box::new(Nrpt),
         firewall: Box::new(WindowsFirewall),
         persistent: false,
-    }
+    })
 }
 
 fn run(work: impl Future<Output = Result<()>>) -> Result<()> {
@@ -164,8 +164,9 @@ async fn serve(
         // SAFETY: valid for the whole call.
         unsafe { options.create_with_security_attributes_raw(path, (&raw mut attributes).cast()) }
     };
+    let serve = |stream, admin| pipe::serve_connection(daemon.clone(), stream, admin);
     let result = tokio::select! {
-        result = pipe::listen_with(&daemon, path, create, is_admin, &clients) => result.context("the pipe"),
+        result = pipe::listen_with(path, create, is_admin, &clients, serve) => result.context("the pipe"),
         () = unused(clients.subscribe()) => { info!("nobody is connected: the service ends"); Ok(()) }
         () = other_user => { info!("somebody else uses this computer now: the service ends"); Ok(()) }
         _ = stop.wait_for(|stop| *stop) => { info!("Windows ends the service"); Ok(()) }

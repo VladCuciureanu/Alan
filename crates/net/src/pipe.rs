@@ -178,24 +178,25 @@ pub async fn listen(daemon: &Daemon, path: &str, all_are_admins: bool) -> Result
 #[cfg(windows)]
 pub async fn listen(daemon: &Daemon, path: &str, all_are_admins: bool) -> Result<()> {
     listen_with(
-        daemon,
         path,
         |options| options.create(path),
         |_| all_are_admins,
         &watch::Sender::new(0),
+        |stream, admin| serve_connection(daemon.clone(), stream, admin),
     )
     .await
 }
 
 /// `create` makes one more end of the pipe with the options that it gets. `is_admin` says of a new connection whether the
-/// other end has admin rights. `clients` follows how many are connected.
+/// other end has admin rights. `clients` follows how many are connected. `serve` gets each connection, and whether it is
+/// an administrator's.
 #[cfg(windows)]
-pub async fn listen_with(
-    daemon: &Daemon,
+pub async fn listen_with<F: Future<Output = ()> + Send + 'static>(
     path: &str,
     create: impl Fn(&ServerOptions) -> std::io::Result<NamedPipeServer>,
     is_admin: impl Fn(&NamedPipeServer) -> bool,
     clients: &watch::Sender<usize>,
+    serve: impl Fn(NamedPipeServer, bool) -> F,
 ) -> Result<()> {
     let mut options = ServerOptions::new();
     options.reject_remote_clients(true);
@@ -212,10 +213,11 @@ pub async fn listen_with(
             continue;
         }
         clients.send_modify(|n| *n += 1);
-        let (daemon, clients) = (daemon.clone(), clients.clone());
+        let clients = clients.clone();
         let admin = is_admin(&stream);
+        let work = serve(stream, admin);
         tokio::spawn(async move {
-            serve_connection(daemon, stream, admin).await;
+            work.await;
             clients.send_modify(|n| *n -= 1);
             drop(place);
         });

@@ -7,7 +7,7 @@ use std::{
 };
 
 use alan_core::{
-    Id, Refused, Secret,
+    Id, Refused, Signer,
     documents::Join,
     envelope::Envelope,
     rooms::{Right, Room, Rooms},
@@ -227,7 +227,7 @@ impl Keeper {
     pub async fn change(
         &self,
         room: &Id,
-        build: impl Fn(&Rooms, &Secret, u64) -> std::result::Result<Vec<Envelope>, Refused>,
+        build: impl Fn(&Rooms, &dyn Signer, u64) -> std::result::Result<Vec<Envelope>, Refused>,
     ) -> Result<()> {
         let _one = self.changing.lock().await;
         let signer = self.book.signer(room);
@@ -243,7 +243,7 @@ impl Keeper {
                 .map(|j| j.invite);
             let unknown: BTreeSet<Id> = joined.filter(|invite| !known.contains(invite)).collect();
             let rooms = rooms.without_joins(room, unwanted.clone());
-            let documents = build(&rooms, &signer, unix_now())?;
+            let documents = build(&rooms, &*signer, unix_now())?;
             result = self.publish(room, &documents).await;
             match &result {
                 Err(ControlError::Conflict(current)) => {
@@ -321,7 +321,7 @@ impl Keeper {
             let known = rooms.room(room)?;
             let now = unix_now();
             let due = || {
-                let joins = rooms.merge_joins(room, &signer, now);
+                let joins = rooms.merge_joins(room, &*signer, now);
                 rooms.renewal_due(room, now) || matches!(joins, Ok(Some(_)))
             };
             Some(!self.book.is_closed(room) && rooms.may(known, &signer.id(), Right::SignMembers) && due())

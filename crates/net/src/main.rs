@@ -18,7 +18,8 @@ use alan_net::{
     names::SystemNames,
     pipe,
     serve::{self, For},
-    store::{KeyFiles, Store},
+    store::KeyFiles,
+    vault::{LocalVault, RegistryChange, Vault},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -199,13 +200,21 @@ impl PortOptions {
     }
 }
 
+fn vault(state: &std::path::Path) -> Result<LocalVault> {
+    Ok(LocalVault::open(state, Arc::new(KeyFiles(state.into())))?)
+}
+
 fn options(device: Device, port: Option<PortOptions>, persistent: bool) -> Result<Options> {
     let built_in = |key: Option<&str>| key.map(str::parse::<Id>).transpose();
+    let vault = vault(&device.state)?;
+    let alan = match device.alan.or(built_in(BUILT_FOR)?) {
+        Some(alan) => Some(alan),
+        None => vault.alan_id()?,
+    };
     Ok(Options {
-        keys: Arc::new(KeyFiles(device.state.clone())),
-        folder: device.state,
+        vault: Arc::new(vault),
         control: device.control,
-        alan: device.alan.or(built_in(BUILT_FOR)?),
+        alan,
         address_key: device.address_key.or(built_in(ADDRESS_KEY)?),
         external: port
             .as_ref()
@@ -297,17 +306,11 @@ async fn main() -> Result<()> {
         }
         Command::Relay { device, join, port } => relay(options(device, None, true)?, &join, port).await,
         Command::Id { state } => {
-            println!(
-                "{}",
-                Store::open(&state, Arc::new(KeyFiles(state.clone())))?
-                    .device
-                    .id()
-            );
+            println!("{}", vault(&state)?.load()?.device.id());
             Ok(())
         }
         Command::AlanKey(AlanKey::Create { state }) => {
-            let store = Store::open(&state, Arc::new(KeyFiles(state.clone())))?.store;
-            println!("{}", store.create_alan_key()?.id());
+            println!("{}", vault(&state)?.create_alan_key()?);
             Ok(())
         }
         Command::AlanKey(AlanKey::Address { file }) => {
@@ -324,20 +327,27 @@ async fn main() -> Result<()> {
         }) => {
             let names = name.iter().map(|n| short_name(n)).collect::<Result<Vec<_>>>()?;
             let daemon = Daemon::new(options(device, None, false)?)?;
-            let change = |r: &mut alan_core::documents::Registry| {
-                r.creators
-                    .retain(|id| !no_creator.contains(id) && !creator.contains(id));
-                r.creators.extend(&creator);
-                r.banned.retain(|id| !unban.contains(id) && !ban.contains(id));
-                r.banned.extend(&ban);
-                for (name, to) in &names {
-                    match to {
-                        Some(to) => r.names.insert(name.clone(), *to),
-                        None => r.names.remove(name),
-                    };
-                }
+            let creators = |ids: Vec<Id>, allowed| {
+                ids.into_iter()
+                    .map(move |device| RegistryChange::Creator { device, allowed })
             };
-            daemon.change_registry(change).await?;
+            let bans = |ids: Vec<Id>, banned| {
+                ids.into_iter()
+                    .map(move |device| RegistryChange::Ban { device, banned })
+            };
+            let names = names
+                .into_iter()
+                .map(|(name, to)| RegistryChange::Name { name, to });
+            let changes: Vec<RegistryChange> = creators(no_creator, false)
+                .chain(creators(creator, true))
+                .chain(bans(unban, false))
+                .chain(bans(ban, true))
+                .chain(names)
+                .collect();
+            ensure!(!changes.is_empty(), "nothing to change");
+            for change in &changes {
+                daemon.change_registry(change).await?;
+            }
             println!("published");
             Ok(())
         }
