@@ -290,7 +290,7 @@ export const en = {
   onlyAll: 'Everyone in this room',
   onlySome: 'Only these:',
   names: 'Names for PCs',
-  noNames: 'None yet. A name like minecraft.{room}.alan leads to one PC.',
+  noNames: 'Every PC already has one, made from its own name. Here you can add others, like minecraft.{room}.alan.',
   nameRemoved: '{name} is removed.',
   leadsTo: 'Leads to',
   leadsToPc: '{name}’s PC',

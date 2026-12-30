@@ -416,7 +416,7 @@ The `state` event carries everything the window shows, whenever something change
      "me":{"id","name","ip"},"relay":{"host","own":bool}|null,"lan_room":id|null,"find_lan_games":bool,
      "rooms":[{"id","name","on":bool,"dead":bool,"expires","role":"owner|admin|member",
        "may":{"invite":bool,"remove":bool,"names":bool,"rules":bool},
-       "members":[{"id","name","ip","online":bool,"path":"direct|relayed|none","rtt_ms":null|n,"admin":bool}],
+       "members":[{"id","name","full":text|null,"ip","online":bool,"path":"direct|relayed|none","rtt_ms":null|n,"admin":bool}],
        "sites":[{"id","name","full","device","https":bool}],
        "desk":key,"hosted":[{"id","label","by","ports"}]}],
      "hosting":[{"id","label","room","ports"}],
@@ -469,6 +469,9 @@ client counts as one only if it opened the pipe with SECURITY_IDENTIFICATION and
 ## Names
 
 A name server answers inside the adapter at `10.213.0.53`, UDP and TCP port 53, for `.alan` only:
+- `<member>.<room>.alan` for each member, made from the display name: without accents, in lower case, everything else than `a-z 0-9` as
+  `-`, at most 32 characters. A name with nothing left has none. If it is taken, the member is `<member>-2`: sites come first, then members in
+  the order of the list, so that nobody who joins can take an address from somebody who is there.
 - `<site>.<room>.alan` from the `sites` of a room that is on. Of rooms with the same name, the second that this device got is `<room>-2`.
   A room that is off still counts, so that a name never changes its meaning by a switch. There are no names without a room.
 - `A` records only, TTL 30. Everything else under `.alan`: NXDOMAIN, or no data for other types. Other domains: REFUSED.

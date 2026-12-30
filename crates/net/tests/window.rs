@@ -193,7 +193,7 @@ async fn the_state_has_every_field() {
         json!({"invite": "admins", "remove": "admins", "names_by": "admins"})
     );
     let member = [
-        "admin", "id", "ip", "machine", "name", "online", "only", "owner", "path", "rtt_ms",
+        "admin", "full", "id", "ip", "machine", "name", "online", "only", "owner", "path", "rtt_ms",
     ];
     assert_eq!(keys(&room["members"][0]), member);
     assert_eq!(room["members"][0]["owner"], true);

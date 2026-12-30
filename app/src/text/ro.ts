@@ -294,7 +294,7 @@ export const ro: Texts = {
   onlyAll: 'Toți din această cameră',
   onlySome: 'Doar cu aceștia:',
   names: 'Nume pentru PC-uri',
-  noNames: 'Încă niciunul. Un nume precum minecraft.{room}.alan duce la un anumit PC.',
+  noNames: 'Fiecare PC are deja unul, făcut din numele lui. Aici poți adăuga altele, precum minecraft.{room}.alan.',
   nameRemoved: '{name} a fost scos.',
   leadsTo: 'Duce la',
   leadsToPc: 'PC: {name}',

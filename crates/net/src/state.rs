@@ -65,10 +65,22 @@ pub fn state(book: Option<&Book>, running: &Running) -> Value {
     let peers: BTreeMap<Id, &PeerStatus> = running.peers.iter().map(|p| (p.id, p)).collect();
     let on = running.power == "on";
     let sites = rooms.sites();
+    let own_names = rooms.own_names();
     let sites_of = |room: &Room| sites.get(&room.id()).map_or(&[][..], Vec::as_slice);
     state["rooms"] = rooms
         .rooms()
-        .map(|r| room(book, &rooms, r, sites_of(r), &peers, &hosting, on))
+        .map(|r| {
+            room(
+                book,
+                &rooms,
+                r,
+                sites_of(r),
+                &own_names[&r.id()],
+                &peers,
+                &hosting,
+                on,
+            )
+        })
         .collect();
     state
 }
@@ -78,6 +90,7 @@ fn room(
     rooms: &Rooms,
     room: &Room,
     sites: &[CurrentSite],
+    own_names: &BTreeMap<Id, String>,
     peers: &BTreeMap<Id, &PeerStatus>,
     hosting: &[Hosting],
     on: bool,
@@ -93,7 +106,7 @@ fn room(
         let peer = peers.get(&m.id).filter(|_| shared(&m.id));
         let online = peer.is_some() || (m.id == me && on && room.is_on());
         json!({
-            "id": m.id, "name": m.name, "ip": m.ip, "admin": m.admin,
+            "id": m.id, "name": m.name, "full": own_names.get(&m.id).map(|n| format!("{n}.alan")), "ip": m.ip, "admin": m.admin,
             "owner": room.created_by() == Some(m.id), "only": m.only, "machine": m.machine, "online": online,
             "path": peer.map_or("none", |p| p.path), "rtt_ms": peer.and_then(|p| p.rtt_ms),
         })

@@ -88,6 +88,12 @@ fn room(n: u64, name: &str, role: &str, mut members: Vec<Value>) -> Value {
         of["admin"] = false.into();
         of["owner"] = true.into();
     }
+    for member in &mut members {
+        let plain = member["name"].as_str().unwrap().to_lowercase();
+        let words = plain.split(|c: char| !c.is_ascii_alphanumeric());
+        let slug = words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+        member["full"] = (!slug.is_empty()).then(|| format!("{slug}.{name}.alan")).into();
+    }
     json!({
         "id": id(1000 + n), "name": name, "desk": id(DESK), "on": true, "dead": false, "expires": now() + 24 * DAY, "role": role,
         "may": {"invite": true, "remove": admin, "names": admin, "rules": owner},
@@ -749,6 +755,8 @@ fn friends(scenario: &str, me: Value, here: &mut BTreeMap<String, (&'static str,
         vec![me.clone(), machine(9, "home-server"), machine(10, "old-laptop")],
     );
     home["sites"] = json!([site(4003, "books", "books.my-things.alan", 9)]);
+    home["hosted"] =
+        json!([{"id": id(4103), "label": "Photos", "by": id(10), "ports": [{"proto": "tcp", "port": 80}]}]);
     let mut cousins = room(
         2,
         "cousins",

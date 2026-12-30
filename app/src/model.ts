@@ -13,6 +13,8 @@ export interface Port {
 export interface Member {
   id: string
   name: string
+  /** The address made from the name, if the name allows one. */
+  full?: string | null
   ip: string
   online: boolean
   path: 'direct' | 'relayed' | 'none'
@@ -36,7 +38,7 @@ export interface Room {
   may: { invite: boolean; remove: boolean; names: boolean; rules: boolean }
   rules?: { invite: Who; remove: Who; names_by: Who }
   members: Member[]
-  /** Pages with a name. `full` is the shortest name that leads there from this PC. */
+  /** Names that somebody gave to PCs, besides those that the members have by themselves. */
   sites: { id: string; name: string; full: string; device: string; https: boolean }[]
   hosted: { id: string; label: string; by: string; ports: Port[] }[]
   /** The open ones, where this device may invite. */

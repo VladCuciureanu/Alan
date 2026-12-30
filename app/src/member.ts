@@ -1,7 +1,7 @@
 /** What the list and the room's settings both show of a member, and what can be done with it. */
 import { app, ask, closeDialog, openDialog, openName, render, roomOf, Task, toast } from './app.ts'
 import { confirmDialog } from './dialogs.ts'
-import { clean, h, icon, name } from './dom.ts'
+import { clean, dotted, h, icon, name } from './dom.ts'
 import type { Items } from './menu.ts'
 import type { Member, Room } from './model.ts'
 import { actions, button, copy, field, form, helpText, icons, problems, radios, select, submit } from './parts.ts'
@@ -40,11 +40,21 @@ export function rights(room: Room, member: Member) {
   }
 }
 
+/** The web pages of a member: under the names given to it, or else under its own if it has a web server. */
+export function pagesOf(room: Room, member: Member) {
+  const given = room.sites.filter((site) => site.device === member.id)
+  if (given.length > 0 || !member.full) return given
+  const ports = room.hosted.filter((game) => game.by === member.id).flatMap((game) => game.ports.filter((port) => port.proto === 'tcp').map((port) => port.port))
+  const https = ports.includes(443)
+  return https || ports.includes(80) ? [{ id: `own ${member.id}`, full: member.full, https }] : []
+}
+
 export function memberItems(room: Room, member: Member, open: boolean): Items {
   const may = rights(room, member)
-  const pages = open ? room.sites.filter((site) => site.device === member.id) : []
+  const pages = open ? pagesOf(room, member) : []
   return [
     ...pages.map((entry) => ({ label: t('openPage', { name: clean(entry.full) }), run: () => openName(entry.full, entry.https), strong: true })),
+    !!member.full && { label: t('copyThis', { text: clean(member.full) }), run: () => copy(member.full!) },
     { label: t('copyThis', { text: member.ip }), run: () => copy(member.ip) },
     'line',
     { label: t('memberDetails'), run: () => memberDialog(room, member) },
@@ -112,6 +122,7 @@ export function memberDialog({ id: at }: Room, { id }: Member) {
           'dl',
           {},
           h('dt', {}, t('address')),
+          member.full && h('dd', {}, button([dotted(clean(member.full)), icon(icons.copy)], () => void copy(member.full!), { class: 'link', 'aria-label': `${t('copyAddress', { name: who })}: ${clean(member.full)}` })),
           h('dd', {}, button([member.ip, icon(icons.copy)], () => void copy(member.ip), { class: 'link', 'aria-label': `${t('copyAddress', { name: who })}: ${member.ip}` })),
           !may.mine && [h('dt', {}, t('connection')), h('dd', {}, connection(member))],
           !may.admin && [h('dt', {}, t('role')), h('dd', {}, t(may.owns ? 'roleOwner' : member.admin ? 'roleAdmin' : 'roleMember'))],

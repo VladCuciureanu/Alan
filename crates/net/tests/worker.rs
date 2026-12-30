@@ -207,6 +207,16 @@ async fn the_life_of_a_room() {
     assert_eq!(code(two.ask(entry.clone()).await), "not_allowed");
     let site = one.ask(entry).await.unwrap()["site"].clone();
     let knows = |name: &str| two.book().names().iter().any(|(n, _)| n == name);
+    // Each has one from the start, of the own name.
+    let own = one.state()["rooms"][0]["members"].as_array().unwrap().clone();
+    for member in &own {
+        let full = member["full"].as_str().unwrap();
+        assert!(full.ends_with(".home.alan"), "{full}");
+        until(5, "the own name is known", || {
+            knows(full.trim_end_matches(".alan"))
+        })
+        .await;
+    }
     until(5, "the name is known", || knows("game.home")).await;
     let changed = json!({"do": "set_site", "room": home, "site": site, "name": "play", "device": three.id});
     one.ask(changed).await.unwrap();
