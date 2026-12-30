@@ -223,7 +223,7 @@ tests: when `--control` names one there.
 | Path | |
 |---|---|
 | `GET /v1/live` | the connection |
-| `GET /v1/desk` | unsigned: `{format, desk: its key, owned: bool}`, `owned` when it has an owner |
+| `GET /v1/desk` | unsigned: `{format, desk: its key, owned: bool, setup}`, `owned` when it has an owner; before that, `setup` is the public setup key that counts now |
 | `GET /v1/health` | unsigned |
 | `GET /i` | the page behind a link of any kind |
 
@@ -341,7 +341,7 @@ word, in a list of 2048 that never changes. They are for the eye only: no progra
 | `passes` | | Owner only: `passes: [{pass, uses, used, expires, create}]` |
 
 **Setting up.** `SETUP` is a setting of the deployment: public setup key, a dot, and the Unix time when it ends, at most one hour after it was made. The script that deploys the
-front desk makes the pair on the hoster's PC, gives the front desk only the public half, waits for `GET /v1/desk`, and prints the setup link. So nobody else can become the
+front desk makes the pair on the hoster's PC, gives the front desk only the public half, waits until `GET /v1/desk` names that key, and prints the setup link. So nobody else can become the
 owner by being first at the address. A front desk that has an owner ignores `SETUP` for good; one without an owner answers `not_allowed` to everybody
 else. Who has the owner's backup code can add a device to `owners`. The script is `npm run setup` in `worker/`, which also updates a front desk.
 

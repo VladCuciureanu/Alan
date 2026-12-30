@@ -109,6 +109,7 @@ export class Control extends DurableObject<Env> {
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.sql = ctx.storage.sql;
+		this.dropFirstTables();
 		this.sql.exec(`
 			CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 			CREATE TABLE IF NOT EXISTS devices (
@@ -137,6 +138,16 @@ export class Control extends DurableObject<Env> {
 		ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
 	}
 
+	/**
+	 * While Cloudflare replaces the first Alan's program, that one can still open this new object and leave its own empty
+	 * tables here. They have other columns.
+	 */
+	private dropFirstTables() {
+		const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(devices)").toArray();
+		if (!columns.some(({ name }) => name === "ip") || this.count("SELECT COUNT(*) AS n FROM devices")) return;
+		for (const table of ["devices", "rooms", "shares", "closed", "access", "invites"]) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+	}
+
 	// ---- The key of this front desk
 
 	/** Made at the first start, and kept in this object only. */
@@ -156,9 +167,10 @@ export class Control extends DurableObject<Env> {
 		return (await this.self()).id;
 	}
 
-	/** For everybody. */
-	async about(): Promise<{ desk: string; owned: boolean }> {
-		return { desk: await this.deskKey(), owned: !!this.meta("owner") };
+	/** For everybody. `setup` is the public key of the setup link that works here now, so that the script knows when it does. */
+	async about(): Promise<{ desk: string; owned: boolean; setup?: string }> {
+		const [desk, owned, setup] = [await this.deskKey(), !!this.meta("owner"), this.env.SETUP?.split(".")[0]];
+		return { desk, owned, ...(!owned && isHex(setup, 32) && { setup }) };
 	}
 
 	private async hello(id: string, nonce: string) {

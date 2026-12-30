@@ -35,7 +35,7 @@ async function setUp(device: Device, owner: Key, over: { key?: Key; by?: Key; ow
 it("gives a front desk to who has the setup link, once", async () => {
 	const [device, friend, late] = [await newDevice(), await newDevice(), await newDevice()];
 	const owner = randomKey();
-	expect((await get("/v1/desk")).json).toEqual({ format: 3, desk, owned: false });
+	expect((await get("/v1/desk")).json).toEqual({ format: 3, desk, owned: false, setup: await SETUP.id() });
 	expect((await friend.connect()).error).toBe("not_allowed");
 	expect((await shows(device, SETUP)).hello).toMatchObject({ owner: false, create: false });
 	// Until then it can do nothing else.
@@ -48,7 +48,7 @@ it("gives a front desk to who has the setup link, once", async () => {
 	expect((await device.connect()).hello).toMatchObject({ owner: true, create: true });
 
 	// From now on the setting means nothing.
-	expect((await get("/v1/desk")).json.owned).toBe(true);
+	expect((await get("/v1/desk")).json).toEqual({ format: 3, desk, owned: true });
 	expect((await shows(late, SETUP)).error).toBe("not_allowed");
 	expect((await setUp(device, randomKey())).error).toBe("not_allowed");
 	await shows(device, SETUP);
@@ -167,4 +167,21 @@ it("shows an error that nobody expected to the owner of the account only", async
 	seen.mockRestore();
 	// Nothing of the attempt is left, so the same link still works.
 	expect((await setUp(device, owner)).ok).toBe(true);
+});
+
+it("replaces the empty tables that the first Alan's program can leave here during its last update", async () => {
+	const first = "CREATE TABLE devices (id TEXT PRIMARY KEY, ip TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, seen INTEGER NOT NULL, nonces TEXT NOT NULL)";
+	await sql("DROP TABLE devices");
+	await sql(first);
+	await evictDurableObject(control());
+	const { desk: same, owned } = (await get("/v1/desk")).json;
+	expect([same, owned]).toEqual([desk, false]);
+	await change((object) => (object.env = env));
+	const [device, owner] = [await newDevice(), randomKey()];
+	await shows(device, SETUP);
+	expect((await setUp(device, owner)).ok).toBe(true);
+	// What holds a device is never dropped.
+	await evictDurableObject(control());
+	await get("/v1/desk");
+	expect(await sql("SELECT id FROM devices")).toEqual([{ id: device.id }]);
 });

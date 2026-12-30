@@ -58,7 +58,7 @@ if (asked.local) {
 	const port = asked.local;
 	const address = `http://127.0.0.1:${port}`;
 	const { child, ended } = wrangler(["dev", "--local", "--ip", "127.0.0.1", "--port", port, "--var", `SETUP:${setting}`]);
-	const about = await waitForDesk(address, 60, () => child.exitCode === null);
+	const about = await waitForDesk(address, 60, setting, () => child.exitCode === null);
 	if (!about) {
 		child.kill();
 		fail("The front desk does not answer.");
@@ -68,7 +68,7 @@ if (asked.local) {
 } else {
 	const address = await deploy(asked, setting);
 	console.log(`Waiting for ${address} ...`);
-	const about = await waitForDesk(address, 600);
+	const about = await waitForDesk(address, 600, setting);
 	if (!about) fail(`${address} does not answer yet. A new domain can take longer; then run this again.`);
 	tell(about, secret, address);
 }

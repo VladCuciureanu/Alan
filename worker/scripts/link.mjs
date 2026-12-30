@@ -22,13 +22,16 @@ export function setupLink(desk, secret, address) {
 	return `${address}/i#${digits.join("").match(/.{1,5}/g).join("-")}`;
 }
 
-/** What the front desk at this address says of itself, once it answers. `running`: false gives up. */
-export async function waitForDesk(address, seconds, running = () => true) {
+/**
+ * What the front desk at this address says of itself, once it answers and has an owner or knows this setting: after an update, the
+ * version before can go on answering for a while. `running`: false gives up.
+ */
+export async function waitForDesk(address, seconds, setting, running = () => true) {
 	for (const end = Date.now() + seconds * 1000; Date.now() < end && running(); ) {
 		try {
 			const answer = await fetch(`${address}/v1/desk`, { redirect: "error", signal: AbortSignal.timeout(5000) });
-			const { desk, owned } = await answer.json();
-			if (/^[0-9a-f]{64}$/.test(desk) && typeof owned === "boolean") return { desk, owned };
+			const { desk, owned, setup } = await answer.json();
+			if (/^[0-9a-f]{64}$/.test(desk) && (owned === true || setup === setting.split(".")[0])) return { desk, owned };
 		} catch {
 			// Not yet: a new address takes a while.
 		}
