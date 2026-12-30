@@ -67,6 +67,7 @@ New-Item -ItemType Directory -Force $files, $Out | Out-Null
 # The bytes that were checked, not whatever the file holds by now.
 [IO.File]::WriteAllBytes("$files\wintun.dll", $bytes)
 Copy-Item "$PSScriptRoot\old-roots.txt" $files
+[IO.File]::WriteAllText("$files\LICENSE.txt", [IO.File]::ReadAllText("$repo\LICENSE") + "`n`n" + [IO.File]::ReadAllText("$repo\LICENSE-EXCEPTION.md"))
 if ($RootCertificate) { Copy-Item -LiteralPath $RootCertificate "$files\root.crt" }
 # Most licences want their text to come along.
 Invoke-Program 'third-party.mjs' { node "$PSScriptRoot\third-party.mjs" --texts "$files\THIRD-PARTY.txt" }
