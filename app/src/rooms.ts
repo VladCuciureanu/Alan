@@ -109,7 +109,7 @@ function memberRow(room: Room, member: Member, open: boolean) {
   const who = clean(member.name)
   const mine = member.id === app.state!.me.id
   const relayed = member.path === 'relayed'
-  const pages = room.names.filter((entry) => entry.id === member.id)
+  const pages = room.sites.filter((site) => site.device === member.id)
   const visit = () => (pages[0] && open ? void openName(pages[0].full, pages[0].https) : memberDialog(room, member))
   const items = () => memberItems(room, member, open)
   return h(
@@ -141,7 +141,7 @@ function memberRow(room: Room, member: Member, open: boolean) {
 /** What a member offers: pages with a name, and games with an address. */
 function things(room: Room, member: Member, open: boolean) {
   const mine = member.id === app.state!.me.id
-  const pages = room.names.filter((entry) => entry.id === member.id)
+  const pages = room.sites.filter((site) => site.device === member.id)
   const WEB = [80, 443]
   const games = room.hosted.filter((game) => game.by === member.id && !(pages.length > 0 && game.ports[0] && WEB.includes(game.ports[0].port)))
   return [
@@ -150,7 +150,7 @@ function things(room: Room, member: Member, open: boolean) {
         'div',
         {
           class: 'thing',
-          'data-key': `name ${entry.full}`,
+          'data-key': `site ${entry.id}`,
           oncontextmenu: (event: MouseEvent) =>
             openMenu(event, clean(entry.full), [
               open && { label: t('openPage', { name: clean(entry.full) }), run: () => openName(entry.full, entry.https), strong: true },
@@ -163,12 +163,12 @@ function things(room: Room, member: Member, open: boolean) {
     ...games.map((game) => {
       const label = clean(game.label)
       const where = address(member.ip, game.ports)
-      const stop = () => void act({ do: 'unhost', label: game.label }, t('stopped', { game: label }))
+      const stop = () => void act({ do: 'unhost', game: game.id }, t('stopped', { game: label }))
       return h(
         'div',
         {
           class: 'thing',
-          'data-key': `game ${game.label}`,
+          'data-key': `game ${game.id}`,
           oncontextmenu: (event: MouseEvent) =>
             openMenu(event, label, [{ label: t('copyThis', { text: where }), run: () => copy(where), strong: true }, mine && { label: t('stopHosting', { game: label }), run: stop }]),
         },

@@ -7,11 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use alan_core::{Refused, Secret, rooms::LanRoom, text};
+use alan_core::{Refused, Secret, desk::Desk, rooms::LanRoom, text};
 use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
-use crate::util::new_secret;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,9 +104,12 @@ pub struct Settings {
     /// Joins rooms as a machine, not as somebody's PC.
     #[serde(default)]
     pub machine: bool,
-    /// Whether `rooms.json` must exist.
+    /// Whether a front desk knew this device once. Then `rooms.json` must exist.
     #[serde(default)]
     pub registered: bool,
+    /// The front desks that know this device.
+    #[serde(default)]
+    pub desks: Vec<Desk>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,26 +125,6 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     };
     let value = serde_json::from_slice(&bytes);
     value.map(Some).map_err(|_| StoreError::Damaged(path.into()))
-}
-
-/// A new key in a file of its own, or the one that is there: nothing is ever overwritten.
-pub fn create_key_file(path: &Path) -> Result<Secret> {
-    let io = |e| StoreError::io(path, e);
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = match options.open(path) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let key = parse_key(&fs::read(path).map_err(io)?);
-            return key.ok_or(StoreError::Damaged(path.into()));
-        }
-        file => file.map_err(io)?,
-    };
-    let key = new_secret();
-    let write = file.write_all(HEXLOWER.encode(&key.to_bytes()).as_bytes());
-    write.and_then(|()| file.sync_all()).map_err(io)?;
-    Ok(key)
 }
 
 fn parse_key(text: &[u8]) -> Option<Secret> {
@@ -181,21 +162,4 @@ pub(crate) fn name_of_this_computer() -> String {
         .or_else(|| fs::read_to_string("/etc/hostname").ok());
     name.and_then(|n| text::clean_display_name(&n))
         .unwrap_or_else(|| "friend".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_key_file_is_never_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("address.key");
-        let made = create_key_file(&path).unwrap();
-        assert_eq!(fs::read(&path).unwrap().len(), 64);
-        assert_eq!(create_key_file(&path).unwrap().id(), made.id());
-        fs::write(&path, "something else").unwrap();
-        assert!(matches!(create_key_file(&path), Err(StoreError::Damaged(_))));
-        assert_eq!(fs::read(&path).unwrap(), b"something else");
-    }
 }

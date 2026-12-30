@@ -8,10 +8,7 @@ use crate::request::Request;
 use crate::service::Failure;
 
 fn is_admin_change(request: &Request) -> bool {
-    matches!(
-        request,
-        Request::AdminCreators { .. } | Request::AdminBan { .. } | Request::AdminNames { .. }
-    )
+    matches!(request, Request::AdminCreators { .. } | Request::AdminBan { .. })
 }
 
 #[tauri::command]
@@ -155,20 +152,15 @@ mod tests {
         assert!(is(
             json!({"do": "admin_creators", "device": "a", "allowed": true})
         ));
-        assert!(is(
-            json!({"do": "admin_names", "name": "a", "device": null, "room": null})
-        ));
         assert!(!is(json!({"do": "admin_overview"})));
         assert!(!is(json!({"do": "off"})));
     }
 
     #[test]
     fn arguments_have_no_quotes_or_spaces_of_others() {
-        let name = "\" & calc \\\" --forget".to_owned();
-        let change = Request::AdminNames {
-            name,
-            device: None,
-            room: None,
+        let change = Request::AdminBan {
+            device: "\" & calc \\\" --forget".to_owned(),
+            banned: true,
         };
         let arguments = arguments(&change);
         let digits = arguments.strip_prefix("admin ").unwrap();

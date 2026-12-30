@@ -77,6 +77,18 @@ impl Test {
     fn send(&mut self, packet: &[u8]) -> Result<Target, Drop> {
         self.filter.outbound(packet, self.now)
     }
+    /// What gets on the way to the target.
+    fn leave(&mut self, packet: &[u8]) -> Result<(Target, Vec<u8>), Drop> {
+        let mut packet = packet.to_vec();
+        let target = self.filter.leave(&mut packet, self.now)?;
+        Ok((target, packet))
+    }
+    /// What gets to our system.
+    fn enter(&mut self, from: u8, packet: &[u8]) -> Result<Vec<u8>, Drop> {
+        let mut packet = packet.to_vec();
+        self.filter.enter(&id(from), &mut packet, self.now)?;
+        Ok(packet)
+    }
     fn receive(&mut self, from: u8, packet: &[u8]) -> Result<(), Drop> {
         self.filter.inbound(&id(from), packet, self.now)
     }
@@ -377,6 +389,142 @@ fn other_destinations_are_dropped() {
     for to in [ip(1), ip(9), [8, 8, 8, 8], [224, 0, 0, 251], [239, 255, 255, 250]] {
         assert!(t.send(&udp(ip(1), 5000, to, 3979, 9)).is_err());
     }
+}
+
+/// Member 2 is known here under another address than its own, as somebody else had that first.
+const SHOWN: [u8; 4] = [10, 213, 9, 9];
+
+fn shown_elsewhere(open: &[Port]) -> Test {
+    let mut t = Test::new(open);
+    t.allow_at(&[(2, SHOWN, &[ROOM]), (3, ip(3), &[ROOM])]);
+    t
+}
+
+#[test]
+fn a_peer_with_another_address_here() {
+    let mut t = shown_elsewhere(&[Port::Tcp(4000), Port::Ping]);
+    let peer = |n| Target::Peer(id(n));
+    // There and back, with checksums as if made that way.
+    let (target, sent) = t.leave(&udp(ip(1), 5000, SHOWN, 6000, 9)).unwrap();
+    assert_eq!((target, sent), (peer(2), udp(ip(1), 5000, ip(2), 6000, 9)));
+    let answer = t.enter(2, &udp(ip(2), 6000, ip(1), 5000, 9));
+    assert_eq!(answer, Ok(udp(SHOWN, 6000, ip(1), 5000, 9)));
+    let (target, sent) = t.leave(&tcp(ip(1), 5000, SHOWN, 80, "s")).unwrap();
+    assert_eq!((target, sent), (peer(2), tcp(ip(1), 5000, ip(2), 80, "s")));
+    let answer = t.enter(2, &tcp(ip(2), 80, ip(1), 5000, "sa"));
+    assert_eq!(answer, Ok(tcp(SHOWN, 80, ip(1), 5000, "sa")));
+    let asked = t.enter(2, &ping(ip(2), ip(1), 7, false));
+    assert_eq!(asked, Ok(ping(SHOWN, ip(1), 7, false)));
+    let (_, sent) = t.leave(&ping(ip(1), SHOWN, 7, true)).unwrap();
+    assert_eq!(sent, ping(ip(1), ip(2), 7, true));
+
+    // The port rules are the same, and the others are not touched.
+    let closed = t.enter(2, &tcp(ip(2), 9, ip(1), 4001, "s"));
+    assert_eq!(closed, Err(Drop::ClosedPort));
+    assert!(t.enter(2, &tcp(ip(2), 9, ip(1), 4000, "s")).is_ok());
+    let packet = udp(ip(1), 5000, ip(3), 6000, 9);
+    assert_eq!(t.leave(&packet), Ok((peer(3), packet)));
+    // Nobody is at the address that it has at home.
+    let gone = t.leave(&udp(ip(1), 5000, ip(2), 6000, 9));
+    assert_eq!(gone.err(), Some(Drop::WrongDestination));
+}
+
+#[test]
+fn nobody_passes_for_somebody_else() {
+    let mut t = shown_elsewhere(&[Port::Udp(3979)]);
+    for to in [ip(1), EVERYONE] {
+        // Only the address that follows from the key of the connection, not even the one that it has here.
+        for source in [SHOWN, ip(3), ip(1), ip(9), [192, 168, 1, 1]] {
+            let result = t.enter(2, &udp(source, 5000, to, 3979, 9));
+            assert_eq!(result, Err(Drop::WrongSource));
+        }
+        let result = t.enter(3, &udp(ip(2), 5000, to, 3979, 9));
+        assert_eq!(result, Err(Drop::WrongSource));
+        assert_eq!(
+            t.enter(2, &udp(ip(2), 5000, to, 3979, 9)),
+            Ok(udp(SHOWN, 5000, to, 3979, 9))
+        );
+    }
+    let other = t.enter(2, &udp(ip(2), 5000, ip(3), 3979, 9));
+    assert_eq!(other, Err(Drop::WrongDestination));
+    assert_eq!(
+        t.enter(9, &udp(ip(9), 5000, ip(1), 3979, 9)),
+        Err(Drop::NotAMember)
+    );
+    // Neither does a packet that is refused for its form.
+    assert_eq!(t.enter(2, b""), Err(Drop::Malformed));
+}
+
+/// Two friends with one home address, and one that has the same as this device.
+#[test]
+fn those_who_share_a_home_address_stay_apart() {
+    let [a, b] = twins().map(|key| key.id());
+    let home = alan_core::addresses::home(&a);
+    let mut t = Test::new(&[]);
+    let mut apart = |me: Id, mine: [u8; 4], peers: &[(Id, [u8; 4])]| {
+        let rooms = || [(id(ROOM), NOW + DAY)].into();
+        let peer = |(id, ip): &(Id, [u8; 4])| {
+            let ip = (*ip).into();
+            (*id, PeerAccess { ip, rooms: rooms() })
+        };
+        let access = Access {
+            me,
+            ip: mine.into(),
+            peers: peers.iter().map(peer).collect(),
+        };
+        t.filter.set_access(&access, t.moment());
+        for (n, (peer, shown)) in (0..).zip(peers) {
+            let mut packet = udp(mine, 5000 + n, *shown, 6000, 9);
+            let target = t.filter.leave(&mut packet, t.now);
+            assert_eq!(target, Ok(Target::Peer(*peer)));
+            assert_eq!(packet, udp(mine, 5000 + n, home.octets(), 6000, 9));
+            // An answer from the other one is not an answer.
+            for (from, address) in peers {
+                let mut answer = udp(home.octets(), 6000, mine, 5000 + n, 9);
+                let result = t.filter.enter(from, &mut answer, t.now);
+                if from == peer {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(answer, udp(*address, 6000, mine, 5000 + n, 9));
+                } else {
+                    assert_eq!(result, Err(Drop::ClosedPort));
+                }
+            }
+        }
+    };
+    apart(id(1), ip(1), &[(a, home.octets()), (b, SHOWN)]);
+    apart(a, home.octets(), &[(b, SHOWN)]);
+}
+
+#[test]
+fn fragments_of_a_peer_with_another_address_here() {
+    let mut t = shown_elsewhere(&[Port::Udp(3979)]);
+    let theirs = fragments(&udp(ip(2), 5000, ip(1), 3979, 2000), 800);
+    let expected = fragments(&udp(SHOWN, 5000, ip(1), 3979, 2000), 800);
+    assert_eq!(t.enter(2, &theirs[1]), Err(Drop::HeldFragment));
+    assert_eq!(t.enter(2, &theirs[0]).as_ref(), Ok(&expected[0]));
+    assert_eq!(t.filter.released(&id(2), t.now), [expected[1].clone()]);
+
+    let ours = fragments(&udp(ip(1), 3979, SHOWN, 5000, 2000), 800);
+    let expected = fragments(&udp(ip(1), 3979, ip(2), 5000, 2000), 800);
+    for (part, expected) in ours.iter().zip(expected) {
+        assert_eq!(t.leave(part).unwrap().1, expected);
+    }
+}
+
+/// An error would name addresses inside, and is refused as before.
+#[test]
+fn icmp_errors_do_not_pass() {
+    let mut t = shown_elsewhere(&[Port::Ping]);
+    let error = |from, to, quote: &[u8]| {
+        let mut packet = Vec::new();
+        let b = PacketBuilder::ipv4(from, to, 64).icmpv4_raw(3, 3, [0; 4]);
+        b.write(&mut packet, quote).unwrap();
+        packet
+    };
+    let packet = error(ip(2), ip(1), &udp(ip(1), 5000, ip(2), 6000, 9));
+    assert_eq!(t.enter(2, &packet), Err(Drop::Protocol));
+    let packet = error(ip(1), SHOWN, &udp(SHOWN, 5000, ip(1), 6000, 9));
+    assert_eq!(t.leave(&packet).err(), Some(Drop::Protocol));
 }
 
 #[test]

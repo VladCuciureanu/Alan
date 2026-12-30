@@ -40,5 +40,6 @@ export default defineConfig({
   plugins: [standIn()],
   server: { port: 5174, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
   // The web views that Tauri uses: WebView2, WebKitGTK 4.1, Safari 16.4
-  build: { target: ['chrome120', 'safari16.4'], modulePreload: { polyfill: false } },
+  // Without files inside the style sheet: the window's rules forbid fonts from there.
+  build: { target: ['chrome120', 'safari16.4'], assetsInlineLimit: 0, modulePreload: { polyfill: false } },
 })

@@ -14,8 +14,6 @@ import { data, freePort, look, run, stop, target, tidy, wait } from './program.t
 
 const alan = `${target}/debug/alan.exe`
 const pictures = process.argv[2]
-// The public half of the address key that startWorker uses: 32 times the byte 0x31, as in harness/worker.mjs
-process.env.ALAN_ADDRESS_KEY = '48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd'
 const running: ChildProcess[] = []
 const control = `http://127.0.0.1:${await freePort()}`
 
@@ -35,7 +33,7 @@ async function startWorker(key: string, admin: string) {
   for (const part of ['src', 'wrangler.jsonc', 'tsconfig.json']) cpSync(join(from, part), join(to, part), { recursive: true })
   const { port } = new URL(control)
   const settings = ['--ip', '127.0.0.1', '--port', port, '--persist-to', join(data, 'store'), '--show-interactive-dev-session=false']
-  const values = ['--var', `ALAN_KEY:${key}`, '--var', `ADMIN_IDS:${admin}`, '--var', `ADDRESS_KEY:${'31'.repeat(32)}`]
+  const values = ['--var', `ALAN_KEY:${key}`, '--var', `ADMIN_IDS:${admin}`]
   const child = spawn(process.execPath, [join(from, 'node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', ...settings, ...values], {
     cwd: to,
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
@@ -47,12 +45,11 @@ async function startWorker(key: string, admin: string) {
     if (await fetch(`${control}/v1/health`).then((answer) => answer.ok, () => false)) return
     await wait(200)
   }
-  throw new Error('the control service does not start')
+  throw new Error('the front desk does not start')
 }
 
-async function startDaemon(who: string, key: string) {
-  const keys = ['--alan', key, '--all-are-admins']
-  const child = spawn(alan, ['daemon', '--state', join(data, who), '--control', control, ...keys, '--socket', pipeOf(who)])
+async function startDaemon(who: string) {
+  const child = spawn(alan, ['daemon', '--state', join(data, who), '--control', control, '--all-are-admins', '--socket', pipeOf(who)])
   running.push(child)
   child.stderr.on('data', (text) => process.stderr.write(`  ${who}: ${text}`))
   await says(child, /listening at/)
@@ -105,8 +102,8 @@ try {
   const admin = ctl('id', '--state', join(data, 'one'))
   await startWorker(key, admin)
   ctl('alan-key', 'publish', '--state', join(data, 'one'), '--control', control, '--creator', admin)
-  await startDaemon('one', key)
-  await startDaemon('two', key)
+  await startDaemon('one')
+  await startDaemon('two')
 
   let link = ''
   let lost = ''
@@ -181,12 +178,12 @@ try {
 
     // Rights need an entry in the member list, which only somebody who runs the room can write. While the power is off,
     // no news arrives; joining again fetches it.
-    const room: string = ask('two', { do: 'hello', protocol: 1 }).state.rooms[0].id
+    const room: string = ask('two', { do: 'hello', protocol: 2 }).state.rooms[0].id
     await button(page, 'Menu of podul-nou').click()
     await page.locator('#menu').getByText('Room settings…').waitFor()
     assert.equal(await page.locator('#menu').getByText('Invite a friend…').count(), 0)
     await page.keyboard.press('Escape')
-    assert.equal(ask('one', { do: 'set_name_entry', room, name: 'map', device: null }).ok, true)
+    assert.equal(ask('one', { do: 'set_site', room, name: 'map', device: ask('one', { do: 'hello', protocol: 2 }).state.me.id, short: false }).ok, true)
     await choose(page, 'Room', 'Join a room…')
     await page.fill('#invite', link)
     await see(page, 'You’re already in this room: podul-nou')
@@ -207,7 +204,7 @@ try {
     await see(page, 'The invite is withdrawn.')
     ok('a member invites for three days at most, and withdraws')
     ask('two', { do: 'invite', room, label: 'week', hours: 168 })
-    const { invites } = ask('two', { do: 'hello', protocol: 1 }).state.rooms[0]
+    const { invites } = ask('two', { do: 'hello', protocol: 2 }).state.rooms[0]
     assert.ok(invites.every((one: { expires: number }) => one.expires <= Date.now() / 1000 + 72 * 3600 + 5))
     ok(`the daemon shortens a member's week to 72 hours (${invites.length} open)`)
   })
@@ -246,11 +243,11 @@ try {
     ok('the admin overview, creators and bans')
 
     await choose(page, 'System', 'Settings…')
-    const { id } = ask('one', { do: 'hello', protocol: 1 }).state.rooms[0]
+    const { id } = ask('one', { do: 'hello', protocol: 2 }).state.rooms[0]
     for (const [choice, on] of [[id, true], ['', false]] as const) {
       await page.selectOption('#lanRoom', choice)
       await wait(2500)
-      const { state } = ask('one', { do: 'hello', protocol: 1 })
+      const { state } = ask('one', { do: 'hello', protocol: 2 })
       assert.deepEqual([state.find_lan_games, state.lan_room], [on, id])
       assert.equal(await page.inputValue('#lanRoom'), choice)
     }

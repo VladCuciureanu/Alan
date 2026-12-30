@@ -16,7 +16,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 RUN = HERE / "run"
 PORT = 8792
 CONTROL = f"http://host.docker.internal:{PORT}"
-ADDRESS_KEY = "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd"  # public half of worker.mjs's
 BROADCAST = "10.213.255.255"
 fails, worker, alan = [], None, ""
 
@@ -79,7 +78,7 @@ def clean():
     for net in docker("network", "ls", "-q", "--filter", "name=^alan-net-").split(): docker("network", "rm", net, ok=False)
 
 
-def alan_once(n, *args): return docker("run", "--rm", "--name", f"alan-net-{n}-once", "-v", f"{folder(n)}:/state", "-e", f"ALAN_ADDRESS_KEY={ADDRESS_KEY}",
+def alan_once(n, *args): return docker("run", "--rm", "--name", f"alan-net-{n}-once", "-v", f"{folder(n)}:/state",
                                       "alan-net-node", *args)
 
 
@@ -88,7 +87,7 @@ BOX = ["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", "--sysctl", "net.ip
 
 def node(n, *args, entry="alan", extra=()):
     docker("rm", "-f", f"alan-net-{n}-tools", f"alan-net-{n}", ok=False)
-    docker("run", "-d", "--name", f"alan-net-{n}", "--network", "alan-net-lan", *BOX, "-v", f"{folder(n)}:/state", "-e", f"ALAN_ADDRESS_KEY={ADDRESS_KEY}", *extra,
+    docker("run", "-d", "--name", f"alan-net-{n}", "--network", "alan-net-lan", *BOX, "-v", f"{folder(n)}:/state", *extra,
            "--entrypoint", entry, "alan-net-node", *args)
     docker("run", "-d", "--name", f"alan-net-{n}-tools", "--network", f"container:alan-net-{n}", "--cap-add", "NET_RAW",
            "-v", f"{HERE / 'tools'}:/tools:ro", "-v", f"{RUN / 'caps'}:/caps", "alan-net-tools")
@@ -96,7 +95,7 @@ def node(n, *args, entry="alan", extra=()):
 
 def daemon(n, on=True):
     fixed = ["--port", "4243"] if n == "one" else []
-    node(n, "daemon", "--state", "/state", "--control", CONTROL, "--alan", alan, *fixed)
+    node(n, "daemon", "--state", "/state", "--control", CONTROL, *fixed)
     if not until(15, lambda: "at /run" in logs(n)): raise SystemExit(logs(n))
     if on: switch_on(n)
 
@@ -259,7 +258,7 @@ try:
     report("gateway and names")
     docker("run", "-d", "--name", "alan-net-web-server", "--network", "alan-net-web", "nginx:alpine", "sh", "-c",
            'echo "Alan test page" > /usr/share/nginx/html/index.html; exec nginx -g "daemon off;"')
-    gateway = ["gateway", "--state", "/state", "--control", CONTROL, "--alan", alan, "--join", links[2], "--name", "web-server", "--port", "4242",
+    gateway = ["gateway", "--state", "/state", "--control", CONTROL, "--join", links[2], "--name", "web-server", "--port", "4242",
                "--external", "auto", "--forward", "tcp:80=alan-net-web-server:80", "--label", "Web"]
     node("gateway", *gateway)
     docker("network", "connect", "alan-net-web", "alan-net-gateway")
@@ -267,7 +266,7 @@ try:
     m = next(m for m in room_of("one", home)["members"] if m["name"] == "web-server")
     ip["gateway"] = m["ip"]
     check("two opens the page through the gateway", until(15, lambda: page("two", m["ip"])))
-    want("one", "set_name_entry", room=home, name="web", device=m["id"])
+    want("one", "set_site", room=home, name="web", device=m["id"], short=False)
     look = lambda n, name: docker("exec", f"alan-net-{n}", "getent", "ahostsv4", name, ok=False).split(" ")[0]
     check("web.home.alan is found by the system", until(10, lambda: look("two", "web.home.alan") == m["ip"]))
     check("ordinary names still work", look("two", "example.com") != "")
@@ -344,11 +343,11 @@ try:
     check("the open connection too", until(60, lambda: load("one", ip["two"], 10) > 100_000))
     as_root("two", "iptables", "-F")
     check("and it becomes direct again", until(90, lambda: path("one", "Two") == "direct"))
-    node("relay", "relay", "--state", "/state", "--control", CONTROL, "--alan", alan, "--join", invite("one", home))
+    node("relay", "relay", "--state", "/state", "--control", CONTROL, "--join", invite("one", home))
     check("a relay on its own joins and answers", until(30, lambda: tool("relay", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:3340/") == "200"))
     docker("rm", "-f", "alan-net-relay-tools", "alan-net-relay")
 
-    want("two", "unhost", label="Load")
+    want("two", "unhost", game=next(h["id"] for h in state("two")["hosting"] if h["label"] == "Load"))
 
     if "--relays" in args: raise SystemExit()
 
@@ -427,9 +426,9 @@ try:
         switch_on(n)
     docker("restart", "-t", "0", "alan-net-two-game")
     check("known rooms connect after a restart", until(40, lambda: "Two" in online("one", home)))
-    check("the problem is shown", until(10, lambda: (state("one")["problem"] or {}).get("code") == "control_down"))
+    check("the problem is shown", until(10, lambda: (state("one")["problem"] or {}).get("code") == "desk_down"))
     a = ask("one", "invite", room=home, label="", hours=1)
-    check("a change is refused, not kept half", a.get("error") == "control_down")
+    check("a change is refused, not kept half", a.get("error") == "desk_down")
     time.sleep(10)
     check("the removed member stays out", not set(connected("attacker")) & {ip["one"], ip["two"]})
     # An old copy of the file, as after restoring a backup: two trusts the removed member until it hears more.

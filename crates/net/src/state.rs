@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use alan_core::{
     Id,
     filter::Port,
-    rooms::{Right, Room, Rooms},
+    rooms::{CurrentSite, Right, Room, Rooms},
+    text,
 };
 use serde_json::{Value, json};
 
@@ -23,6 +24,7 @@ pub struct Running {
     pub problem: Option<(&'static str, String)>,
     pub relay: Option<Home>,
     pub peers: Vec<PeerStatus>,
+    pub desks: Vec<Value>,
 }
 
 /// Pings are open or closed without a word about it.
@@ -47,25 +49,27 @@ pub fn state(book: Option<&Book>, running: &Running) -> Value {
         "find_lan_games": false,
         "rooms": [],
         "hosting": [],
+        "desks": running.desks,
     });
     let Some(book) = book else { return state };
     let settings = book.settings();
     let hosting = book.hosting();
     let shown = hosting.iter().filter(|h| !ports(h).is_empty());
-    let shown = shown.map(|h| json!({"label": h.label, "room": h.room, "ports": ports(h)}));
+    let shown = shown.map(|h| json!({"id": h.id, "label": h.label, "room": h.room, "ports": ports(h)}));
     state["me"] = json!({"id": book.me, "name": settings.name, "ip": book.ip()});
     state["relay_host"] = json!(settings.relay_host);
     state["lan_room"] = json!(book.lan_room());
     state["find_lan_games"] = settings.find_lan_games.into();
     state["hosting"] = shown.collect();
-    if let Some(rooms) = book.snapshot() {
-        let peers: BTreeMap<Id, &PeerStatus> = running.peers.iter().map(|p| (p.id, p)).collect();
-        let on = running.power == "on";
-        state["rooms"] = rooms
-            .rooms()
-            .map(|r| room(book, &rooms, r, &peers, &hosting, on))
-            .collect();
-    }
+    let rooms = book.snapshot();
+    let peers: BTreeMap<Id, &PeerStatus> = running.peers.iter().map(|p| (p.id, p)).collect();
+    let on = running.power == "on";
+    let sites = rooms.sites();
+    let sites_of = |room: &Room| sites.get(&room.id()).map_or(&[][..], Vec::as_slice);
+    state["rooms"] = rooms
+        .rooms()
+        .map(|r| room(book, &rooms, r, sites_of(r), &peers, &hosting, on))
+        .collect();
     state
 }
 
@@ -73,6 +77,7 @@ fn room(
     book: &Book,
     rooms: &Rooms,
     room: &Room,
+    sites: &[CurrentSite],
     peers: &BTreeMap<Id, &PeerStatus>,
     hosting: &[Hosting],
     on: bool,
@@ -95,13 +100,20 @@ fn room(
     });
 
     let of_room = |h: &&Hosting| h.room == id && !ports(h).is_empty();
-    let entry = |by: &Id, h: &Hosting| json!({"label": h.label, "by": by, "ports": ports(h)});
-    let mut hosted: Vec<Value> = hosting.iter().filter(of_room).map(|h| entry(&me, h)).collect();
+    let mut hosted: Vec<(Id, &Hosting)> = hosting.iter().filter(of_room).map(|h| (me, h)).collect();
     let others = current
         .iter()
         .filter_map(|m| peers.get(&m.id))
         .filter(|p| shared(&p.id));
-    hosted.extend(others.flat_map(|p| p.hosted.iter().filter(of_room).map(|h| entry(&p.id, h))));
+    hosted.extend(others.flat_map(|p| p.hosted.iter().filter(of_room).map(|h| (p.id, h))));
+    // Equal labels get the same numbers at everybody.
+    hosted.sort_by_key(|(by, h)| (*by, h.id));
+    let labels: Vec<String> = hosted.iter().map(|(_, h)| h.label.clone()).collect();
+    let labels = text::numbered(&labels, text::in_brackets);
+    let hosted = hosted.iter().zip(labels);
+    let hosted =
+        hosted.map(|((by, h), label)| json!({"id": h.id, "label": label, "by": by, "ports": ports(h)}));
+    let hosted: Vec<Value> = hosted.collect();
 
     // An address opens in the browser with https where a web server offers it.
     let secure = |device: &Id| {
@@ -110,21 +122,19 @@ fn room(
         list.iter()
             .any(|h| h.room == id && h.ports.contains(&Port::Tcp(443)))
     };
-    let name = room.name().unwrap_or_default();
-    let name_entry = |short: &str, full: String, device: &Id| json!({"name": short, "full": format!("{full}.alan"), "id": device, "https": secure(device)});
-    let mut names: Vec<Value> = Vec::new();
-    for (short, to) in room.names().into_iter().flatten() {
-        names.push(name_entry(short, format!("{short}.{name}"), &to.id));
-    }
-    for (short, to) in rooms.registry().into_iter().flat_map(|r| &r.content().names) {
-        if to.room == id && current.iter().any(|m| m.id == to.id) {
-            names.push(name_entry(short, short.clone(), &to.id));
-        }
-    }
+    // Whether a site also has a name without the room is a wish: another room here may want the same one.
+    let wish = room.wishes_short();
+    let sites = sites.iter().map(|s| {
+        let name = s.short.as_ref().unwrap_or(&s.full);
+        json!({
+            "id": s.id, "name": s.name, "full": format!("{name}.alan"), "device": s.device,
+            "short": wish.contains(&s.id), "https": secure(&s.device),
+        })
+    });
 
     let is_admin = current.iter().any(|m| m.id == me && m.admin);
     let mut value = json!({
-        "id": id, "name": name, "on": room.is_on(), "expires": room.expires().unwrap_or(0),
+        "id": id, "name": rooms.name_of(room), "desk": room.desk().id, "on": room.is_on(), "expires": room.expires().unwrap_or(0),
         "dead": !room.is_alive(unix_now()) || book.is_closed(&id),
         "role": if signer == id { "owner" } else if is_admin { "admin" } else { "member" },
         "may": {
@@ -133,7 +143,7 @@ fn room(
         },
         "rules": room.rules().map(|r| json!({"invite": r.invite, "remove": r.remove, "names_by": r.names_by})),
         "members": members.collect::<Vec<_>>(),
-        "names": names,
+        "sites": sites.collect::<Vec<_>>(),
         "hosted": hosted,
     });
     if may(Right::Invite) {
@@ -143,7 +153,7 @@ fn room(
         let invites = open.map(|(i, _)| {
             let c = i.content();
             let mine = *i.by() == me || *i.by() == signer;
-            json!({"invite": c.invite, "label": c.label, "expires": c.expires, "mine": mine})
+            json!({"invite": c.invite, "label": room.label_of(c), "expires": c.expires, "mine": mine})
         });
         value["invites"] = invites.collect();
     }

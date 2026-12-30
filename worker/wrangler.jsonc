@@ -10,14 +10,14 @@
 	"observability": { "enabled": false },
 	"durable_objects": { "bindings": [{ "name": "CONTROL", "class_name": "Control" }] },
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Control"] }],
-	// The seed of the key that signs addresses. Without it nobody can register.
-	"secrets": { "required": ["ADDRESS_KEY"] },
 	"vars": {
 		// Public half of the Alan key, 64 hex digits. While empty, no registry is accepted and so no room is created.
 		"ALAN_KEY": "0000000000000000000000000000000000000000000000000000000000000000",
-		// Ids of the devices that see the admin overview, separated by commas.
+		// Ids of the owner's devices, separated by commas.
 		"ADMIN_IDS": "0000000000000000000000000000000000000000000000000000000000000000",
 		// https address of the installer. While empty, the invite page has no download button.
-		"DOWNLOAD_URL": ""
+		"DOWNLOAD_URL": "",
+		// A relay for rooms that have none of their own, such as "https://relay.example.com". While empty, iroh's free ones are used.
+		"RELAY_URL": ""
 	}
 }

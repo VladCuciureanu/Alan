@@ -72,7 +72,7 @@ function browser(hot: NonNullable<ImportMeta['hot']>): Backend {
       const query = new URLSearchParams(location.search)
       hot.send('alan:open', {})
       await send({ do: 'scenario', name: query.get('scenario') ?? 'friends', on: query.has('on') })
-      const hello = await send<Hello>({ do: 'hello', protocol: 1 })
+      const hello = await send<Hello>({ do: 'hello', protocol: 2 })
       listener = listen
       const code = query.get('invite')
       if (code) listen({ kind: 'link', code })
