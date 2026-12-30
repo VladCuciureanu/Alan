@@ -3,12 +3,14 @@
 //     npm run setup                       at an address of workers.dev
 //     npm run setup -- desk.example.com   at a domain that is at Cloudflare
 //     npm run setup -- --local 8791       on this PC only, to try it out, until Ctrl+C
+//     node scripts/setup.mjs --name alan-trial [domain]   a second one beside the first
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newSetup, setupLink, waitForDesk } from "./link.mjs";
+import { USAGE, options } from "./options.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const fail = (text) => {
@@ -23,11 +25,11 @@ function wrangler(args, env = {}) {
 }
 
 /** Answers with the address. */
-async function deploy(domain, setting) {
+async function deploy({ name, domain }, setting) {
 	const folder = mkdtempSync(join(tmpdir(), "alan-"));
 	const output = join(folder, "output");
 	try {
-		const args = ["deploy", "--var", `SETUP:${setting}`, ...(domain ? ["--domain", domain] : [])];
+		const args = ["deploy", "--var", `SETUP:${setting}`, ...(name ? ["--name", name] : []), ...(domain ? ["--domain", domain] : [])];
 		if (await wrangler(args, { WRANGLER_OUTPUT_FILE_PATH: output }).ended) fail("Nothing was set up. See above for the reason.");
 		if (domain) return `https://${domain}`;
 		const targets = readFileSync(output, "utf8").trim().split("\n").flatMap((line) => JSON.parse(line).targets ?? []);
@@ -49,15 +51,11 @@ Open it on your own PC, or paste it into Alan. It works once and for an hour. Gi
 If the hour is over, run this again.`);
 }
 
-const [first, port = "8791", ...more] = process.argv.slice(2);
-const local = first === "--local";
-if (more.length || (!local && process.argv.length > 3) || !/^\d{1,5}$/.test(port)) fail("Usage: npm run setup -- [domain | --local [port]]");
-if (first && !local && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/.test(first)) {
-	fail("Give the domain alone and in small letters, such as desk.example.com");
-}
+const asked = options(process.argv.slice(2), process.env) ?? fail(USAGE);
 
 const { secret, setting } = newSetup();
-if (local) {
+if (asked.local) {
+	const port = asked.local;
 	const address = `http://127.0.0.1:${port}`;
 	const { child, ended } = wrangler(["dev", "--local", "--ip", "127.0.0.1", "--port", port, "--var", `SETUP:${setting}`]);
 	const about = await waitForDesk(address, 60, () => child.exitCode === null);
@@ -68,7 +66,7 @@ if (local) {
 	tell(about, secret, address);
 	process.exitCode = await ended;
 } else {
-	const address = await deploy(first, setting);
+	const address = await deploy(asked, setting);
 	console.log(`Waiting for ${address} ...`);
 	const about = await waitForDesk(address, 600);
 	if (!about) fail(`${address} does not answer yet. A new domain can take longer; then run this again.`);
