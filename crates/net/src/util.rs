@@ -27,11 +27,6 @@ pub fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
-/// Random bytes for what `alan-core` seals.
-pub fn fill(bytes: &mut [u8]) {
-    getrandom::fill(bytes).expect("the system has random numbers");
-}
-
 pub fn new_secret() -> Secret {
     Secret::from_bytes(&random())
 }

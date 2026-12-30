@@ -46,7 +46,7 @@ background:none;color:inherit;font:inherit;text-decoration:none;cursor:pointer}
 
 // Only letters, digits and dashes of the code ever reach the page or the app.
 const SCRIPT = `
-const code=location.hash.slice(1),good=/^[0-9A-Za-z-]{20,1000}$/.test(code);
+const code=location.hash.slice(1),good=/^[0-9A-Za-z-]{20,200}$/.test(code);
 const at=(id)=>document.getElementById(id);
 if(good){at("open").href="alan://join#"+code;at("invite").hidden=false;
 at("copy").onclick=async(e)=>{await navigator.clipboard.writeText(code);e.target.textContent=e.target.dataset.done}}

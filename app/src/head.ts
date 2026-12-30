@@ -7,6 +7,7 @@ import { menuButton, openMenu } from './menu.ts'
 import type { Power } from './model.ts'
 import { actions, button, copy, icons, logo } from './parts.ts'
 import { explain, list, t } from './text/index.ts'
+import { updateOffer } from './update.ts'
 
 /** Alan's name, which moves the window, and the menus. `instead`: what the first start has in their place. */
 export function casing(instead?: Child) {
@@ -57,6 +58,7 @@ export function head() {
   const problem = failure ?? (power === 'starting' || power === 'stopping' ? null : state?.problem)
   const waking = !state && !failure
   const [title, hint] = waking ? [t('waking'), t('wakingHint')] : status(power)
+  const offer = problem && updateOffer(problem.code)
   const look = problem && power !== 'on' ? 'problem' : power
   const { ip, name } = state?.me ?? {}
 
@@ -98,8 +100,9 @@ export function head() {
         'div',
         { class: 'note', role: 'alert' },
         icon(icons.warning),
-        h('p', {}, h('strong', { class: 'hidden' }, t('problem'), ' '), explain(problem.code)),
+        h('p', {}, h('strong', { class: 'hidden' }, t('problem'), ' '), offer ? offer.text : explain(problem.code)),
         problem.message && h('details', {}, h('summary', {}, t('details')), h('p', { class: 'small' }, `${problem.code}: ${clean(problem.message)}`)),
+        offer && offer.button,
         failure && button(t('tryAgain'), () => void connect(), { class: 'primary' }),
       ),
   )

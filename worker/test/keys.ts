@@ -26,3 +26,4 @@ export const randomKey = () => new Key(hex(crypto.getRandomValues(new Uint8Array
 
 export const ALAN = testKey(0x30);
 export const ADMIN = testKey(0x32);
+export const ADDRESS = testKey(0x31);

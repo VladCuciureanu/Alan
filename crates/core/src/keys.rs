@@ -30,12 +30,6 @@ impl Id {
         key.verify_strict(message, &Signature::from_bytes(signature))
             .map_err(|_| Refused::BadSignature)
     }
-
-    /// The same key for X25519, as libsodium converts it.
-    pub(crate) fn to_x25519(self) -> Option<[u8; 32]> {
-        let key = VerifyingKey::from_bytes(&self.0).ok()?;
-        Some(key.to_montgomery().to_bytes())
-    }
 }
 
 impl fmt::Display for Id {
@@ -69,6 +63,16 @@ impl<'de> Deserialize<'de> for Id {
         let text = String::deserialize(d)?;
         text.parse().map_err(|_| D::Error::custom("not a key"))
     }
+}
+
+/// The public keys that every device starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootKeys {
+    /// Signs the registry.
+    pub alan: Id,
+    /// Signs which device has which address, and nothing else.
+    pub address: Id,
 }
 
 /// Exactly `N` bytes as lower-case hex digits.
@@ -112,22 +116,10 @@ impl Secret {
         Id(self.0.verifying_key().to_bytes())
     }
 
-    pub(crate) fn to_x25519(&self) -> [u8; 32] {
-        self.0.to_scalar_bytes()
-    }
-
     pub(crate) fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.0.sign(message).to_bytes()
     }
 }
-
-impl PartialEq for Secret {
-    fn eq(&self, other: &Self) -> bool {
-        self.id() == other.id()
-    }
-}
-
-impl Eq for Secret {}
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

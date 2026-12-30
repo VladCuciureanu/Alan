@@ -8,6 +8,7 @@ mod place;
 mod request;
 mod service;
 mod tray;
+mod update;
 
 use std::sync::{Arc, Mutex};
 
@@ -98,6 +99,9 @@ fn take_invite(app: &AppHandle, args: &[String]) {
 }
 
 fn main() {
+    if let Some(code) = update::with_admin_rights() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         // The first plugin, so that a second start ends before it does anything.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -112,7 +116,9 @@ fn main() {
             open_name,
             look::accent,
             look::title_bar,
-            tray::tray
+            tray::tray,
+            update::update_ready,
+            update::update_install
         ])
         .setup(|app| {
             take_invite(app.handle(), &std::env::args().collect::<Vec<_>>());
@@ -133,6 +139,7 @@ fn main() {
                 .build()?;
             place::remember(&window);
             tray::add(app.handle(), &window);
+            update::start(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

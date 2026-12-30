@@ -14,9 +14,8 @@ use serde_json::{Value, json};
 #[test]
 fn every_request_of_the_window_is_understood() {
     let id = || "11".repeat(32);
-    let uuid = || "11".repeat(16);
     let asked = [
-        Asked::Hello { protocol: 2 },
+        Asked::Hello { protocol: 1 },
         Asked::On {},
         Asked::Off {},
         Asked::SetName { name: "Zoë".into() },
@@ -34,7 +33,9 @@ fn every_request_of_the_window_is_understood() {
             }],
             label: "OpenTTD".into(),
         },
-        Asked::Unhost { game: uuid() },
+        Asked::Unhost {
+            label: "OpenTTD".into(),
+        },
         Asked::CreateRoom { name: "home".into() },
         Asked::Rules(Rules {
             room: id(),
@@ -67,15 +68,10 @@ fn every_request_of_the_window_is_understood() {
             device: id(),
             machine: true,
         },
-        Asked::SetSite {
+        Asked::SetNameEntry {
             room: id(),
             name: "game".into(),
-            device: id(),
-            short: true,
-        },
-        Asked::RemoveSite {
-            room: id(),
-            site: uuid(),
+            device: None,
         },
         Asked::DeleteRoom { room: id() },
         Asked::RelayHost {
@@ -90,6 +86,11 @@ fn every_request_of_the_window_is_understood() {
         Asked::AdminBan {
             device: id(),
             banned: true,
+        },
+        Asked::AdminNames {
+            name: "mygame".into(),
+            device: Some(id()),
+            room: Some(id()),
         },
     ];
     for asked in asked {
@@ -109,20 +110,18 @@ fn keys(value: &Value) -> Vec<&str> {
 async fn the_state_has_every_field() {
     let world = World::new(NOWHERE);
     let one = world.device(alan_net::util::new_secret());
-    let empty = one.ask(json!({"do": "hello", "protocol": 2})).await.unwrap();
+    let empty = one.ask(json!({"do": "hello", "protocol": 1})).await.unwrap();
     assert_eq!(keys(&empty), ["admin", "state", "version"]);
-    // It follows from the key, so it is known before anything else.
-    assert_eq!(empty["state"]["me"]["ip"], one.ip().to_string());
+    assert_eq!(empty["state"]["me"]["ip"], Value::Null);
 
-    let one = world.known();
-    let owner = Owner::new(&one, "home", &[]);
+    let one = world.known(1);
+    let owner = Owner::new(&one, &world.alan, "home", &[]);
     owner.give(&[&one]);
     one.owns(&owner.key);
     one.host(&owner.room, "game", &[alan_core::filter::Port::Udp(3979)]);
-    let hello = one.ask(json!({"do": "hello", "protocol": 2})).await.unwrap();
+    let hello = one.ask(json!({"do": "hello", "protocol": 1})).await.unwrap();
     let state = &hello["state"];
     let all = [
-        "desks",
         "event",
         "find_lan_games",
         "hosting",
@@ -137,8 +136,8 @@ async fn the_state_has_every_field() {
     assert_eq!(keys(state), all);
     let room = &state["rooms"][0];
     let all = [
-        "dead", "desk", "expires", "hosted", "id", "invites", "may", "members", "name", "on", "role",
-        "rules", "sites",
+        "dead", "expires", "hosted", "id", "invites", "may", "members", "name", "names", "on", "role",
+        "rules",
     ];
     assert_eq!(keys(room), all);
     assert_eq!(room["role"], "owner");
@@ -156,13 +155,12 @@ async fn the_state_has_every_field() {
     assert_eq!(keys(&room["members"][0]), member);
     assert_eq!(room["members"][0]["owner"], true);
     let ports = json!([{"proto": "udp", "port": 3979}]);
-    let id = &one.book().hosting()[0].id;
     assert_eq!(
         room["hosted"],
-        json!([{"id": id, "label": "game", "by": one.id, "ports": ports}])
+        json!([{"label": "game", "by": one.id, "ports": ports}])
     );
     assert_eq!(
         state["hosting"],
-        json!([{"id": id, "label": "game", "room": owner.room, "ports": ports}])
+        json!([{"label": "game", "room": owner.room, "ports": ports}])
     );
 }

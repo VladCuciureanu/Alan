@@ -1,7 +1,7 @@
 /** npm run test:window: what the window does, against the stand-in service. */
 import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
-import { choose, invite, open, problems } from './browser.ts'
+import { checkAccess, choose, invite, open, problems } from './browser.ts'
 
 const window = await open()
 let failed = 0
@@ -111,7 +111,7 @@ await test('with an invite link, a new user gives only a name; an invite that fa
   await button(other, 'Join').click()
   await see(other, 'already been used')
   await see(other, 'Good to meet you, Sorin.')
-  assert.match(await other.inputValue('#invite'), /^0C000/)
+  assert.match(await other.inputValue('#invite'), /^04000/)
 })
 
 await test('a link joins nothing until a new user has a name', async () => {
@@ -251,11 +251,6 @@ await test('removing somebody, limiting whom they talk to, and names', async () 
   await button(page, 'Undo').click()
   await entry.waitFor()
   await see(page, 'Andrei’s PC')
-  await button(page, 'Add a name').click()
-  await page.fill('#newName', 'Map')
-  await page.getByRole('checkbox', { name: 'Also short: map.alan' }).check()
-  await button(page, 'Add').click()
-  await page.locator('.rows strong', { hasText: /^map\.alan$/ }).waitFor()
 })
 
 await test('open invites are listed, and can be withdrawn', async () => {
@@ -457,7 +452,7 @@ await test('a click beside a dialog closes it only while nothing is lost', async
   await roomMenu(page, 'treehouse', 'Invite a friend…')
   await button(page, 'Make a link').click()
   await see(page, 'It’s copied already')
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /#0C/)
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /#04/)
   await page.mouse.click(5, 500)
   await page.waitForTimeout(300)
   assert.equal(await page.locator('dialog[open] #link').count(), 1)
@@ -623,12 +618,17 @@ await test('saying no to Windows is not an error, and changes nothing', async ()
   await see(page, 'Nothing was changed.')
   assert.equal(await page.locator('#toast.error').count(), 0)
   await maria.getByText('can create rooms').waitFor()
+  await button(page, 'Add a name').click()
+  await page.fill('#newName', 'wiki')
+  await button(page, 'Add').click()
+  await see(page, 'Nothing was changed.')
+  assert.equal(await page.inputValue('#newName'), 'wiki')
 })
 
 await test('every problem has a sentence of its own, in both languages', async () => {
   for (const language of ['en', 'ro']) {
     const seen = new Set<string>()
-    const codes = ['no_internet', 'desk_down', 'desk_changed', 'older_desk', 'range_in_use', 'adapter_failed', 'clock_wrong', 'update_needed', 'identity_damaged', 'name_lookup_bypassed']
+    const codes = ['no_internet', 'control_down', 'range_in_use', 'adapter_failed', 'clock_wrong', 'update_needed', 'identity_damaged', 'name_lookup_bypassed']
     for (const scenario of codes) {
       const page = await window.page({ scenario, on: true, language })
       seen.add((await page.textContent('.note p'))!)
@@ -698,6 +698,84 @@ await test('nothing moves when the user wants less motion', async () => {
   const page = await window.page({ reduced: true })
   await page.click('#power')
   assert.equal(await page.evaluate(() => document.getAnimations().filter((one) => one instanceof CSSAnimation).length), 0)
+})
+
+const styles = ['classic', 'shell', 'display'] as const
+/** Whether all of a text and its button can be seen: nothing is cut, covered or outside of the window. */
+const isWhole = (page: Page, place: string) =>
+  page.locator(place).evaluate((box) =>
+    [box, ...box.querySelectorAll('p, button')].every((one) => {
+      const { left, right, top, bottom, width, height } = one.getBoundingClientRect()
+      const fits = left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight && one.scrollWidth <= one.clientWidth + 1
+      return fits && box.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+    }),
+  )
+
+await test('a new version is offered in every look and both languages, and installed only after a click', async () => {
+  const texts = {
+    en: ['A new Alan is ready.', 'Finish your game first', 'Update', 'Say yes when Windows asks.'],
+    ro: ['E gata un Alan nou.', 'Termină-ți întâi jocul', 'Actualizează', 'Răspunde cu da când întreabă Windows.'],
+  } as const
+  for (const style of styles) {
+    for (const [language, [title, help, label, asking]] of Object.entries(texts)) {
+      for (const dark of [false, true]) {
+        const page = await window.page({ on: true, update: '0.4.0', style, language, dark })
+        const asked: string[] = []
+        page.on('console', (message) => message.text().startsWith('update install') && asked.push(message.text()))
+        const note = page.locator('.update')
+        await note.getByText(title).waitFor()
+        await note.getByText(help).waitFor()
+        assert.ok(await isWhole(page, '.update'), `${style} ${language}`)
+        await checkAccess(page, `update ${style} ${language} ${dark ? 'dark' : 'light'}`)
+        await page.waitForTimeout(100)
+        assert.deepEqual(asked, [])
+        await note.getByRole('button', { name: label }).dblclick()
+        await note.getByText(asking).waitFor()
+        assert.ok(await isWhole(page, '.update'), `${style} ${language} asking`)
+        assert.deepEqual(asked, ['update install'])
+        await page.context().close()
+      }
+    }
+  }
+})
+
+await test('without a new version there is no word about it', async () => {
+  const page = await window.page({ on: true })
+  await see(page, 'You’re online')
+  assert.equal(await page.locator('.update').count(), 0)
+  assert.doesNotMatch((await page.textContent('#app'))!, /new Alan|update/i)
+})
+
+await test('an update that is declined or fails leaves everything as it was', async () => {
+  const no = await window.page({ on: true, update: '0.4.0', answer: 'not_changed' })
+  await button(no, 'Update').click()
+  await see(no, 'Say yes when Windows asks.')
+  await see(no, 'Finish your game first')
+  assert.equal(await no.locator('#toast.shown').count(), 0)
+  assert.equal(await button(no, 'Update').isEnabled(), true)
+  for (const [language, label, text] of [['en', 'Update', 'Nothing has changed'], ['ro', 'Actualizează', 'Nu s-a schimbat nimic']] as const) {
+    const page = await window.page({ on: true, update: '0.4.0', answer: 'admin_failed', language })
+    await button(page, label).click()
+    await page.locator('#toast.shown').getByText(text).waitFor()
+    assert.equal(await page.getAttribute('.head', 'data-look'), 'on')
+    await button(page, label).waitFor()
+  }
+})
+
+await test('an Alan that is too old offers the same button, once', async () => {
+  const texts = { en: ['too old to talk to the others. The new one is ready.', 'Update'], ro: ['Cel nou e gata.', 'Actualizează'] } as const
+  for (const style of styles) {
+    for (const [language, [text, label]] of Object.entries(texts)) {
+      const page = await window.page({ scenario: 'update_needed', update: '0.4.0', style, language })
+      await page.locator('.note').getByText(text).waitFor()
+      assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 1)
+      assert.ok(await isWhole(page, '.note'), `${style} ${language}`)
+      await page.context().close()
+    }
+  }
+  const page = await window.page({ scenario: 'update_needed' })
+  await see(page, 'Get the new version from the page where you got this one')
+  assert.equal(await button(page, 'Update').count(), 0)
 })
 
 assert.deepEqual(problems, [])

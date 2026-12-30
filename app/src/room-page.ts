@@ -24,7 +24,7 @@ export function roomPage(id: string): Child {
     membersPart(room, t('people'), room.members.filter((one) => !one.machine), true),
     membersPart(room, t('machines'), room.members.filter((one) => one.machine), false),
     room.invites && room.invites.length > 0 && invitesPart(room, room.invites),
-    (room.may.names || room.sites.length > 0) && sitesPart(room),
+    (room.may.names || room.names.length > 0) && namesPart(room),
     room.may.rules && rulesPart(room),
     part(
       t('thisRoom'),
@@ -85,28 +85,31 @@ function invitesPart(room: Room, invites: Invite[]) {
 }
 
 /** At once, because it can be taken back. */
-async function removeSite(room: Room, { id, name, full, device, short }: Room['sites'][number]) {
-  const undo = () => act({ do: 'set_site', room: room.id, name, device, short })
-  if (await act({ do: 'remove_site', room: room.id, site: id })) toast(t('nameRemoved', { name: clean(full) }), false, { undo })
+async function removeName(room: Room, { name, full, id }: Room['names'][number]) {
+  const set = (device: string | null) => act({ do: 'set_name_entry', room: room.id, name, device })
+  if (await set(null)) toast(t('nameRemoved', { name: clean(full) }), false, { undo: () => set(id) })
 }
 
-function sitesPart(room: Room) {
-  const add = async (name: string, device: string, short: boolean) => {
-    await ask({ do: 'set_site', room: room.id, name, device, short })
+function namesPart(room: Room) {
+  const add = async (name: string, device: string) => {
+    await ask({ do: 'set_name_entry', room: room.id, name, device })
+    return true
   }
-  const line = (site: Room['sites'][number]) => {
-    const full = clean(site.full)
-    const leads = room.members.some((member) => member.id === site.device) && t(isMachine(site.device) ? 'leadsToMachine' : 'leadsToPc', { name: nameOf(room, site.device) })
-    return entry(site.id, full, null, dotted(full), leads, () => [
-      { label: t('copyLink'), run: () => copy(`${site.https ? 'https' : 'http'}://${site.full}/`) },
-      room.may.names && 'line',
-      room.may.names && { label: t('remove'), run: () => removeSite(room, site), danger: true },
+  const line = (entry_: Room['names'][number]) => {
+    const full = clean(entry_.full)
+    const leads = room.members.some((member) => member.id === entry_.id) && t(isMachine(entry_.id) ? 'leadsToMachine' : 'leadsToPc', { name: nameOf(room, entry_.id) })
+    // Short names such as mygame.alan come from Alan's owner, not from the room
+    const own = room.may.names && entry_.full === `${entry_.name}.${room.name}.alan`
+    return entry(entry_.full, full, null, dotted(full), leads, () => [
+      { label: t('copyLink'), run: () => copy(`${entry_.https ? 'https' : 'http'}://${entry_.full}/`) },
+      own && 'line',
+      own && { label: t('remove'), run: () => removeName(room, entry_), danger: true },
     ])
   }
   const members = room.members.map((member) => ({ value: member.id, label: clean(member.name) }))
   return part(
     t('names'),
-    room.sites.length === 0 ? hintText(t('noNames', { room: clean(room.name) })) : h('ul', { class: 'rows' }, room.sites.map(line)),
+    room.names.length === 0 ? hintText(t('noNames', { room: clean(room.name) })) : h('ul', { class: 'rows' }, room.names.map(line)),
     room.may.names && addButton(t('addName'), () => nameDialog(`.${clean(room.name)}.alan`, members, app.state!.me.id, add)),
   )
 }

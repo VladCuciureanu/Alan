@@ -43,9 +43,7 @@ export const en = {
 
   // Problems: what is wrong, and what to do
   no_internet: 'There’s no internet connection. Check your Wi-Fi or cable, then press the power button again.',
-  desk_down: 'Alan’s front desk can’t be reached for the moment. You can still play with friends you already know; new invites have to wait. Alan keeps trying.',
-  desk_changed: 'The front desk of one of your rooms isn’t the one it used to be, so Alan isn’t talking to it. You can still play with friends you already know. Ask whoever runs the front desk what happened.',
-  older_desk: 'The front desk of one of your rooms is too old for this Alan. You can still play with friends you already know. Ask whoever runs it to update it.',
+  control_down: 'Alan’s post office is closed for the moment. You can still play with friends you already know; new invites have to wait. Try those again in a few minutes.',
   range_in_use: 'Another network program on this PC uses the same addresses as Alan. Switch off other VPNs, then press the power button again.',
   adapter_failed: 'Windows wouldn’t set up Alan’s network connection. Restart the PC. If that doesn’t help, install Alan again.',
   clock_wrong: 'Your PC’s clock is wrong, so nobody would trust your messages. In Windows’ settings under “Date & time”, press “Sync now”, then try again.',
@@ -73,10 +71,6 @@ export const en = {
   limit: 'That was a lot in a short time, or the room is full. Wait a few minutes and try again.',
   not_alan: 'Alan only opens pages whose name ends in .alan.',
   no_browser: 'No browser opened. Set a default browser in Windows’ settings, then try again.',
-  other_desk: 'This room already belongs to another front desk. Ask your friend for a new invite.',
-  bad_desk: 'This invite leads to an address that Alan doesn’t trust. Ask your friend for a new one.',
-  older_format: 'That comes from an Alan that is too old. Ask your friend to update Alan and send you a new invite.',
-  no_secret: 'Alan can’t read this room’s names, because the key to them is missing or damaged. Ask the room’s owner for a new invite.',
 
   // First start
   welcome: 'Hello, I’m Alan.',
@@ -186,7 +180,7 @@ export const en = {
   withdraw: 'Withdraw',
   withdrawTitle: 'Withdraw this invite? ({name})',
   withdrawText: 'Nobody can join with the link any more. If you change your mind, make a new one.',
-  withdrawTextMember: 'The front desk stops taking the link. PCs that already know the invite aren’t told, though. To be quite sure, also ask the owner or an admin to withdraw it.',
+  withdrawTextMember: 'Alan’s server stops taking the link. PCs that already know the invite aren’t told, though. To be quite sure, also ask the owner or an admin to withdraw it.',
   withdrawn: 'The invite is withdrawn.',
   withdrawnTooLate: 'Too late: somebody has already used this invite.',
 
@@ -248,7 +242,6 @@ export const en = {
   noNames: 'None yet. A name like minecraft.{room}.alan leads to one PC.',
   nameRemoved: '{name} is removed.',
   leadsTo: 'Leads to',
-  alsoShort: 'Also short: {name}',
   leadsToPc: '{name}’s PC',
   leadsToMachine: 'the server {name}',
   add: 'Add',
@@ -301,7 +294,7 @@ export const en = {
   relayUsed: 'Relay in use',
   relayOwn: 'own',
   none: 'none',
-  aboutText: 'Alan connects PCs directly wherever that works. Everything between friends is encrypted. The front desk, which keeps the member lists, sees which devices share a room, their internet address and when they were last here, but no names and not what you play. The people in a room can see your internet address; without that, there’d be no direct connection.',
+  aboutText: 'Alan connects PCs directly wherever that works. Everything between friends is encrypted. Alan’s server knows your name, your rooms and when you were last here, but not what you play. The people in a room can see your internet address; without that, there’d be no direct connection.',
 
   // Admin
   administration: 'Manage Alan',
@@ -315,11 +308,22 @@ export const en = {
   banned: 'banned',
   banTitle: 'Ban {name}?',
   banText: 'This device is locked out of every room until you unban it.',
-  adminHelp: 'Windows asks for permission before each change. The front desk knows no names; you see those from your own rooms.',
+  shortNames: 'Short names',
+  adminHelp: 'Windows asks for permission before each change to devices or names.',
   adminAsking: 'Answer Windows’ question, and then Alan’s.',
   needs_admin: 'This needs admin rights.',
   admin_failed: 'That didn’t work.',
+  shortNamesHelp: 'These work without a room’s name.',
+  inRoom: 'in {room}',
   loading: 'Loading…',
+
+  // A new version
+  updateReady: 'A new Alan is ready.',
+  updateHelp: 'Finish your game first: you’ll be offline for a minute.',
+  updateNeeded: 'This Alan is too old to talk to the others. The new one is ready.',
+  update: 'Update',
+  updateAsking: 'Say yes when Windows asks. Alan closes and comes back by himself.',
+  updateFailed: 'The update didn’t work this time. Nothing has changed, and you can go on using this Alan.',
 }
 
 export type Key = keyof typeof en

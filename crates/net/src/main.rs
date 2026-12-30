@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use alan_core::{Id, filter::Port};
+use alan_core::{Id, documents::ShortName, filter::Port, text};
 use alan_net::{
     adapter,
     book::Hosting,
@@ -30,8 +30,11 @@ use tokio::{
     sync::watch,
 };
 use tracing::{info, warn};
-use uuid::Uuid;
 
+/// The public Alan key that this program was built for.
+const BUILT_FOR: Option<&str> = option_env!("ALAN_PUBLIC_KEY");
+/// And the public half of the control service's address key.
+const ADDRESS_KEY: Option<&str> = option_env!("ALAN_ADDRESS_KEY");
 const AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
@@ -102,7 +105,7 @@ enum Command {
         #[arg(long, default_value_t = serve::PORT)]
         port: u16,
     },
-    /// Prints this device's id, for example for the front desk's ADMIN_IDS
+    /// Prints this device's id, for example for the control service's ADMIN_IDS
     Id {
         #[arg(long)]
         state: PathBuf,
@@ -120,6 +123,11 @@ enum AlanKey {
         #[arg(long)]
         state: PathBuf,
     },
+    /// Creates the control service's address key, and prints its public half. The file is for `wrangler secret put`
+    Address {
+        #[arg(long)]
+        file: PathBuf,
+    },
     /// Signs the next registry and publishes it. Without changes, publishes the first one
     Publish {
         #[command(flatten)]
@@ -134,6 +142,9 @@ enum AlanKey {
         ban: Vec<Id>,
         #[arg(long)]
         unban: Vec<Id>,
+        /// Short name <name>.alan: <name>=<device id>/<room id>, or <name>= to take it away
+        #[arg(long)]
+        name: Vec<String>,
     },
 }
 
@@ -142,9 +153,15 @@ struct Device {
     /// Folder for keys and rooms
     #[arg(long)]
     state: PathBuf,
-    /// Address of the front desk
+    /// Address of the control service
     #[arg(long, env = "ALAN_CONTROL")]
     control: String,
+    /// The public Alan key, where the program has none built in
+    #[arg(long, env = "ALAN_KEY")]
+    alan: Option<Id>,
+    /// The public address key, where the program has none built in
+    #[arg(long, env = "ALAN_ADDRESS_KEY")]
+    address_key: Option<Id>,
 }
 
 #[derive(Args)]
@@ -188,10 +205,17 @@ fn vault(state: &std::path::Path) -> Result<LocalVault> {
 }
 
 fn options(device: Device, port: Option<PortOptions>, persistent: bool) -> Result<Options> {
+    let built_in = |key: Option<&str>| key.map(str::parse::<Id>).transpose();
     let vault = vault(&device.state)?;
+    let alan = match device.alan.or(built_in(BUILT_FOR)?) {
+        Some(alan) => Some(alan),
+        None => vault.alan_id()?,
+    };
     Ok(Options {
         vault: Arc::new(vault),
-        desk: device.control,
+        control: device.control,
+        alan,
+        address_key: device.address_key.or(built_in(ADDRESS_KEY)?),
         external: port
             .as_ref()
             .map(PortOptions::external)
@@ -289,13 +313,19 @@ async fn main() -> Result<()> {
             println!("{}", vault(&state)?.create_alan_key()?);
             Ok(())
         }
+        Command::AlanKey(AlanKey::Address { file }) => {
+            println!("{}", alan_net::store::create_key_file(&file)?.id());
+            Ok(())
+        }
         Command::AlanKey(AlanKey::Publish {
             device,
             creator,
             no_creator,
             ban,
             unban,
+            name,
         }) => {
+            let names = name.iter().map(|n| short_name(n)).collect::<Result<Vec<_>>>()?;
             let daemon = Daemon::new(options(device, None, false)?)?;
             let creators = |ids: Vec<Id>, allowed| {
                 ids.into_iter()
@@ -305,10 +335,14 @@ async fn main() -> Result<()> {
                 ids.into_iter()
                     .map(move |device| RegistryChange::Ban { device, banned })
             };
+            let names = names
+                .into_iter()
+                .map(|(name, to)| RegistryChange::Name { name, to });
             let changes: Vec<RegistryChange> = creators(no_creator, false)
                 .chain(creators(creator, true))
                 .chain(bans(unban, false))
                 .chain(bans(ban, true))
+                .chain(names)
                 .collect();
             ensure!(!changes.is_empty(), "nothing to change");
             for change in &changes {
@@ -320,7 +354,22 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Repeats what the front desk may not be able to do yet.
+fn short_name(text: &str) -> Result<(String, Option<ShortName>)> {
+    let wrong = "--name is <name>=<device id>/<room id>, or <name>=";
+    let (name, to) = text.split_once('=').context(wrong)?;
+    text::check_name(name)?;
+    if to.is_empty() {
+        return Ok((name.into(), None));
+    }
+    let (id, room) = to.split_once('/').context(wrong)?;
+    let to = ShortName {
+        id: id.parse().context(wrong)?,
+        room: room.parse().context(wrong)?,
+    };
+    Ok((name.into(), Some(to)))
+}
+
+/// Repeats what the control service may not be able to do yet.
 async fn until_done<T, E: std::fmt::Display>(what: &str, task: impl AsyncFn() -> Result<T, E>) -> T {
     loop {
         match task().await {
@@ -344,12 +393,6 @@ async fn join_all(daemon: &Daemon, codes: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The same after a restart, and another one for each gateway and room.
-fn hosted_in(me: &Id, room: &Id) -> Uuid {
-    let mixed = std::array::from_fn(|n| me.as_bytes()[n] ^ room.as_bytes()[n]);
-    uuid::Builder::from_random_bytes(mixed).into_uuid()
-}
-
 async fn gateway(
     daemon: &Daemon,
     codes: &[String],
@@ -369,8 +412,7 @@ async fn gateway(
         let book = daemon.book().context("the stored identity is damaged")?;
         ensure!(!book.room_ids().is_empty(), "in no room yet: --join is needed");
         ports.extend(forwards.iter().map(|f| f.port));
-        let of_room = |room: Id| Hosting {
-            id: hosted_in(&book.me, &room),
+        let of_room = |room| Hosting {
             room,
             label: label.clone(),
             ports: ports.clone(),
@@ -379,9 +421,10 @@ async fn gateway(
         book.change_hosting(|all| *all = hosting)?;
         until_done("switching on", || daemon.on(None)).await;
 
-        let (mut power, ip) = (daemon.power(), book.ip());
+        let mut power = daemon.power();
         loop {
             power.wait_for(|p| *p == "on").await?;
+            let ip = book.ip().context("no address")?;
             let mut running = tokio::task::JoinSet::new();
             for rule in forwards.clone() {
                 running.spawn(async move { forward(&rule, ip, Some(adapter::NAME)).await });
@@ -444,7 +487,7 @@ async fn ctl(request: &str, socket: &str, hold: bool) -> Result<()> {
             }
             if request["do"] != "hello" {
                 write
-                    .write_all(format!("{}\n", json!({"id": 2, "do": "hello", "protocol": 2})).as_bytes())
+                    .write_all(format!("{}\n", json!({"id": 2, "do": "hello", "protocol": 1})).as_bytes())
                     .await?;
             }
         }

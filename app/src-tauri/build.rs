@@ -7,6 +7,8 @@ const COMMANDS: &[&str] = &[
     "accent",
     "title_bar",
     "tray",
+    "update_ready",
+    "update_install",
 ];
 
 fn main() {

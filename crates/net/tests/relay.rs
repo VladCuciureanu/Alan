@@ -2,14 +2,14 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
 use alan_core::Secret;
 use alan_net::{
     serve::{For, serve},
-    util::{endpoint_key, fill, new_secret, unix_now},
+    util::{endpoint_key, new_secret, unix_now},
 };
-use common::{NOWHERE, Owner, World, free_port, nobody, until};
+use common::{NOWHERE, Owner, World, free_port, until};
 use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, Watcher, endpoint::presets};
 use tokio::{io::AsyncReadExt, net::TcpStream, sync::watch, time::timeout};
 
@@ -51,14 +51,15 @@ async fn only_members_of_own_rooms_may_use_it_and_only_while_they_are() {
     let devices = [1, 2, 3].map(|n| {
         let key = Secret::from_bytes(&keys[n - 1].to_bytes());
         let device = world.device(key);
-        device.book().registered(&nobody()).unwrap();
+        let ip = Ipv4Addr::new(10, 213, 1, n as u8);
+        device.book().registered(common::address(&device.id, ip)).unwrap();
         device
     });
     let [one, two, three] = &devices;
-    let mut own = Owner::new(one, "own", &[two]);
+    let mut own = Owner::new(one, &world.alan, "own", &[two]);
     own.give(&[one]);
     one.owns(&own.key);
-    Owner::new(two, "other", &[one, three]).give(&[one]);
+    Owner::new(two, &world.alan, "other", &[one, three]).give(&[one]);
 
     let Relay { running, port, url } = relay();
     let book = one.book().clone();
@@ -72,7 +73,7 @@ async fn only_members_of_own_rooms_may_use_it_and_only_while_they_are() {
 
     let removal = own
         .rooms
-        .remove(&own.room, &own.key, &two.id, unix_now(), &mut fill)
+        .remove(&own.room, &own.key, &two.id, unix_now())
         .unwrap();
     removal.iter().for_each(|d| own.take(d));
     one.accept(&removal);
@@ -85,11 +86,13 @@ async fn only_members_of_own_rooms_may_use_it_and_only_while_they_are() {
 #[tokio::test(flavor = "multi_thread")]
 async fn strangers_cannot_fill_it() {
     let world = World::new(NOWHERE);
-    let one = world.known();
+    let one = world.known(1);
     let key = new_secret();
     let two = world.device(Secret::from_bytes(&key.to_bytes()));
-    two.book().registered(&nobody()).unwrap();
-    Owner::new(&one, "room", &[&two]).give(&[&one]);
+    two.book()
+        .registered(common::address(&two.id, Ipv4Addr::new(10, 213, 1, 2)))
+        .unwrap();
+    Owner::new(&one, &world.alan, "room", &[&two]).give(&[&one]);
     let Relay { running, port, url } = relay();
     let book = one.book().clone();
     let mut up = running.subscribe();

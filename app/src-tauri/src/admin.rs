@@ -8,7 +8,10 @@ use crate::request::Request;
 use crate::service::Failure;
 
 fn is_admin_change(request: &Request) -> bool {
-    matches!(request, Request::AdminCreators { .. } | Request::AdminBan { .. })
+    matches!(
+        request,
+        Request::AdminCreators { .. } | Request::AdminBan { .. } | Request::AdminNames { .. }
+    )
 }
 
 #[tauri::command]
@@ -28,9 +31,11 @@ pub async fn admin_change(
     let owner = window.hwnd().map_or(0, |window| window.0 as isize);
     #[cfg(not(windows))]
     let owner = drop(window);
-    tauri::async_runtime::spawn_blocking(move || elevated::run(owner, &arguments(&change)))
-        .await
-        .map_err(|e| Failure::new("admin_failed", e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        elevated::run(owner, "alan-service.exe", &arguments(&change))
+    })
+    .await
+    .map_err(|e| Failure::new("admin_failed", e.to_string()))?
 }
 
 /// Hexadecimal digits need no quotes and mean nothing to Windows.
@@ -41,14 +46,14 @@ fn arguments(change: &Request) -> String {
 }
 
 #[cfg(not(windows))]
-mod elevated {
-    pub fn run(_: (), _: &str) -> Result<(), super::Failure> {
+pub mod elevated {
+    pub fn run(_: (), _: &str, _: &str) -> Result<(), super::Failure> {
         Err(super::Failure::new("needs_admin", "not made for this system yet"))
     }
 }
 
 #[cfg(windows)]
-mod elevated {
+pub mod elevated {
     use std::io;
     use std::path::PathBuf;
     use std::ptr::null_mut;
@@ -66,9 +71,10 @@ mod elevated {
 
     use super::Failure;
 
-    pub fn run(owner: isize, arguments: &str) -> Result<(), Failure> {
+    /// Runs a program of Alan's with admin rights and waits for its end. 0 is success, and 1 that the user said no.
+    pub fn run(owner: isize, name: &str, arguments: &str) -> Result<(), Failure> {
         let failed = |e: io::Error| Failure::new("admin_failed", e.to_string());
-        let program = program().map_err(failed)?;
+        let program = installed(name).map_err(failed)?;
         if !program.is_file() {
             return Err(Failure::new("service_missing", program.display().to_string()));
         }
@@ -85,7 +91,7 @@ mod elevated {
     }
 
     /// Where the installer puts it, and only administrators can write. Asked of Windows, not of the environment.
-    fn program() -> io::Result<PathBuf> {
+    pub fn installed(name: &str) -> io::Result<PathBuf> {
         let mut text = null_mut();
         // SAFETY: the text is a string of Windows, which is freed after it was copied.
         unsafe {
@@ -96,7 +102,7 @@ mod elevated {
             });
             CoTaskMemFree(text.cast());
             let folder = folder.ok_or_else(|| io::Error::from_raw_os_error(result))?;
-            Ok(PathBuf::from(folder).join(r"Alan\alan-service.exe"))
+            Ok(PathBuf::from(folder).join("Alan").join(name))
         }
     }
 
@@ -149,15 +155,20 @@ mod tests {
         assert!(is(
             json!({"do": "admin_creators", "device": "a", "allowed": true})
         ));
+        assert!(is(
+            json!({"do": "admin_names", "name": "a", "device": null, "room": null})
+        ));
         assert!(!is(json!({"do": "admin_overview"})));
         assert!(!is(json!({"do": "off"})));
     }
 
     #[test]
     fn arguments_have_no_quotes_or_spaces_of_others() {
-        let change = Request::AdminBan {
-            device: "\" & calc \\\" --forget".to_owned(),
-            banned: true,
+        let name = "\" & calc \\\" --forget".to_owned();
+        let change = Request::AdminNames {
+            name,
+            device: None,
+            room: None,
         };
         let arguments = arguments(&change);
         let digits = arguments.strip_prefix("admin ").unwrap();

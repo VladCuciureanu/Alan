@@ -9,6 +9,7 @@ import { menuIsOpen } from './menu.ts'
 import { roomPage } from './room-page.ts'
 import { roomsPage } from './rooms.ts'
 import { settingsPage } from './settings-page.ts'
+import { startUpdates, updateNote } from './update.ts'
 import { welcome } from './welcome.ts'
 
 function page(): Child {
@@ -23,10 +24,11 @@ function whole(): Child {
   tellTray()
   // Once the new page is there
   requestAnimationFrame(tellEdges)
-  return welcome() ?? [casing(), head(), h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: app.state && app.page.at !== 'rooms' ? 'sheet' : '' }, page()))]
+  return welcome() ?? [casing(), head(), updateNote(), h('main', { id: 'page', 'data-key': 'page' }, h('div', { class: app.state && app.page.at !== 'rooms' ? 'sheet' : '' }, page()))]
 }
 
 startLook(tellTray)
+startUpdates()
 start(whole, { invite: (code) => joinDialog(code), closing, press: pressPower })
 
 document.addEventListener('keydown', (event) => {

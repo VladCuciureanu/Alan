@@ -1,7 +1,7 @@
 //! Picks the relay ourselves.
 //!
-//! The rooms' own relays come first, in the order of the signed list, while they can be reached; then those of their
-//! front desks. Otherwise the nearest public one: iroh compares a relay's UDP answer with another one's slower HTTPS answer, so a near relay
+//! The rooms' own relays come first, in the order of the signed list, while they can be reached. Otherwise the
+//! nearest public one: iroh compares a relay's UDP answer with another one's slower HTTPS answer, so a near relay
 //! whose UDP check fails can lose to one on another continent. We time a TCP connection to each and give iroh
 //! only the one we chose.
 //!
@@ -40,8 +40,7 @@ pub struct Home {
 
 pub struct Relays {
     public: Vec<Arc<RelayConfig>>,
-    /// The best first, with whether it is one of the rooms' own.
-    preferred: Vec<(Arc<RelayConfig>, bool)>,
+    own: Vec<Arc<RelayConfig>>,
     home: Option<RelayUrl>,
     /// Accepted a TCP connection, but did not work as a relay.
     broken: Option<(RelayUrl, Instant)>,
@@ -49,10 +48,10 @@ pub struct Relays {
 }
 
 impl Relays {
-    pub async fn measure(preferred: &[(RelayUrl, bool)], shown: watch::Sender<Option<Home>>) -> Self {
+    pub async fn measure(own: &[RelayUrl], shown: watch::Sender<Option<Home>>) -> Self {
         let mut relays = Relays {
             public: RelayMode::Default.relay_map().relays(),
-            preferred: configs(preferred),
+            own: configs(own),
             home: None,
             broken: None,
             shown,
@@ -69,12 +68,12 @@ impl Relays {
         }
     }
 
-    /// Adds the address helpers, then follows changes: in the preferred relays, and in what can be reached.
+    /// Adds the address helpers, then follows changes: in the rooms' own relays, and in what can be reached.
     /// `hosted`: the port of the relay that runs here, if any.
     pub async fn follow(
         mut self,
         endpoint: Endpoint,
-        preferred: impl Fn() -> Vec<(RelayUrl, bool)>,
+        own: impl Fn() -> Vec<RelayUrl>,
         mut hosted: watch::Receiver<Option<u16>>,
     ) {
         if self.home.is_some() {
@@ -100,19 +99,19 @@ impl Relays {
                 self.show(None);
             }
             let lost = lost_since.is_some_and(|since| since.elapsed() > HOME_TIMEOUT);
-            let new = configs(&preferred());
-            let changed = new != self.preferred;
+            let own = configs(&own());
+            let changed = own != self.own;
             if !lost && !changed && !started && last_check.elapsed() < RECHECK {
                 if !self.uses_own() && last_own_check.elapsed() > RECHECK_OWN {
                     last_own_check = Instant::now();
-                    let best = self.first_preferred().await;
-                    if best.is_some() && best != self.home {
+                    let best = self.first_own().await;
+                    if best.is_some() {
                         self.switch(&endpoint, best).await;
                     }
                 }
                 continue;
             }
-            self.preferred = new;
+            self.own = own;
             if changed || started {
                 self.broken = None;
             }
@@ -130,19 +129,18 @@ impl Relays {
         }
     }
 
-    /// The first of the preferred relays that can be reached, else the nearest public one.
+    /// The first of the rooms' own relays that can be reached, else the nearest public one.
     async fn choose(&self) -> Option<RelayUrl> {
-        match self.first_preferred().await {
-            Some(preferred) => Some(preferred),
+        match self.first_own().await {
+            Some(own) => Some(own),
             None => nearest(&measure(&self.usable(&self.public)).await, self.home.as_ref()),
         }
     }
 
-    async fn first_preferred(&self) -> Option<RelayUrl> {
-        let all: Vec<_> = self.preferred.iter().map(|(r, _)| r.clone()).collect();
-        let reached = measure(&self.usable(&all)).await;
-        let mut all = all.iter().map(|r| &r.url);
-        all.find(|url| reached.iter().any(|(reached, _)| reached == *url))
+    async fn first_own(&self) -> Option<RelayUrl> {
+        let reached = measure(&self.usable(&self.own)).await;
+        let mut own = self.own.iter().map(|r| &r.url);
+        own.find(|url| reached.iter().any(|(reached, _)| reached == *url))
             .cloned()
     }
 
@@ -158,7 +156,7 @@ impl Relays {
     fn uses_own(&self) -> bool {
         self.home
             .as_ref()
-            .is_some_and(|home| self.preferred.iter().any(|(r, own)| *own && r.url == *home))
+            .is_some_and(|home| self.own.iter().any(|r| r.url == *home))
     }
 
     async fn switch(&mut self, endpoint: &Endpoint, new: Option<RelayUrl>) {
@@ -215,20 +213,18 @@ impl Relays {
     }
 
     fn config(&self, url: Option<&RelayUrl>) -> Option<Arc<RelayConfig>> {
-        self.preferred
+        self.own
             .iter()
-            .map(|(r, _)| r)
             .chain(&self.public)
             .find(|r| Some(&r.url) == url)
             .cloned()
     }
 }
 
-/// These offer no UDP check: the public ones tell us our address.
-fn configs(relays: &[(RelayUrl, bool)]) -> Vec<(Arc<RelayConfig>, bool)> {
-    relays
-        .iter()
-        .map(|(url, own)| (Arc::new(RelayConfig::new(url.clone(), None)), *own))
+/// Our own relays offer no UDP check: the public ones tell us our address.
+fn configs(own: &[RelayUrl]) -> Vec<Arc<RelayConfig>> {
+    own.iter()
+        .map(|url| Arc::new(RelayConfig::new(url.clone(), None)))
         .collect()
 }
 

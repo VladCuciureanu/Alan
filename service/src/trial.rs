@@ -8,11 +8,10 @@ use std::{
     mem::ManuallyDrop,
     net::{TcpListener, TcpStream, UdpSocket},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    sync::Arc,
     time::Duration,
 };
 
-use alan_net::control::{DeskError, Line};
+use alan_net::control::{Control, ControlError};
 use anyhow::{Context, Result, bail};
 use iroh::{Endpoint, endpoint::presets};
 use windows::{
@@ -182,11 +181,10 @@ fn try_it(what: &[&str]) -> Result<String> {
             Ok(count.to_string())
         }
         ["https", url] => runtime()?.block_on(async {
-            let line = Line::new(url, None, alan_net::util::new_secret(), Arc::new(|_, _| {}))?;
-            // It may well refuse a device that it does not know, or be no front desk: an answer is an answer.
-            match line.connect(None).await {
-                Err(DeskError::Down(why)) if why.starts_with("status ") => Ok("an answer".into()),
-                Ok(_) | Err(DeskError::Refused { .. } | DeskError::Newer) => Ok("an answer".into()),
+            let control = Control::new(url, alan_net::util::new_secret())?;
+            // It may well refuse a device that it does not know: an answer is an answer.
+            match control.registry().await {
+                Ok(_) | Err(ControlError::Refused { .. }) => Ok("an answer".into()),
                 Err(e) => Err(e.into()),
             }
         }),

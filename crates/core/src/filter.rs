@@ -2,9 +2,6 @@
 //!
 //! `outbound` sees what the system sends into the adapter, `inbound` what a peer sent us. Anything that no rule
 //! allows is an `Err` with the reason.
-//!
-//! Both know a peer by its address on this device, as everything on this device does. Between devices, packets carry
-//! the home addresses of both. `leave` and `enter` are the only place where one becomes the other.
 
 use std::{
     collections::HashMap,
@@ -16,13 +13,7 @@ use std::{
 use etherparse::{IpNumber, Ipv4HeaderSlice, TcpHeaderSlice};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Id, Refused, Result as Checked,
-    addresses::home,
-    dns::NAME_SERVER,
-    readdress::{End, readdress},
-    rooms::Access,
-};
+use crate::{Id, Refused, Result as Checked, dns::NAME_SERVER, rooms::Access};
 
 pub const NEVER_OPEN: [u16; 8] = [135, 137, 138, 139, 445, 3389, 5985, 5986];
 const NO_BROADCAST: [u16; 6] = [137, 138, 1900, 5353, 5355, 3702];
@@ -156,10 +147,7 @@ enum Flow {
 }
 
 struct Peer {
-    /// On this device.
     ip: Ipv4Addr,
-    /// In packets between the two devices.
-    home: Ipv4Addr,
     /// The rooms through which it is permitted, and until when.
     rooms: HashMap<Id, Instant>,
     /// The value says whether a TCP connection is closing.
@@ -248,7 +236,6 @@ impl Filter {
             let (flows, fragments_in, held) = known.unwrap_or_default();
             let peer = Peer {
                 ip: new.ip,
-                home: home(id),
                 rooms: new.rooms.iter().map(|(room, t)| (*room, now.at(*t))).collect(),
                 flows,
                 fragments_in,
@@ -299,33 +286,6 @@ impl Filter {
         self.peers.get(id).is_some_and(|p| p.is_permitted(now))
     }
 
-    /// Decides about a packet of our system, and makes it ready for the way to the target.
-    pub fn leave(&mut self, packet: &mut [u8], now: Instant) -> Result<Target, Drop> {
-        let target = self.outbound(packet, now)?;
-        if let Target::Peer(id) = &target
-            && let Some(peer) = self.peers.get(id)
-        {
-            readdress(packet, End::Destination, peer.home)?;
-        }
-        Ok(target)
-    }
-
-    /// Decides about a packet from the way, which arrived over the connection of `id`, and makes it ready for our
-    /// system. What `released` gives is ready too.
-    pub fn enter(&mut self, id: &Id, packet: &mut [u8], now: Instant) -> Result<(), Drop> {
-        let peer = self.peers.get(id).ok_or(Drop::NotAMember)?;
-        if !peer.is_permitted(now) {
-            return Err(Drop::NotAMember);
-        }
-        // Before the address that it claims is replaced by the one that it has here.
-        if Packet::parse(packet)?.source != peer.home {
-            return Err(Drop::WrongSource);
-        }
-        readdress(packet, End::Source, peer.ip)?;
-        self.inbound(id, packet, now)
-    }
-
-    /// Decides about a packet of our system, with the addresses of this device.
     pub fn outbound(&mut self, packet: &[u8], now: Instant) -> Result<Target, Drop> {
         let my_ip = self.ip.ok_or(Drop::NotAMember)?;
         let p = Packet::parse(packet)?;
@@ -439,8 +399,7 @@ impl Filter {
         Ok(target)
     }
 
-    /// Decides about a packet that arrived over the connection of `id`, which iroh has proved, with the addresses of
-    /// this device.
+    /// Decides about a packet that arrived over the connection of `id`, which iroh has proved.
     pub fn inbound(&mut self, id: &Id, packet: &[u8], now: Instant) -> Result<(), Drop> {
         let my_ip = self.ip.ok_or(Drop::NotAMember)?;
         let peer = self.peers.get_mut(id).ok_or(Drop::NotAMember)?;
