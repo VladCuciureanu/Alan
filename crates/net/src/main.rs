@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use alan_core::{Id, filter::Port};
+use alan_core::{Id, addresses, filter::Port};
 use alan_net::{
     adapter,
     book::Hosting,
@@ -18,8 +18,9 @@ use alan_net::{
     names::SystemNames,
     pipe,
     serve::{self, For},
-    store::KeyFiles,
-    vault::{LocalVault, Vault},
+    store::{KeyFiles, KeyStore},
+    util::new_secret,
+    vault::{DEVICE, LocalVault, Vault},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -104,6 +105,12 @@ enum Command {
     },
     /// Prints this device's id
     Id {
+        #[arg(long)]
+        state: PathBuf,
+    },
+    /// Makes the key of a new device that will have this address, for a game that has it built in
+    KeyFor {
+        address: Ipv4Addr,
         #[arg(long)]
         state: PathBuf,
     },
@@ -257,7 +264,26 @@ async fn main() -> Result<()> {
             println!("{}", vault(&state)?.load()?.device.id());
             Ok(())
         }
+        Command::KeyFor { address, state } => {
+            println!("{}", key_for(address, &KeyFiles(state))?);
+            Ok(())
+        }
     }
+}
+
+/// Tries new keys until one leads to the address, about 64,516 of them.
+fn key_for(address: Ipv4Addr, keys: &dyn KeyStore) -> Result<Id> {
+    let [a, b, c, d] = address.octets();
+    ensure!(
+        [a, b] == [10, 213] && [c, d].iter().all(|part| (1..=254).contains(part)),
+        "no device can have the address {address}"
+    );
+    ensure!(keys.read(DEVICE)?.is_none(), "there is a key already");
+    let key = std::iter::repeat_with(new_secret)
+        .find(|key| addresses::home(&key.id()) == address)
+        .expect("it never ends");
+    keys.write(DEVICE, &key)?;
+    Ok(key.id())
 }
 
 /// Repeats what the front desk may not be able to do yet.
@@ -408,4 +434,24 @@ async fn stop_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_for_an_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = KeyFiles(dir.path().into());
+        for wrong in ["10.214.1.1", "10.213.0.1", "10.213.1.255"] {
+            assert!(key_for(wrong.parse().unwrap(), &keys).is_err());
+        }
+        let wanted = "10.213.72.244".parse().unwrap();
+        let id = key_for(wanted, &keys).unwrap();
+        assert_eq!(addresses::home(&id), wanted);
+        // What the gateway reads is this key, and it is never replaced.
+        assert_eq!(vault(dir.path()).unwrap().load().unwrap().device.id(), id);
+        assert!(key_for(wanted, &keys).is_err());
+    }
 }

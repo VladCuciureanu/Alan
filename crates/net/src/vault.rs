@@ -30,7 +30,7 @@ use crate::{
     util::{lock, new_secret, unix_now},
 };
 
-const DEVICE: &str = "device";
+pub const DEVICE: &str = "device";
 /// Of all front desks together, so that whoever takes over the network's part of Alan cannot let in everybody.
 const PASSES_PER_HOUR: usize = 20;
 const HOUR: Duration = Duration::from_secs(3600);
