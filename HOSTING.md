@@ -65,9 +65,8 @@ npx wrangler login
 The first one fetches the tools and takes a minute. If Windows says that running scripts is disabled, write `npm.cmd` and `npx.cmd` instead of `npm` and
 `npx`. The second one opens your browser, where you allow Wrangler, Cloudflare's own tool, to use your account. Then:
 
-<!-- TO CHECK when the deploy script is there (DESIGN.md, "Setting up"): the name of this command, what it asks, and what it prints. -->
 ```powershell
-npm run deploy
+npm run setup
 ```
 
 It copies the front desk to your account, waits until it answers, and prints a **setup link**.
@@ -119,12 +118,11 @@ If only people with a pass should get in, switch off that invites let new device
 folder `worker`. If you changed `wrangler.jsonc`, make the same changes in the new one first: another address or name there makes a second, empty front desk. Rooms and
 owner stay. Sometimes an old Alan and a new front desk do not understand each other; then friends see "Please update Alan".
 
-**Use your own domain,** if you have one at Cloudflare. Decide this before the first deployment, because the address is part of every invite. In
-`worker\wrangler.jsonc`:
+**Use your own domain,** if you have one at Cloudflare. Decide this before the first deployment, because the address is part of every invite. Then run this
+instead, also for each update:
 
-```jsonc
-"workers_dev": false,
-"routes": [{ "pattern": "desk.example.com", "custom_domain": true }]
+```powershell
+npm run setup -- desk.example.com
 ```
 
 **Take back Wrangler's access** when you are done: `npx wrangler logout`. The next update asks you to sign in again.
