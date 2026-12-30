@@ -54,6 +54,13 @@ Needs an account at Cloudflare; the free plan is enough. A domain there is optio
    - more than 40 requests in 10 seconds from one address
    - block, for 10 seconds
 
+A second front desk beside the first, such as one to try things with, needs a name of its own. Everything in it is separate, but both share the daily
+quota of the account. An update of it needs the same name again. Without the name, the first one is changed.
+
+```powershell
+node C:\src\alan\worker\scripts\setup.mjs --name alan-trial
+```
+
 An update is step 2 again, with the same domain. The owner, the rooms and the devices stay. **An Alan and a front desk with
 different formats do not talk to each other**, so both change on the same day.
 
@@ -107,7 +114,7 @@ Worker's logs are switched off. A device is never forgotten; the Worker stops at
 | `src/crypto.ts` | Strict Ed25519 on top of WebCrypto |
 | `src/limits.ts` | All limits in one place |
 | `src/page.ts` | The page behind links |
-| `scripts/setup.mjs`, `scripts/link.mjs` | Setting up and updating, and the setup link |
+| `scripts/setup.mjs`, `scripts/options.mjs`, `scripts/link.mjs` | Setting up and updating, what it was asked to do, and the setup link |
 
 There is one object for everything, not one per room: one connection serves several rooms and can live in one object only, and blocks concern
 all rooms. All waiting (reading, checking signatures) comes before a change, and the change itself never waits, so two requests
