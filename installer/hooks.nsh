@@ -1,4 +1,5 @@
-; What Alan's installer does besides Tauri's own: the service, the network driver, the certificate and alan:// links.
+; What Alan's installer does besides Tauri's own: the service, the network driver, the certificate, alan:// links
+; and files that end in .alan.
 ; The work with admin rights is in alan-service.exe (service\src\setup.rs).
 ;
 ; Both programs here run with admin rights, so they never touch a folder that the user can write to: he, or a program
@@ -52,6 +53,20 @@ Var AlanStopped
 Var AlanMade
 Var AlanMadeHigh
 
+; Tauri makes Alan the program for .alan files, and keeps what was there before in "Alan.Code_backup". It also does so when Alan
+; is there already, and then the backup is Alan himself. So what was there is read first, and written back afterwards.
+!define ALAN_ENDING "Software\Classes\.alan"
+!define ALAN_CLASS "Alan.Code"
+; The program that .alan files belong to if that is not Alan, else empty.
+Var AlanOther
+
+!macro ALAN_READ_ENDING
+  ReadRegStr $AlanOther HKLM "${ALAN_ENDING}" ""
+  ${If} $AlanOther == "${ALAN_CLASS}"
+    StrCpy $AlanOther ""
+  ${EndIf}
+!macroend
+
 ; Every end of the installation before all files are there comes here.
 Function .onInstFailed
   ${If} $AlanStopped = 1
@@ -103,6 +118,7 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro ALAN_READ_ENDING
   StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
   ${If} $AlanByHand = 1
     StrCpy $AlanByHand 0
@@ -177,11 +193,18 @@ FunctionEnd
   WriteRegStr HKLM "Software\Classes\alan" "" "URL:Alan"
   WriteRegStr HKLM "Software\Classes\alan" "URL Protocol" ""
   WriteRegStr HKLM "Software\Classes\alan\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+  DeleteRegValue HKLM "${ALAN_ENDING}" "${ALAN_CLASS}_backup"
+  ${If} $AlanOther != ""
+    ; Another program keeps its files. Windows then offers Alan under "Open with".
+    WriteRegStr HKLM "${ALAN_ENDING}" "" "$AlanOther"
+  ${EndIf}
+  WriteRegStr HKLM "${ALAN_ENDING}\OpenWithProgids" "${ALAN_CLASS}" ""
   ; SHCNE_ASSOCCHANGED: Windows otherwise goes on showing the icon of an older version.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro ALAN_READ_ENDING
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   ; The box "Delete the application data" on the first page, or /DELETEAPPDATA
   StrCpy $2 ""
@@ -215,6 +238,16 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Tauri has written an empty text there, also if the files belong to another program.
+  DeleteRegValue HKLM "${ALAN_ENDING}\OpenWithProgids" "${ALAN_CLASS}"
+  DeleteRegKey /ifnosubkeys /ifnovalues HKLM "${ALAN_ENDING}\OpenWithProgids"
+  ${If} $AlanOther != ""
+    WriteRegStr HKLM "${ALAN_ENDING}" "" "$AlanOther"
+  ${Else}
+    DeleteRegValue HKLM "${ALAN_ENDING}" ""
+    DeleteRegKey /ifnosubkeys /ifnovalues HKLM "${ALAN_ENDING}"
+  ${EndIf}
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   DeleteRegKey HKLM "Software\Classes\alan"
   ; Also what only an older version brought.
   Delete "$INSTDIR\alan-service.exe"

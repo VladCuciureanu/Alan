@@ -2,8 +2,8 @@
 Everything of the trial that needs no admin rights: images, certificates, the installer, and a frozen copy of what
 test-trial.ps1 uses. Needs Docker, Rust, Node, `npm ci` in app\ and worker\, and a test CA (crates\pki\README.md).
 
-    C:\src\alan\installer\trial\prepare.ps1
-    C:\src\alan\installer\trial\prepare.ps1 -SkipInstaller      keeps the installer that is there
+    installer\trial\prepare.ps1
+    installer\trial\prepare.ps1 -SkipInstaller      keeps the installer that is there
 #>
 param([string] $Out, [string] $Wintun = 'C:\Program Files\Tailscale\wintun.dll', [switch] $SkipInstaller, [switch] $SkipImages)
 $ErrorActionPreference = 'Stop'

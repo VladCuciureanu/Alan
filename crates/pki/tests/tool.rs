@@ -107,7 +107,7 @@ fn lifetime(x: &X509Certificate, now: OffsetDateTime, days: i64) {
 fn server_certificates() {
     let (temp, ca, now) = setup();
     let authority = load_intermediate(&ca, now).unwrap();
-    let names = ["mygame.alan".to_string(), "minecraft.treehouse.alan".to_string()];
+    let names = ["my-game.alan".to_string(), "minecraft.treehouse.alan".to_string()];
     let mut serials = vec![];
     let mut keys = vec![];
     for _ in 0..20 {
@@ -145,8 +145,8 @@ fn refuses_foreign_names() {
     let authority = load_intermediate(&ca, now).unwrap();
     let out = temp.path().join("out");
     for names in [
-        &["mygame.alan", "example.com"][..],
-        &["mygame.alan", "mygame.alan"],
+        &["my-game.alan", "example.com"][..],
+        &["my-game.alan", "my-game.alan"],
         &["*.alan"],
         &[],
     ] {
@@ -178,7 +178,7 @@ fn intermediate_needs_the_right_root_key() {
     assert!(before == fs::read(ca.join(INTERMEDIATE)).unwrap());
 
     // From the password manager, at another place.
-    let elsewhere = temp.path().join("from a password manager.txt");
+    let elsewhere = temp.path().join("from elsewhere.txt");
     fs::rename(ca.join(ROOT_KEY), &elsewhere).unwrap();
     renew_intermediate(&ca, &elsewhere, now).unwrap();
     assert!(before != fs::read(ca.join(INTERMEDIATE)).unwrap());
@@ -194,7 +194,7 @@ fn nothing_outlasts_its_issuer() {
     let (temp, ca, now) = setup();
     let late = now + Duration::days(700);
     let authority = load_intermediate(&ca, late).unwrap();
-    let names = vec!["mygame.alan".to_string()];
+    let names = vec!["my-game.alan".to_string()];
     let until = issue(&authority, &names, temp.path(), late).unwrap();
     assert_eq!(until, authority.cert.not_after().unwrap());
     // Less than 30 days left, but a new one would end on the same day.
@@ -220,7 +220,7 @@ fn renews_only_what_is_due() {
     let (temp, ca, now) = setup();
     let authority = load_intermediate(&ca, now).unwrap();
     let mut entry = Entry {
-        names: vec!["mygame.alan".into()],
+        names: vec!["my-game.alan".into()],
         out: temp.path().join("m"),
     };
     assert_eq!(due(&authority, &entry, now).unwrap().as_deref(), Some("new"));
@@ -258,7 +258,7 @@ fn list_file() {
     let list = temp.path().join("list.txt");
     let absolute = temp.path().join("with space");
     let good = format!(
-        "\u{feff}# games\r\n\r\nmygame.alan = mygame\r\na.b.alan, c.alan = {}\r\n",
+        "\u{feff}# games\r\n\r\nmy-game.alan = my-game\r\na.b.alan, c.alan = {}\r\n",
         absolute.display()
     );
     fs::write(&list, good).unwrap();
@@ -267,8 +267,8 @@ fn list_file() {
     assert_eq!(
         entries[0],
         Entry {
-            names: vec!["mygame.alan".into()],
-            out: temp.path().join("mygame")
+            names: vec!["my-game.alan".into()],
+            out: temp.path().join("my-game")
         }
     );
     assert_eq!(
@@ -279,8 +279,8 @@ fn list_file() {
         }
     );
     for bad in [
-        "mygame.alan",
-        "mygame.alan =",
+        "my-game.alan",
+        "my-game.alan =",
         "= x",
         "example.com = x",
         "a.alan = x\nb.alan = x",
@@ -294,11 +294,11 @@ fn list_file() {
 fn command_line_and_no_key_in_its_output() {
     let temp = tempfile::tempdir().unwrap();
     let ca = temp.path().join("ca");
-    let out = temp.path().join("mygame");
+    let out = temp.path().join("my-game");
     let list = temp.path().join("list.txt");
     fs::write(
         &list,
-        "mygame.alan = mygame\nminecraft.treehouse.alan = minecraft\n",
+        "my-game.alan = my-game\nminecraft.treehouse.alan = minecraft\n",
     )
     .unwrap();
     let mut seen = String::new();
@@ -319,7 +319,7 @@ fn command_line_and_no_key_in_its_output() {
             "--dir",
             text(&ca),
             "--name",
-            "mygame.alan",
+            "my-game.alan",
             "--out",
             text(&out),
         ],
@@ -366,7 +366,7 @@ fn keys_are_private() {
     let (temp, ca, now) = setup();
     issue(
         &load_intermediate(&ca, now).unwrap(),
-        &["mygame.alan".into()],
+        &["my-game.alan".into()],
         temp.path(),
         now,
     )
@@ -384,7 +384,7 @@ fn keys_are_private() {
     fs::write(&server, "older file that everybody may read").unwrap();
     issue(
         &load_intermediate(&ca, now).unwrap(),
-        &["mygame.alan".into()],
+        &["my-game.alan".into()],
         temp.path(),
         now,
     )

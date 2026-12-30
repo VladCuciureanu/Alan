@@ -20,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 
 /// Of two providers. Both have to see the same address, or others would not reach it either.
 const SERVERS: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
-/// the provider forgets a port after 10 to 15 seconds of silence (measured 2026-12-29), others after 30 or more.
+/// One provider forgets a port after 10 to 15 seconds of silence (measured 2026-12-29), others after 30 or more.
 const EVERY: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(1);
 const TRIES: usize = 3;
