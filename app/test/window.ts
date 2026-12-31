@@ -372,9 +372,12 @@ await test('wrong files, large ones and several are refused, and what is in them
 
 await test('a file can be chosen with the keyboard', async () => {
   const page = await window.page({ scenario: 'first-start' })
+  // Early: on a slow PC, the browser would not report the choice yet when Enter is pressed
+  const chosen = page.waitForEvent('filechooser')
   await hello(page)
   await page.focus('.dropHere button')
-  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')])
+  await page.keyboard.press('Enter')
+  const chooser = await chosen
   assert.equal(chooser.isMultiple(), false)
   await chooser.setFiles({ name: 'Vlads front desk.alan', mimeType: '', buffer: Buffer.from(link('pass')) })
   await see(page, 'Join Vlad’s front desk?')
