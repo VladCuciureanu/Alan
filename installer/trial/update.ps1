@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force $copy | Out-Null
 Get-ChildItem $copy -Exclude target | Remove-Item -Recurse -Force
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory "$out\old", "$out\new" | Out-Null
-$names = & git -C $repo -c core.quotePath=false ls-files --cached --others --exclude-standard -- Cargo.toml Cargo.lock app crates service installer
+$names = & git -C $repo -c core.quotePath=false ls-files --cached --others --exclude-standard -- Cargo.toml Cargo.lock LICENSE LICENSE-EXCEPTION.md app crates service installer
 foreach ($name in $names) {
     if (-not (Test-Path -LiteralPath "$repo\$name" -PathType Leaf)) { continue }
     New-Item -ItemType Directory -Force (Split-Path "$copy\$name") | Out-Null
