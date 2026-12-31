@@ -15,7 +15,8 @@ let next: Steps | null = null
 
 function start() {
   next = steps({
-    title: () => t('inviteTitle', { name: clean(app.state!.me.name) }),
+    // As typed: the service reports the new name only a moment later
+    title: () => t('inviteTitle', { name: clean(name.trim()) }),
     lead: 'inviteHelp',
     leave: () => {
       app.welcoming = false
