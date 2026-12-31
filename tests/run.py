@@ -85,7 +85,7 @@ args = sys.argv[1:]
 lab.clean()
 if args == ["clean"]: sys.exit()
 shutil.rmtree(RUN / "nodes", ignore_errors=True); shutil.rmtree(RUN / "caps", ignore_errors=True)
-(RUN / "caps").mkdir(parents=True); (RUN / "worker.log").write_text("")
+(RUN / "caps").mkdir(parents=True); (RUN / "front-desk.log").write_text("")
 for image in () if "--as-built" in args else ("node", "tools", "openttd"):
     lab.build(image, HERE / f"images/{image}.Dockerfile")
 ip = {}

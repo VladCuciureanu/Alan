@@ -1,7 +1,7 @@
 # Alan: front desk
 
 A Cloudflare Worker that stores the signed documents of rooms, registers devices, accepts each invite
-once, and passes changes on to everybody online. It sees ids and no names. `../DESIGN.md` is the contract. Nobody has to trust it: every Alan
+once, and passes changes on to everybody online. It sees ids and no names. `docs/design.md` is the contract. Nobody has to trust it: every Alan
 checks every document again. In Cloudflare and in some file names it is still called "control".
 
 ## Run and test
@@ -9,7 +9,7 @@ checks every document again. In Cloudflare and in some file names it is still ca
 Needs Node 22.19 or newer. Nothing here signs in anywhere; everything runs on this PC.
 
 ```powershell
-Set-Location C:\src\alan\worker
+Set-Location C:\src\alan\front-desk
 npm install
 npm run typecheck
 npm test          # all tests, in Cloudflare's own runtime; vectors.json comes from alan-core, see scripts/vectors.mjs
@@ -40,7 +40,7 @@ Needs an account at Cloudflare; the free plan is enough. A domain there is optio
 2. Sign in and set up, with your own domain or without one:
 
    ```powershell
-   Set-Location C:\src\alan\worker
+   Set-Location C:\src\alan\front-desk
    npx wrangler login
    npm run setup -- desk.example.com
    ```
@@ -58,7 +58,7 @@ A second front desk beside the first, such as one to try things with, needs a na
 quota of the account. An update of it needs the same name again. Without the name, the first one is changed.
 
 ```powershell
-node C:\src\alan\worker\scripts\setup.mjs --name alan-trial
+node C:\src\alan\front-desk\scripts\setup.mjs --name alan-trial
 ```
 
 An update is step 2 again, with the same domain. The owner, the rooms and the devices stay. **An Alan and a front desk with

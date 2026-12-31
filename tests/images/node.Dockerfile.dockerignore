@@ -4,5 +4,5 @@
 !crates/core
 !crates/net
 !crates/pki
-!harness/evil
-harness/evil/target
+!tests/evil
+tests/evil/target

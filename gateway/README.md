@@ -84,7 +84,7 @@ The gateway's address is the one that starts with `10.213.`:
 ## Certificates
 
 Websites open with `https://`, and nobody has to do anything for it. The gateway makes a key at each start, and every player's own Alan certifies
-it on the player's PC, for the names that lead to this gateway. Only that PC trusts the certificate. [DESIGN.md](../DESIGN.md#certificates) has the details.
+it on the player's PC, for the names that lead to this gateway. Only that PC trusts the certificate. [docs/design.md](../docs/design.md#certificates) has the details.
 
 - `alan` ends the encryption of `https://` and speaks plain HTTP with Caddy, inside the container.
 - Both sides need Alan 0.5 or newer. With an older one on either side, games work and `https://` does not.

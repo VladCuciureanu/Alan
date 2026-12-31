@@ -1,4 +1,4 @@
-//! The requests of `DESIGN.md`, "Service pipe".
+//! The requests of `docs/design.md`, "Service pipe".
 
 use alan_core::{
     Id, Refused, RulesChange, Signer,

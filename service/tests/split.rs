@@ -1,6 +1,6 @@
 //! Two whole services, each split in two processes, with the real front desk on this PC:
 //!
-//!     node harness/worker.mjs        (prints when it is ready; anew for each run, as only one can set it up)
+//!     node tests/front-desk.mjs        (prints when it is ready; anew for each run, as only one can set it up)
 //!     ALAN_TEST_CONTROL=http://127.0.0.1:8791 cargo test -p alan-service --test split -- --ignored
 //!
 //! Without admin rights there is no adapter, so they get as far as switching on.
@@ -90,7 +90,7 @@ impl Service {
 }
 
 #[test]
-#[ignore = "needs harness/worker.mjs"]
+#[ignore = "needs tests/front-desk.mjs"]
 fn a_room_is_made_shared_and_ruled_without_its_keys() {
     let mut one = start("one");
     let mut two = start("two");
@@ -98,7 +98,7 @@ fn a_room_is_made_shared_and_ruled_without_its_keys() {
     // Set up with a key that stays in the part with rights.
     let control = std::env::var("ALAN_TEST_CONTROL").unwrap();
     let port = control.rsplit(':').next().unwrap();
-    let link = fs::read_to_string(format!("../harness/run/worker-{port}/setup-link")).unwrap();
+    let link = fs::read_to_string(format!("../tests/run/front-desk-{port}/setup-link")).unwrap();
     let added = one.done(json!({"do": "add_desk", "code": link}));
     let backup = Code::parse(added["backup"].as_str().unwrap()).unwrap();
     assert!(matches!(backup, Code::OwnerBackup { .. }));

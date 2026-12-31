@@ -33,7 +33,7 @@ jobs:
         run: |
           $version = [regex]::Match([IO.File]::ReadAllText("$PWD\Cargo.toml"), '(?m)^version = "(.+)"').Groups[1].Value
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, and Cargo.toml says $version" }
-          if (-not (Test-Path installer\alan-update.key.pub)) { throw 'installer\alan-update.key.pub is missing, see installer\UPDATES.md' }
+          if (-not (Test-Path installer\alan-update.key.pub)) { throw 'installer\alan-update.key.pub is missing, see docs\updates.md' }
       - run: rustup toolchain install $env:RUST --profile minimal && rustup default $env:RUST
         shell: pwsh
       - run: npm ci

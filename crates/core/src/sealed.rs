@@ -1,4 +1,4 @@
-//! What only the members of a room can read. `DESIGN.md`, "What the front desk cannot read", describes the bytes.
+//! What only the members of a room can read. `docs/design.md`, "What the front desk cannot read", describes the bytes.
 //!
 //! HPKE and AES-GCM do the work; this only says what goes in.
 

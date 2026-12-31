@@ -5,7 +5,7 @@
 //!
 //! The downloaded file lies where every program of the user can change it. So after the click the installed Alan runs once
 //! more with admin rights, copies the file to a folder that only administrators can write to, checks that copy, and
-//! starts it. `installer/UPDATES.md` has the whole way.
+//! starts it. `docs/updates.md` has the whole way.
 
 use std::ffi::OsString;
 use std::io::Read;

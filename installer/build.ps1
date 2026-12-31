@@ -4,7 +4,7 @@ Builds Alan's installer for Windows. From the root of the repository:
     installer\build.ps1 -Wintun <wintun.dll> -UpdateList https://... -UpdateKey <file>.pub
 
 The result knows no front desk and brings no certificate. Without -UpdateList and -UpdateKey this Alan never updates himself;
-UPDATES.md explains both. wintun.dll for amd64 is in the zip from https://www.wintun.net.
+docs/updates.md explains both. wintun.dll for amd64 is in the zip from https://www.wintun.net.
 
 Needs Rust, Node, and `npm ci` done in app\. Tauri would download NSIS where it is missing; this stops before that,
 unless -AllowDownload is given.

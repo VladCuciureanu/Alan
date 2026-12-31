@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline'
 import type { Page } from 'playwright-core'
 import { choose } from './browser.ts'
 // @ts-expect-error: a plain script of the front desk
-import { newSetup, setupLink, waitForDesk } from '../../worker/scripts/link.mjs'
+import { newSetup, setupLink, waitForDesk } from '../../front-desk/scripts/link.mjs'
 import { data, freePort, look, run, stop, target, tidy, wait } from './program.ts'
 
 const alan = `${target}/debug/alan.exe`
@@ -29,7 +29,7 @@ const says = (child: ChildProcess, text: RegExp) =>
 
 /** A copy, because wrangler writes next to its settings. Answers with the link that makes somebody its owner. */
 async function startWorker(): Promise<string> {
-  const [from, to] = [resolve('../worker'), join(data, 'worker')]
+  const [from, to] = [resolve('../front-desk'), join(data, 'front-desk')]
   mkdirSync(to)
   for (const part of ['src', 'wrangler.jsonc', 'tsconfig.json']) cpSync(join(from, part), join(to, part), { recursive: true })
   const { port } = new URL(control)

@@ -4,7 +4,7 @@ Signs a finished installer and writes the version list, for a release that Alan 
     installer\release.ps1 -Installer target\installer\Alan_0.4.0_x64-setup.exe `
         -PrivateKey <file> -UpdateKey <file>.pub -Out <new folder>
 
-The file that build.ps1 wrote beside the installer must still be there. Asks for the password of the private key. Uploads nothing: UPDATES.md says what to do with the folder. Needs `npm ci`
+The file that build.ps1 wrote beside the installer must still be there. Asks for the password of the private key. Uploads nothing: docs/updates.md says what to do with the folder. Needs `npm ci`
 done in app\.
 #>
 param(

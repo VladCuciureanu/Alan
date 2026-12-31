@@ -1,6 +1,6 @@
 import type { Kind } from './code.ts'
 
-/** What the service says; the contract is in DESIGN.md, "Service pipe". Optional fields are not in it yet. */
+/** What the service says; the contract is in docs/design.md, "Service pipe". Optional fields are not in it yet. */
 
 export type Power = 'off' | 'starting' | 'on' | 'stopping'
 export type Who = 'owner' | 'admins' | 'members'

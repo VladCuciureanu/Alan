@@ -48,27 +48,27 @@ class Lab:
 
     def __init__(self, prefix, run, port, network, tools):
         self.prefix, self.run, self.port, self.network = prefix, run, port, network
-        self.control, self.worker = f"http://127.0.0.1:{port}", None
+        self.control, self.desk_process = f"http://127.0.0.1:{port}", None
         # Mounts for the containers with tools
         self.tools = [x for source, to in tools.items() for x in ("-v", f"{source}:{to}:ro")]
 
     # The front desk
 
     def start_desk(self, keep=False):
-        with open(self.run / "worker.log", "a") as log:
-            self.worker = subprocess.Popen(["node", str(HERE / "worker.mjs"), str(self.port)], env={**os.environ, "KEEP": "1" if keep else ""},
+        with open(self.run / "front-desk.log", "a") as log:
+            self.desk_process = subprocess.Popen(["node", str(HERE / "front-desk.mjs"), str(self.port)], env={**os.environ, "KEEP": "1" if keep else ""},
                                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        link = HERE / f"run/worker-{self.port}/setup-link"
-        if not until(90, lambda: "Setup link" in (self.run / "worker.log").read_text(encoding="utf-8", errors="replace")) or not link.exists():
-            raise SystemExit("the front desk does not start: see worker.log")
+        link = HERE / f"run/front-desk-{self.port}/setup-link"
+        if not until(90, lambda: "Setup link" in (self.run / "front-desk.log").read_text(encoding="utf-8", errors="replace")) or not link.exists():
+            raise SystemExit("the front desk does not start: see front-desk.log")
         return link.read_text()
 
     def stop_desk(self):
-        if self.worker is None: return
-        if os.name == "nt": sh("taskkill", "/T", "/F", "/PID", self.worker.pid, ok=False)
-        else: self.worker.terminate()
-        self.worker.wait()
-        self.worker = None
+        if self.desk_process is None: return
+        if os.name == "nt": sh("taskkill", "/T", "/F", "/PID", self.desk_process.pid, ok=False)
+        else: self.desk_process.terminate()
+        self.desk_process.wait()
+        self.desk_process = None
 
     # Containers
 
