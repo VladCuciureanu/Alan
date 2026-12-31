@@ -71,25 +71,25 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: worker/package-lock.json
+          cache-dependency-path: front-desk/package-lock.json
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
-        working-directory: worker
+        working-directory: front-desk
       - run: npm run typecheck
-        working-directory: worker
+        working-directory: front-desk
       - run: npm test
-        working-directory: worker
+        working-directory: front-desk
       - name: Devices and two real front desks together
         env:
           ALAN_TEST_CONTROL: http://127.0.0.1:8791
           ALAN_TEST_CONTROL_2: http://127.0.0.1:8792
           WRANGLER_SEND_METRICS: 'false'
         run: |
-          cargo test -p alan-net --test worker --locked --no-run
-          node harness/worker.mjs 8791 > one.log 2>&1 &
-          node harness/worker.mjs 8792 > two.log 2>&1 &
+          cargo test -p alan-net --test front_desk --locked --no-run
+          node tests/front-desk.mjs 8791 > one.log 2>&1 &
+          node tests/front-desk.mjs 8792 > two.log 2>&1 &
           for log in one.log two.log; do
             timeout 120 sh -c "until grep -q 'Setup link' $log; do sleep 1; done" || { cat $log; exit 1; }
           done
-          cargo test -p alan-net --test worker --locked -- --include-ignored
+          cargo test -p alan-net --test front_desk --locked -- --include-ignored

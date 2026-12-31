@@ -1,4 +1,4 @@
-//! The content of every type of document. A room's documents are described in `DESIGN.md`, "Documents".
+//! The content of every type of document. A room's documents are described in `docs/design.md`, "Documents".
 
 use std::{
     collections::{BTreeMap, BTreeSet},

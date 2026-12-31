@@ -12,7 +12,7 @@ room `den` are only one and the private service.
 import concurrent.futures, json, pathlib, re, shutil, socket, subprocess, sys, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "harness"))
+sys.path.insert(0, str(HERE.parent / "tests"))
 from lab import Lab, check, docker, end, report, sh, until
 
 RUN = HERE / "run"
@@ -117,7 +117,7 @@ def comes_back(g, was, condition):
 
 def build():
     lab.build("gateway", HERE / "Dockerfile")
-    for image in "node", "tools": lab.build(image, HERE.parent / f"harness/images/{image}.Dockerfile")
+    for image in "node", "tools": lab.build(image, HERE.parent / f"tests/images/{image}.Dockerfile")
     for image in "browser", "taken": lab.build(image, HERE / f"test/{image}.Dockerfile", HERE / "test")
 
 

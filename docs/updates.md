@@ -86,7 +86,7 @@ The first Alan with updates has to be installed by hand. Older ones do not know 
 in `app` tries the texts. `test-release.ps1 -Installer <file>` tries the release tool with throwaway keys. `test-admin.ps1` installs, uses and removes Alan in a
 VM and compares Windows before and after; its first lines say how.
 
-What only a real installation shows, in a VM ([outside](outside/README.md) makes one). This builds two versions, the present one and the next, with a key
+What only a real installation shows, in a VM ([outside](../installer/outside/README.md) makes one). This builds two versions, the present one and the next, with a key
 that is deleted afterwards, and installs nothing:
 
 ```powershell

@@ -1,4 +1,4 @@
-//! A dishonest member, for the harness only. It speaks Alan's protocol with its own key, but has no filter at all:
+//! A dishonest member, for the tests only. It speaks Alan's protocol with its own key, but has no filter at all:
 //! what its system puts into the adapter goes out as it is, and everything that arrives is taken. It claims all rooms,
 //! shows the documents it has, dials everybody in them and never gives up. So a packet that does not arrive was
 //! stopped by the receiver, not by the sender's good manners.

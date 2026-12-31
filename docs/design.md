@@ -10,8 +10,8 @@ This file fixes the interfaces between the parts. Whoever changes a format chang
     service/         Windows service around alan-net
     app/             Tauri window
     gateway/         container files
-    worker/          the front desk, a Cloudflare Worker. Its deployment and its object keep the old name "control"
-    harness/         tests with several containers
+    front-desk/      the front desk, a Cloudflare Worker. Its deployment and its object keep the old name "control"
+    tests/           tests with several containers
 
 ## Keys and envelopes
 
@@ -210,7 +210,7 @@ can make Alan connect to an address of their choice.
 
 ## Front desk
 
-The service that keeps the newest signed documents of each room and passes them on; `worker/` is one for Cloudflare. It never needs to be trusted: every Alan checks
+The service that keeps the newest signed documents of each room and passes them on; `front-desk/` is one for Cloudflare. It never needs to be trusted: every Alan checks
 every document again. A room is at exactly one front desk. One Alan can use several at once, each with a connection of its own; if one does
 not answer, the rooms of the others go on, and in its own rooms friends still play, while invites and changes wait.
 
@@ -348,7 +348,7 @@ word, in a list of 2048 that never changes. They are for the eye only: no progra
 **Setting up.** `SETUP` is a setting of the deployment: public setup key, a dot, and the Unix time when it ends, at most one hour after it was made. The script that deploys the
 front desk makes the pair on the hoster's PC, gives the front desk only the public half, waits until `GET /v1/desk` names that key, and prints the setup link. So nobody else can become the
 owner by being first at the address. A front desk that has an owner ignores `SETUP` for good; one without an owner answers `not_allowed` to everybody
-else. Who has the owner's backup code can add a device to `owners`. The script is `npm run setup` in `worker/`, which also updates a front desk.
+else. Who has the owner's backup code can add a device to `owners`. The script is `npm run setup` in `front-desk/`, which also updates a front desk.
 
 If the answer to `setup` gets lost, the same link works again on that PC and finds out whether it was done. The backup code is kept in memory until it is shown; if Alan ends before
 that, `add_desk` answers without `backup`.

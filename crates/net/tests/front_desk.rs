@@ -1,9 +1,9 @@
 //! Whole daemons with the real front desk, started on this PC, and a second one:
 //!
-//!     node harness/worker.mjs        (prints when it is ready)
-//!     node harness/worker.mjs 8792
+//!     node tests/front-desk.mjs        (prints when it is ready)
+//!     node tests/front-desk.mjs 8792
 //!     ALAN_TEST_CONTROL=http://127.0.0.1:8791 ALAN_TEST_CONTROL_2=http://127.0.0.1:8792 \
-//!         cargo test -p alan-net --test worker -- --ignored
+//!         cargo test -p alan-net --test front_desk -- --ignored
 //!
 //! Start them anew for each run: they allow each device and each address only so many requests.
 
@@ -79,14 +79,14 @@ async fn creator(world: &World, n: u8) -> Device {
     creator
 }
 
-/// As `harness/worker.mjs` has written it, and the key of the front desk.
+/// As `tests/front-desk.mjs` has written it, and the key of the front desk.
 fn setup_link(world: &World) -> (String, Id) {
     let real = match world.desk.as_str() {
         second if Ok(second.into()) == std::env::var("ALAN_TEST_CONTROL_2") => second.to_string(),
         _ => std::env::var("ALAN_TEST_CONTROL").unwrap(),
     };
     let port = real.rsplit(':').next().unwrap();
-    let link = std::fs::read_to_string(format!("../../harness/run/worker-{port}/setup-link")).unwrap();
+    let link = std::fs::read_to_string(format!("../../tests/run/front-desk-{port}/setup-link")).unwrap();
     (over(world, &link), Code::parse(&link).unwrap().desk().id)
 }
 
@@ -743,7 +743,7 @@ async fn the_front_desk_sees_no_name() {
 
     let mut kept = Vec::new();
     let mut folders = vec![std::path::PathBuf::from(format!(
-        "../../harness/run/worker-{port}"
+        "../../tests/run/front-desk-{port}"
     ))];
     while let Some(folder) = folders.pop() {
         for file in std::fs::read_dir(folder).unwrap() {

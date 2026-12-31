@@ -1,5 +1,5 @@
 //! Alan's network: everything around `alan-core` that talks to the system, to other devices and to the front
-//! desks. `DESIGN.md` is the contract.
+//! desks. `docs/design.md` is the contract.
 
 pub mod adapter;
 pub mod book;

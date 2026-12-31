@@ -1,4 +1,4 @@
-//! What the window shows, as in `DESIGN.md`, "Service pipe".
+//! What the window shows, as in `docs/design.md`, "Service pipe".
 
 use std::collections::BTreeMap;
 

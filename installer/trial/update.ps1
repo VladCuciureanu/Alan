@@ -1,6 +1,6 @@
 <#
 Makes two installers for trying an update in a VM: this version, and the same as the next one. Everything is made in a copy under
-target\update-trial, with an update key that exists only there. Nothing is installed. ..\UPDATES.md has the steps in the VM.
+target\update-trial, with an update key that exists only there. Nothing is installed. docs/updates.md has the steps in the VM.
 
     installer\trial\update.ps1 -Build @{ Wintun = '<wintun.dll>' }
 

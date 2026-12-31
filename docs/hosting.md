@@ -54,7 +54,7 @@ purpose; then the same happens, until the next day.
 
 ### 2. Deploy
 
-"Deploy" means: copy the program to Cloudflare and start it there. In the unpacked folder, open the folder `worker`, click with the right mouse button on
+"Deploy" means: copy the program to Cloudflare and start it there. In the unpacked folder, open the folder `front-desk`, click with the right mouse button on
 an empty place, and choose **Open in Terminal**. Type these lines, each followed by Enter:
 
 ```powershell
@@ -115,7 +115,7 @@ If only people with a pass should get in, switch off that invites let new device
 "Front desk" shows rooms and devices, with three words instead of a name.
 
 **Update:** when a new version of Alan says so in its release notes, download its source as in step 1.5, and run the same three commands in its
-folder `worker`. If you changed `wrangler.jsonc`, make the same changes in the new one first: another address or name there makes a second, empty front desk. Rooms and
+folder `front-desk`. If you changed `wrangler.jsonc`, make the same changes in the new one first: another address or name there makes a second, empty front desk. Rooms and
 owner stay. Sometimes an old Alan and a new front desk do not understand each other; then friends see "Please update Alan".
 
 **Use your own domain,** if you have one at Cloudflare. Decide this before the first deployment, because the address is part of every invite. Then run this
@@ -140,7 +140,7 @@ npm run setup -- desk.example.com
 This ends all rooms on it, for everybody, and cannot be undone. Tell your friends first. Those who know each other can still play for up to a month, until
 their lists run out, but nobody new can join.
 
-In the folder `worker`:
+In the folder `front-desk`:
 
 ```powershell
 npx wrangler delete

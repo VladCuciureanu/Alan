@@ -16,7 +16,7 @@ game's website can open under a name such as `https://my-game.treehouse.alan`. O
 4. Press the power button. Off, closed or restarted means not connected.
 
 **You want to invite friends:** a group needs one *front desk*, a small service on a free Cloudflare account that keeps the lists of who is in
-which room. Join a friend's with a pass, or [host your own](HOSTING.md). Then create a room and send each friend an
+which room. Join a friend's with a pass, or [host your own](docs/hosting.md). Then create a room and send each friend an
 invite. Playing itself does not go through the front desk.
 
 ## Use
@@ -49,7 +49,7 @@ Found a hole? [SECURITY.md](SECURITY.md) says how to report it without telling e
 
 ## Build
 
-Needs Rust, Node 22.19 or newer, and `wintun.dll` for amd64 from [its makers](https://www.wintun.net). In PowerShell, in the root of the repository:
+Needs Rust, Node 22.19 or newer, and `wintun.dll` for amd64 from [its makers](https://www.wintun.net). In this folder:
 
 ```powershell
 npm ci --prefix app
@@ -57,18 +57,18 @@ installer\build.ps1 -Wintun <path of wintun.dll> -AllowDownload
 ```
 
 The installer is then in `target\installer`. `-AllowDownload` lets the build fetch NSIS, the program that makes it.
-Tests: `cargo test --workspace`, and `npm ci` and `npm test` in `worker`.
+Tests: `cargo test --workspace`, and `npm ci` and `npm test` in `front-desk`.
 
 ## Read more
 
 | Page or folder | About |
 |---|---|
-| [HOSTING.md](HOSTING.md) | Host a front desk |
+| [docs/hosting.md](docs/hosting.md) | Host a front desk |
 | [gateway/](gateway/README.md) | Put a game or website from Docker into a room |
-| [DESIGN.md](DESIGN.md) | The exact contract between the parts: keys, documents, messages |
-| [installer/UPDATES.md](installer/UPDATES.md) | Releases, and how updates are checked |
+| [docs/design.md](docs/design.md) | The exact contract between the parts: keys, documents, messages |
+| [docs/updates.md](docs/updates.md) | Releases, and how updates are checked |
 | `crates/`, `service/`, `app/` | Rooms and network, the Windows service, the window |
-| `worker/` | The front desk |
+| `front-desk/`, `tests/` | The front desk, tests with containers |
 
 ## Credits
 

@@ -256,7 +256,7 @@ function Start-Desk {
     Set-Hosts "$deskAddress $deskName # alan-trial"
     $script:desk = Start-Process "$PSScriptRoot\node.exe" "`"$PSScriptRoot\trial\desk.mjs`" $deskAddress https://$deskName" -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput "$Log.desk" -RedirectStandardError "$Log.desk-errors"
-    $link = "$PSScriptRoot\harness\run\worker-8787\setup-link"
+    $link = "$PSScriptRoot\tests\run\front-desk-8787\setup-link"
     Check 'the front desk runs' { [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; (Test-Path $link) -and (Invoke-RestMethod "https://$deskName/v1/desk" -TimeoutSec 5).desk } 90
     [IO.File]::ReadAllText($link).Trim()
 }
@@ -316,7 +316,7 @@ function Remove-Everything {
     foreach ($place in $program, $state, 'HKLM:\SOFTWARE\Classes\alan', 'HKLM:\SOFTWARE\Alan', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Alan') {
         if (Test-Path -LiteralPath $place) { Say "cleaning up: $place"; Remove-Item -LiteralPath $place -Recurse -Force }
     }
-    Remove-Item "$PSScriptRoot\harness\run" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$PSScriptRoot\tests\run" -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # Runs the steps on a PC that has nothing of Alan, and afterwards removes everything and compares. Ends the script.

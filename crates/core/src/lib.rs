@@ -1,6 +1,6 @@
 //! What Alan decides, without I/O and without a clock: the caller passes bytes and the time.
 //!
-//! Wall-clock times are Unix seconds. `DESIGN.md` is the contract.
+//! Wall-clock times are Unix seconds. `docs/design.md` is the contract.
 
 pub mod addresses;
 mod builders;

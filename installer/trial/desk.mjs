@@ -16,4 +16,4 @@ createServer(options, (from) => {
     a.on('error', () => b.destroy()).on('close', () => b.destroy())
   }
 }).on('tlsClientError', (error) => console.log('tls', error.message)).listen(443, ip)
-await import('../harness/worker.mjs')
+await import('../tests/front-desk.mjs')
