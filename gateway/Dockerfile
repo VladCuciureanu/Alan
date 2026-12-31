@@ -1,5 +1,5 @@
 # Context: the folder above gateway/. The network program, a small web proxy, and the guard that starts both.
-FROM rust:1.99-slim-trixie AS build
+FROM rust:1.100-slim-trixie AS build
 WORKDIR /w
 COPY Cargo.toml Cargo.lock ./
 COPY crates/core crates/core
