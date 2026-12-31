@@ -45,11 +45,26 @@ pub fn certify(authority: &Authority, key: &[u8], names: &[String]) -> Result<Ve
 }
 
 /// An authority in a folder that belongs to this process, for servers and tests. Whoever wants to use it must trust `authority.crt`.
-pub struct AuthorityFiles(pub PathBuf);
+pub struct AuthorityFiles {
+    folder: PathBuf,
+    /// Two friends at once must not make two authorities.
+    one_at_a_time: Mutex<()>,
+}
 
 impl AuthorityFiles {
+    pub fn new(folder: PathBuf) -> Self {
+        AuthorityFiles {
+            folder,
+            one_at_a_time: Mutex::default(),
+        }
+    }
+
     fn load(&self) -> Result<Authority> {
-        let (root, secret) = (self.0.join("authority.crt"), self.0.join("authority.key"));
+        let _alone = lock(&self.one_at_a_time);
+        let (root, secret) = (
+            self.folder.join("authority.crt"),
+            self.folder.join("authority.key"),
+        );
         if root.exists() && secret.exists() {
             let known = Authority::from_pem(&fs::read_to_string(&root)?, &fs::read_to_string(&secret)?)?;
             if !known.ends_soon(OffsetDateTime::now_utc()) {
@@ -127,5 +142,27 @@ impl Site {
             }
         };
         tokio::time::timeout(PATIENCE, search).await.ok().flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn friends_at_once_get_certificates_of_one_authority() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = AuthorityFiles::new(folder.path().into());
+        let key = SiteKey::new().unwrap().public();
+        let start = std::sync::Barrier::new(8);
+        let ask = || {
+            start.wait();
+            files.certify(&key, &["shop.treehouse.alan".into()]).unwrap()[1].clone()
+        };
+        let made: Vec<_> = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..8).map(|_| scope.spawn(ask)).collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect()
+        });
+        assert!(made.iter().all(|issuer| *issuer == made[0]));
     }
 }

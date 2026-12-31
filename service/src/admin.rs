@@ -303,7 +303,7 @@ mod tests {
         let path = format!(r"\\.\pipe\alan-test-admin-{}", std::process::id());
         let _server = ServerOptions::new().create(&path).unwrap();
         let client = ClientOptions::new().open(&path).unwrap();
-        if std::env::var_os("ALAN_TEST_ELEVATED").is_none() {
+        if !crate::win::tests_are_elevated() {
             assert!(!is_owned_by_system(&client).unwrap());
         }
     }

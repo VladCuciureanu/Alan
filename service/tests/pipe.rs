@@ -102,7 +102,7 @@ fn it_answers_its_user_and_ends_when_nobody_is_left() {
     assert!(left.elapsed() > Duration::from_secs(8), "{:?}", left.elapsed());
 }
 
-/// These tests run without admin rights. `ALAN_ALL_ARE_ADMINS` is only in this build.
+/// Shows something only without admin rights, see `tests_are_elevated`. `ALAN_ALL_ARE_ADMINS` is only in this build.
 #[test]
 fn an_ordinary_program_cannot_use_an_owner_key() {
     const SECURITY_IDENTIFICATION: u32 = 0x1_0000;
@@ -125,8 +125,10 @@ fn an_ordinary_program_cannot_use_an_owner_key() {
         serde_json::from_str::<Value>(&line).unwrap()["error"].clone()
     };
     let service = start("admin");
-    assert_eq!(ask(&service, None), "needs_admin");
-    assert_eq!(ask(&service, Some(SECURITY_IDENTIFICATION)), "needs_admin");
+    if std::env::var_os("ALAN_TEST_ELEVATED").is_none() {
+        assert_eq!(ask(&service, None), "needs_admin");
+        assert_eq!(ask(&service, Some(SECURITY_IDENTIFICATION)), "needs_admin");
+    }
 
     let state = tempfile::tempdir().unwrap();
     let pipe = format!("{}-all", service.pipe);

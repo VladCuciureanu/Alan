@@ -164,3 +164,9 @@ pub fn this_user() -> Result<String> {
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
     account_of(Handle(token).0)
 }
+
+/// Tests mostly run as an ordinary user, but GitHub's machines give admin rights to everything.
+#[cfg(test)]
+pub fn tests_are_elevated() -> bool {
+    std::env::var_os("ALAN_TEST_ELEVATED").is_some()
+}

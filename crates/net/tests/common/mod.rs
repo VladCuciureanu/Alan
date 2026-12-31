@@ -146,7 +146,7 @@ impl World {
             names: Box::new(NoSystemNames),
             firewall: Box::new(firewall.clone()),
             https: Https {
-                certifier: Some(Arc::new(AuthorityFiles(folder.path().into()))),
+                certifier: Some(Arc::new(AuthorityFiles::new(folder.path().into()))),
                 site: Some(site.clone()),
             },
             persistent: false,

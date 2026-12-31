@@ -225,7 +225,7 @@ async fn main() -> Result<()> {
             #[cfg(not(debug_assertions))]
             let all_are_admins = false;
             let https = Https {
-                certifier: Some(Arc::new(AuthorityFiles(device.state.clone()))),
+                certifier: Some(Arc::new(AuthorityFiles::new(device.state.clone()))),
                 site: None,
             };
             let daemon = Daemon::new(options(device, Some(port), on, https)?)?;
