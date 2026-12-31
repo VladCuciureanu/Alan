@@ -40,6 +40,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --features custom-protocol --locked -- -D warnings
       - run: cargo test --workspace --features custom-protocol --locked --no-fail-fast
+        env:
+          # Everything here runs with admin rights, so a few tests look at less than on a PC.
+          ALAN_TEST_ELEVATED: '1'
       - name: Try the window in Edge
         run: npm run test:window
         working-directory: app

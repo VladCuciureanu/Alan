@@ -76,7 +76,7 @@ mod tests {
         unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token) }.is_err()
     }
 
-    /// The tests run without admin rights, so another group shows that the question itself works.
+    /// The tests mostly run without admin rights, so another group shows that the question itself works.
     #[tokio::test]
     async fn the_groups_of_the_client_are_asked() {
         let path = format!(r"\\.\pipe\alan-test-client-{}", std::process::id());
@@ -86,7 +86,7 @@ mod tests {
         server.connect().await.unwrap();
         assert!(has_group(&server, WinAuthenticatedUserSid).unwrap());
         assert!(!has_group(&server, WinLocalSystemSid).unwrap());
-        assert!(!is_admin(&server));
+        assert_eq!(is_admin(&server), crate::win::tests_are_elevated());
         assert!(not_impersonating());
     }
 

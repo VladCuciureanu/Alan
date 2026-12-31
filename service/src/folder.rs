@@ -205,12 +205,20 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::win::this_user;
+
+    /// As Windows writes this account in access rights.
+    fn this_user() -> String {
+        let me = crate::win::this_user().unwrap();
+        match me.starts_with("S-1-5-21-") && me.ends_with("-500") {
+            true => "LA".into(),
+            false => me,
+        }
+    }
 
     #[test]
     fn a_new_folder_is_closed_from_the_start() {
         let dir = tempfile::tempdir().unwrap();
-        let me = this_user().unwrap();
+        let me = this_user();
         let trusted = [me.as_str()];
         let trusted = Trusted(&trusted);
         let path = dir.path().join("Alan");
@@ -236,13 +244,14 @@ mod tests {
     #[test]
     fn a_planted_folder_or_link_is_moved_aside() {
         let dir = tempfile::tempdir().unwrap();
-        let me = this_user().unwrap();
+        let me = this_user();
         // For this test, whoever runs it is the stranger: only SYSTEM is trusted as an owner.
         let path = dir.path().join("Alan");
         fs::create_dir(&path).unwrap();
         fs::write(path.join("device.key"), "planted").unwrap();
-        assert_eq!(look_at(&path, &SYSTEM).unwrap(), Found::Planted);
-        delete(&path, &SYSTEM).unwrap();
+        let system = Trusted(&["SY"]);
+        assert_eq!(look_at(&path, &system).unwrap(), Found::Planted);
+        delete(&path, &system).unwrap();
         assert!(path.exists(), "what is not ours is not deleted");
 
         // A junction needs no rights. Its target must stay untouched.
@@ -282,7 +291,7 @@ mod tests {
     #[test]
     fn many_planted_folders_do_not_get_in_the_way() {
         let dir = tempfile::tempdir().unwrap();
-        let me = this_user().unwrap();
+        let me = this_user();
         let trusted = [me.as_str()];
         let trusted = Trusted(&trusted);
         let path = dir.path().join("Alan");
@@ -308,8 +317,9 @@ mod tests {
     #[test]
     fn a_folder_that_was_opened_to_others_is_refused_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        let me = this_user().unwrap();
-        let trusted = [me.as_str()];
+        let me = this_user();
+        // With admin rights, new folders belong to the administrators.
+        let trusted = [me.as_str(), "BA"];
         let trusted = Trusted(&trusted);
         let path = dir.path().join("Alan");
         fs::create_dir(&path).unwrap(); // inherits the rights of the folder above

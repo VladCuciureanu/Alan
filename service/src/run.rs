@@ -291,8 +291,11 @@ mod tests {
                 .create_with_security_attributes_raw(&path, (&raw mut attributes).cast())
         }
         .unwrap();
-        let another = ServerOptions::new().create(&path);
-        assert_eq!(another.unwrap_err().raw_os_error(), Some(5));
+        // Administrators may.
+        if !crate::win::tests_are_elevated() {
+            let another = ServerOptions::new().create(&path);
+            assert_eq!(another.unwrap_err().raw_os_error(), Some(5));
+        }
         let mut open = std::fs::OpenOptions::new();
         open.access_mode(0x12_019b).open(&path).unwrap();
     }
