@@ -166,6 +166,7 @@ const hello = async (page: Page, next = 'Next') => {
   await page.fill('#myName', 'Sorin')
   await button(page, next).click()
   await page.waitForFunction(() => document.activeElement?.id === 'code')
+  assert.match((await page.textContent('.hello h1'))!, /Sorin/)
 }
 const give = async (page: Page, text: string, next = 'Next') => {
   await page.fill('#code', text)
