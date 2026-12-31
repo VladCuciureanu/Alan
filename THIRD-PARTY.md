@@ -1,24 +1,24 @@
 # Work by others in Alan
 
 Everything in the installer that others made. Written by `node installer/third-party.mjs`; do not change it by hand. The installer puts the texts of
-the licences beside the program, as `THIRD-PARTY.txt`.
+the licenses beside the program, as `THIRD-PARTY.txt`.
 
-| Part | What it is | Licence |
+| Part | What it is | License |
 |---|---|---|
-| Wintun | the network driver, `wintun.dll`, unchanged and signed by WireGuard LLC | its makers' [own licence for the finished file](https://git.zx2c4.com/wintun/plain/prebuilt-binaries-license.txt) |
+| Wintun | the network driver, `wintun.dll`, unchanged and signed by WireGuard LLC | its makers' [own license for the finished file](https://git.zx2c4.com/wintun/plain/prebuilt-binaries-license.txt) |
 | NSIS | the program that installs, from Tauri | [zlib/libpng, and CPL-1.0 with an exception for its LZMA part](https://nsis.sourceforge.io/License) |
 | nsis_tauri_utils | a helper of that program | [MIT or Apache-2.0](https://github.com/tauri-apps/nsis-tauri-utils) |
-| Microsoft WebView2 loader | linked into `Alan.exe`. WebView2 itself is part of Windows and is not in the installer | [Microsoft's BSD-style licence](https://www.nuget.org/packages/Microsoft.Web.WebView2) |
+| Microsoft WebView2 loader | linked into `Alan.exe`. WebView2 itself is part of Windows and is not in the installer | [Microsoft's BSD-style license](https://www.nuget.org/packages/Microsoft.Web.WebView2) |
 | Rust standard library | linked into both programs | [MIT or Apache-2.0](https://github.com/rust-lang/rust/blob/master/COPYRIGHT) |
 
 **Wintun** is not free software. It may be passed on only unchanged, together with a program that uses it through its public interface, and only for
-lawful purposes. Whoever builds an installer from this repository gets the file from [its makers](https://www.wintun.net) and accepts that licence.
+lawful purposes. Whoever builds an installer from this repository gets the file from [its makers](https://www.wintun.net) and accepts that license.
 
 **MPL-2.0** covers a few of the crates below. They are used unchanged, and their source is at the addresses in the table.
 
 ## Crates and packages
 
-| Name | Version | Licence |
+| Name | Version | License |
 |---|---|---|
 | [@fontsource-variable/hanken-grotesk](https://www.npmjs.com/package/@fontsource-variable/hanken-grotesk) | 6.0.1 | OFL-1.1 |
 | [@tauri-apps/api](https://www.npmjs.com/package/@tauri-apps/api) | 2.13.0 | Apache-2.0 OR MIT |

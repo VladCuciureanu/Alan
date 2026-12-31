@@ -1,6 +1,6 @@
 # Host a front desk
 
-A front desk lets your friends' Alans find out who belongs to which room. This page takes you from nothing to your own, without knowing
+A front desk lets your friends' [Alans](../README.md) find out who belongs to which room. This page takes you from nothing to your own, without knowing
 Cloudflare or a terminal.
 
 **You need this only once for a whole group.** If a friend has one already, ask for a pass instead.
@@ -92,8 +92,8 @@ It saves neither the rooms nor the front desk itself. Each room has a backup cod
 
 Nobody gets in without a pass or an invite.
 
-- **An invite** leads into one room. Whoever is allowed to invite there makes it, and it also lets a new device into the front desk.
-- **A pass** leads to the front desk only. It is for a friend who wants to create rooms, or who gets invites later.
+- An invite leads into one room. Whoever is allowed to invite there makes it, and it also lets a new device into the front desk.
+- A pass leads to the front desk only. It is for a friend who wants to create rooms, or who gets invites later.
 
 To make a pass, open the page **Front desk** in Alan and choose **Invite people**:
 
@@ -129,11 +129,11 @@ npm run setup -- desk.example.com
 
 ## What does not work yet
 
-- **Moving to another address or another Cloudflare account.** Each room is tied to the address and the key of its front desk, and the key cannot be taken out of
+- You cannot move it to another address or another Cloudflare account. Each room is tied to the address and the key of its front desk, and the key cannot be taken out of
   Cloudflare. You would set up a new one, make the rooms anew, and invite everybody again.
-- **Restoring it.** There is no backup of what it stores. If the account or the storage is deleted, every room has to be made anew, also with all backup codes at
+- You cannot restore it. There is no backup of what it stores. If the account or the storage is deleted, every room has to be made anew, also with all backup codes at
   hand.
-- **Hosting it anywhere but at Cloudflare.**
+- It runs at Cloudflare only.
 
 ## Delete it
 

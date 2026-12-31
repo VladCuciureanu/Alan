@@ -20,8 +20,8 @@ A private network for friends with one power button, for Windows. The [README](R
 - Alan is "he" in English texts. Every text of the window exists in English and Romanian.
 - Nothing costs money, for the owner or for friends. Traffic never goes through Cloudflare.
 - Names are always `<name>.<room>.alan`, so that two rooms cannot want the same one.
-- CI runs on GitHub, unlike in most of Vlad's repositories: updates run with admin rights on friends' PCs, so every change is tested.
-- The key that signs updates is only on Vlad's PC, never in GitHub's secrets.
+- CI runs on GitHub, because updates run with admin rights on friends' PCs. Every change is tested.
+- The key that signs updates never goes into the repository or GitHub's secrets: whoever has it can run programs on every friend's PC.
 - After a change of dependencies: `node installer/third-party.mjs`, and commit `THIRD-PARTY.md`. CI fails without it.
 
 ## Traps

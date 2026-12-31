@@ -1,6 +1,6 @@
 # Alan: contract between the parts
 
-This file fixes the interfaces between the parts. Whoever changes a format changes it here as well.
+This file fixes the interfaces between the parts of [Alan](../README.md). Whoever changes a format changes it here as well.
 
 ## Layout
 
@@ -30,10 +30,10 @@ Shared test vectors: `crates/core/tests/vectors.json`, written by the tests of `
 This is format 3. The number stands in every document (`format`), in the hello between devices, and in what an Alan and a front desk
 say to each other first.
 
-- **A lower number** is refused. Nothing older exists any more: rooms from before 2027 are made anew.
-- **A higher number** is refused with `newer_format`, and Alan tells the user "Please update Alan". The number rises only for
+- A lower number is refused. Nothing older exists any more: rooms from before 2027 are made anew.
+- A higher number is refused with `newer_format`, and Alan tells the user "Please update Alan". The number rises only for
   something that an older Alan must not ignore, such as anything that takes a right away.
-- **An unknown field** is ignored by whoever checks, in documents and in all messages. Everything known is checked as before, and
+- An unknown field is ignored by whoever checks, in documents and in all messages. Everything known is checked as before, and
   the text of a payload stays strict: no name twice in one object, no numbers but whole ones from 0 to 2^53-1, no half
   characters. Whoever makes the next version of a document carries over the fields that he does not know, for the room and for each
   member.
@@ -174,11 +174,11 @@ which neither `only` list forbids it. Each side decides for itself; both must ag
   permitted through that room and the port is hosted there.
 - One room is the *LAN room*. Broadcasts and allowed multicast go to its members only, and are accepted only from peers
   permitted through the room where the port is hosted. None is chosen by default if several rooms are on.
-- **Answers** to what this device sent are allowed: TCP, UDP and ping, each for a limited time. After a broadcast from port S to port P, answers
+- Answers to what this device sent are allowed: TCP, UDP and ping, each for a limited time. After a broadcast from port S to port P, answers
   from any member's port P to port S are allowed for 30 seconds.
 - **Never open,** even when somebody hosts them: 135, 137 to 139, 445, 3389, 5985 and 5986.
-- **Broadcasts that stay on the PC:** those to 137, 138, 1900, 3702, 5353 and 5355.
-- **Everything else is dropped:** IPv6, other destinations, unknown protocols, malformed packets, and fragments whose first part was not allowed.
+- Broadcasts to 137, 138, 1900, 3702, 5353 and 5355 stay on the PC.
+- Everything else is dropped: IPv6, other destinations, unknown protocols, malformed packets, and fragments whose first part was not allowed.
   What one peer can make Alan remember has a limit.
 - Multicast: only `224.0.2.60:4445` (Minecraft). Receiving it is allowed only while the LAN room is set and the user has
   switched "find LAN games" on, which also lets the app accept broadcasts to ports that games announce on (list in core).

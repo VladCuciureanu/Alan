@@ -1,6 +1,6 @@
 # Updates
 
-How a new Alan gets to people who have one already, and what you do for it.
+How a new [Alan](../README.md) gets to people who have one already, and what you do for it.
 
 ## What happens
 

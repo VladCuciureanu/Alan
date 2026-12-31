@@ -1,6 +1,6 @@
 # Gateways
 
-A gateway puts one game into one room. It is a container with a device of its own in Alan, and it passes on a fixed
+A gateway puts one game into one room of [Alan](../README.md). It is a container with a device of its own in Alan, and it passes on a fixed
 list of things. It reaches only these, and offers players nothing else.
 
 **A game's gateway belongs to the game's own Docker project.** [GUIDE-FOR-AGENTS.md](GUIDE-FOR-AGENTS.md) has every step for that, with files to
@@ -23,10 +23,10 @@ Datagrams larger than 1122 bytes cross Alan in pieces, and arrive whole or not a
 
 Inside are up to three programs, each as a user of its own:
 
-- **The guard** (`guard.sh`, root) closes the network before anything else starts, creates the network adapter, starts the others, and
+- The guard (`guard.sh`, root) closes the network before anything else starts, creates the network adapter, starts the others, and
   sets the one address that `alan` asks for, if it is in 10.213.0.0/16. It listens on nothing.
-- **`alan gateway`** holds the device's key and talks to the internet. It has no rights over the network.
-- **Caddy**, only if there is a `Caddyfile`, passes on websites. It listens inside the container only, so all players come through Alan, which allows each
+- `alan gateway` holds the device's key and talks to the internet. It has no rights over the network.
+- Caddy, only if there is a `Caddyfile`, passes on websites. It listens inside the container only, so all players come through Alan, which allows each
   of them 64 connections per port. It passes on WebSockets, but no other `Upgrade` and no `CONNECT`.
 
 If one of them ends, all end, and Docker starts the container again. Its files are read-only, and it publishes one UDP port.

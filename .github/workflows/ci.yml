@@ -48,7 +48,7 @@ jobs:
         working-directory: app
         env:
           CHANNEL: msedge
-      - name: The list of licences is up to date
+      - name: The list of licenses is up to date
         shell: bash
         run: node installer/third-party.mjs && git diff --exit-code THIRD-PARTY.md
 

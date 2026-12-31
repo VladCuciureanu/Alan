@@ -33,24 +33,23 @@ In Git Bash, put `MSYS_NO_PATHCONV=1` before `docker` commands that contain path
 
 ## 1. Find out what the game needs
 
-- **Ports that players use,** and TCP or UDP for each. Leave out ports for other servers of the game, for databases and for administration.
-- **Which container listens** on each port. All ports must be in one container (`GAME_HOST`), web servers can be in others.
-- **The address that the game tells its players.** Many games send one at login or after choosing a character. It must become the gateway's
+- The ports that players use, and TCP or UDP for each. Leave out ports for other servers of the game, for databases and for administration.
+- Which container listens on each port. All ports must be in one container (`GAME_HOST`), web servers can be in others.
+- The address that the game tells its players. Many games send one at login or after choosing a character. It must become the gateway's
   address or `.alan` name, never the container's address or 127.0.0.1. This is the most common reason why a game connects and
   then hangs. Search the server's settings and source for a public, external or advertised address.
-- **Limits per address.** The game sees all players at the gateway's address, so limits on logins or connections per address hit everybody
+- Limits per address. The game sees all players at the gateway's address, so limits on logins or connections per address hit everybody
   together. By UDP each player's program gets a port of its own.
-- **Web pages.** Pass on only what players need. A server that answers unknown names with a panel needs a `Caddyfile` with fixed names,
+- Web pages, if there are any. Pass on only what players need. A server that answers unknown names with a panel needs a `Caddyfile` with fixed names,
   as in "Only for a website" below.
 
 These do not work: ports 135, 137-139, 445, 3389, 5985 and 5986, and finding a server by broadcast. Players enter the address or name.
 
 ## 2. Add the files
 
-Add the repository of Alan as a submodule that follows `main`, so the game always builds the latest version. `<address>` is where this
-repository was cloned from:
+Add the repository of Alan as a submodule that follows `main`, so the game always builds the latest version:
 
-    git submodule add --depth 1 -b main <address> alan/source
+    git submodule add --depth 1 -b main https://github.com/VladCuciureanu/Alan.git alan/source
     git config -f .gitmodules submodule.alan/source.shallow true
 
 If the game is not a Git repository, clone it into `alan/source` and update it with `git pull --ff-only`.
@@ -217,7 +216,7 @@ The game server must be on the `alan` network by then; if it is new there, recre
   port, then `reachable from outside`.
 - From this PC, with Alan switched on, every listed port answers at the gateway's address and an inner port of the game does not.
 - In the app the gateway is `direct`, not `relay`.
-- **The gateway reaches nothing else.** Try the database and each panel by IP address as both of its users. Each try must fail:
+- The gateway reaches nothing else. Try the database and each panel by IP address as both of its users. Each try must fail:
 
       docker compose exec -u 10001 alan timeout 3 bash -c "exec 3<>/dev/tcp/<address of the database>/5432"
       docker compose exec -u 10002 alan timeout 3 bash -c "exec 3<>/dev/tcp/<address of the database>/5432"

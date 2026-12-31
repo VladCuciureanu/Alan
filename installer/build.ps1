@@ -54,7 +54,7 @@ New-Item -ItemType Directory -Force $files, $Out | Out-Null
 # The bytes that were checked, not whatever the file holds by now.
 [IO.File]::WriteAllBytes("$files\wintun.dll", $bytes)
 [IO.File]::WriteAllText("$files\LICENSE.txt", [IO.File]::ReadAllText("$repo\LICENSE") + "`n`n" + [IO.File]::ReadAllText("$repo\LICENSE-EXCEPTION.md"))
-# Most licences want their text to come along.
+# Most licenses want their text to come along.
 Invoke-Program 'third-party.mjs' { node "$PSScriptRoot\third-party.mjs" --texts "$files\THIRD-PARTY.txt" }
 
 # Beside the first and the last page. The installer has no other decoration, because decorated ones look like malware.
