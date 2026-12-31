@@ -467,7 +467,7 @@ mod tests {
         for wrong in ["10.214.1.1", "10.213.0.1", "10.213.1.255"] {
             assert!(key_for(wrong.parse().unwrap(), &keys).is_err());
         }
-        let wanted = "10.213.72.244".parse().unwrap();
+        let wanted = "10.213.7.42".parse().unwrap();
         let id = key_for(wanted, &keys).unwrap();
         assert_eq!(addresses::home(&id), wanted);
         // What the gateway reads is this key, and it is never replaced.
