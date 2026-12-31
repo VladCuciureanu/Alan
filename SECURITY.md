@@ -12,7 +12,7 @@ Alan is made in free time. There is no reward and no promised time for an answer
 **Most interesting:** getting into a room without an invite, reaching a port that is not open, rights on Windows through the service or the
 installer, an update that Alan takes although it is not genuine, and the front desk learning names.
 
-**Known, and not a hole:** what [the README](README.md#security) says that others can see, and that somebody can use up the free quota of a front desk.
+**Known, and not a hole:** what [the page on security](docs/security.md) says that others can see, and that somebody can use up the free quota of a front desk.
 
 If the problem is in [iroh](https://github.com/n0-computer/iroh), [Wintun](https://www.wintun.net) or [Tauri](https://github.com/tauri-apps/tauri), tell their makers
 as well.
